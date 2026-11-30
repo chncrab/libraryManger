@@ -4,9 +4,130 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>藏书库</title>
+    <link rel="preload" as="image" href="./build/icon.png" />
+    <style>
+      /* 与首帧同源：先铺底色，避免样式模块到位前露出白底 */
+      html,
+      body,
+      #root {
+        height: 100%;
+        margin: 0;
+      }
+
+      body {
+        overflow: hidden;
+        background: #14100c;
+      }
+
+      /* 轻量启动画面：固定遮盖应用根节点，应用就绪后短暂淡出 */
+      .startup-screen {
+        position: fixed;
+        inset: 0;
+        z-index: 2147483000;
+        display: grid;
+        place-items: center;
+        overflow: hidden;
+        background:
+          radial-gradient(ellipse at 50% 36%, rgba(201, 169, 97, 0.09), transparent 62%),
+          #14100c;
+        color: #c9bda8;
+        font-family: "PingFang SC", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+        user-select: none;
+        -webkit-user-select: none;
+        opacity: 1;
+        transition: opacity 220ms ease;
+      }
+
+      .startup-screen.is-complete {
+        opacity: 0;
+        pointer-events: none;
+      }
+
+      /* 顶部 36px 拖动区，不遮挡系统窗口按钮 */
+      .startup-drag {
+        position: absolute;
+        top: env(titlebar-area-y, 0px);
+        left: env(titlebar-area-x, 0px);
+        width: env(titlebar-area-width, 100%);
+        height: env(titlebar-area-height, 36px);
+        -webkit-app-region: drag;
+        app-region: drag;
+      }
+
+      .startup-body {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        padding-bottom: 8vh;
+        -webkit-app-region: no-drag;
+        app-region: no-drag;
+      }
+
+      .startup-logo {
+        width: clamp(88px, 18vmin, 120px);
+        height: auto;
+        margin-bottom: 26px;
+        filter: drop-shadow(0 10px 28px rgba(0, 0, 0, 0.55));
+        pointer-events: none;
+      }
+
+      .startup-progress {
+        width: 220px;
+        max-width: 60vw;
+        height: 3px;
+        overflow: hidden;
+        border-radius: 999px;
+        background: rgba(201, 169, 97, 0.18);
+      }
+
+      .startup-progress-fill {
+        width: var(--startup-progress, 0%);
+        height: 100%;
+        border-radius: inherit;
+        background: linear-gradient(90deg, #7a5c26 0%, #c9a55e 55%, #f1d79a 100%);
+        box-shadow: 0 0 10px rgba(201, 165, 94, 0.45);
+        transition: width 240ms ease-out;
+      }
+
+      .startup-status {
+        margin: 12px 0 0;
+        font-size: 13px;
+        line-height: 1;
+        letter-spacing: 0.16em;
+        color: #a99a82;
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .startup-screen {
+          transition: none;
+        }
+
+        .startup-progress-fill {
+          transition: none;
+        }
+      }
+    </style>
   </head>
   <body>
     <div id="root"></div>
+    <div id="startup-screen" class="startup-screen">
+      <div class="startup-drag" aria-hidden="true"></div>
+      <div class="startup-body">
+        <img class="startup-logo" src="./build/icon.png" alt="藏书库" draggable="false" />
+        <div
+          id="startup-progress"
+          class="startup-progress"
+          role="progressbar"
+          aria-label="启动进度"
+          aria-valuemin="0"
+          aria-valuemax="100"
+          aria-valuenow="0"
+        >
+          <div class="startup-progress-fill"></div>
+        </div>
+        <p id="startup-status" class="startup-status" aria-live="polite">正在启动…</p>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

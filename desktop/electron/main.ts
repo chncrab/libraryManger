@@ -68,7 +68,7 @@ import {
 } from "./services/libraryService";
 import type { LibraryPaths } from "./services/libraryService";
 import type { BookPatch, BookQuery, FieldInput, FieldPatch, FieldType, ReviewInput, ReviewPatch, SeriesPatch, SeriesQuery } from "../shared/types";
-import type { CoverBatchState, CoverCandidate } from "../shared/types";
+import type { CoverBatchState, CoverCandidate, StartupProgress } from "../shared/types";
 
 const DEV_URL = process.env.VITE_DEV_SERVER_URL || "";
 
@@ -87,6 +87,8 @@ protocol.registerSchemesAsPrivileged([
 ]);
 
 let win: BrowserWindow | null = null;
+/* 只有首帧就绪、窗口真正可显示后才允许第二实例把它顶到前面 */
+let winReady = false;
 
 /* 书库可以没打开：第一次启动时用户还没选文件夹，界面先把选择页铺出来。
    打开之后 db 与 paths 一起就位，所有服务都靠这两个 */
@@ -94,6 +96,8 @@ let db: DB | null = null;
 let lib: LibraryPaths | null = null;
 let autoBackupTask: Promise<unknown> | null = null;
 let libraryBusy = false;
+let startupLibrary: Promise<string> | null = null;
+let startupProgress: StartupProgress | null = null;
 
 const userData = () => app.getPath("userData");
 
@@ -166,17 +170,19 @@ function reviewDirHasMarkdown(dir: string): boolean {
   }
 }
 
-async function openLibrary(root: string): Promise<{ ok: boolean; msg?: string; root?: string; books: number }> {
+type StartupReporter = (percent: number, message: string) => Promise<void>;
+
+async function openLibrary(root: string, report?: StartupReporter): Promise<{ ok: boolean; msg?: string; root?: string; books: number }> {
   if (libraryBusy) return { ok: false, msg: "书库正在打开或切换，请稍候", books: db ? counts(db).books : 0 };
   libraryBusy = true;
   try {
-    return await openLibraryUnlocked(root);
+    return await openLibraryUnlocked(root, report);
   } finally {
     libraryBusy = false;
   }
 }
 
-async function openLibraryUnlocked(root: string): Promise<{ ok: boolean; msg?: string; root?: string; books: number }> {
+async function openLibraryUnlocked(root: string, report?: StartupReporter): Promise<{ ok: boolean; msg?: string; root?: string; books: number }> {
   const target = path.resolve(root);
   const flushed = await flushReviews("switch");
   if (!flushed.ok) {
@@ -188,6 +194,7 @@ async function openLibraryUnlocked(root: string): Promise<{ ok: boolean; msg?: s
   const prevLib = lib;
   let conn: DB | null = null;
   try {
+    if (report) await report(30, "正在打开数据库…");
     const overrideDb = process.env.LIBRARY_DB && path.dirname(path.resolve(process.env.LIBRARY_DB)) === target
       ? path.resolve(process.env.LIBRARY_DB)
       : "";
@@ -202,6 +209,7 @@ async function openLibraryUnlocked(root: string): Promise<{ ok: boolean; msg?: s
     lib = null;
     conn = openDb(p.dbFile);
 
+    if (report) await report(60, "正在整理书评索引…");
     /* 旧库第一次对账前先留一份完整快照，备份失败就不动文件索引 */
     const reconciled = getSetting(conn, "review_files_v1", "");
     if (!reconciled && existing) {
@@ -245,6 +253,7 @@ async function openLibraryUnlocked(root: string): Promise<{ ok: boolean; msg?: s
     }
     setSetting(conn, "review_files_v1", "1");
 
+    if (report) await report(80, "正在准备书库…");
     const opened = conn;
     db = opened;
     lib = p;
@@ -279,6 +288,38 @@ async function openLibraryUnlocked(root: string): Promise<{ ok: boolean; msg?: s
       }
     }
     return { ok: false, msg: "这个文件夹里的库打不开：" + msgOf(e), books: db ? counts(db).books : 0 };
+  }
+}
+
+async function reportStartup(percent: number, message: string): Promise<void> {
+  startupProgress = { percent, message };
+  const contents = win?.webContents;
+  if (contents && !contents.isDestroyed()) contents.send("startup:progress", startupProgress);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+}
+
+async function openStartupLibrary(): Promise<string> {
+  try {
+    await reportStartup(10, "正在查找书库…");
+    const env = rootFromEnv();
+    const remembered = readConfig(userData()).root;
+    const start = env && isLibrary(env) ? env : remembered && isLibrary(remembered) ? remembered : "";
+    if (!start) {
+      console.log("[library] 还没有选书库，等界面选择");
+      return "";
+    }
+    const result = await openLibrary(start, reportStartup);
+    if (result.ok) {
+      console.log(`[library] 已打开 ${result.root}，${result.books} 本`);
+      return "";
+    }
+    console.error("[library] 打开失败", result.msg);
+    return result.msg || "书库打开失败，请重新选择书库。";
+  } catch (error) {
+    console.error("[library] 打开失败", error);
+    return "书库打开失败：" + msgOf(error);
+  } finally {
+    startupProgress = null;
   }
 }
 
@@ -445,14 +486,16 @@ function windowTitleBar(theme: "light" | "dark"): Electron.TitleBarOverlayOption
 
 function createWindow(): void {
   const st = loadWinState();
-  win = new BrowserWindow({
+  winReady = false;
+  const w = new BrowserWindow({
     width: st.width,
     height: st.height,
     x: st.x,
     y: st.y,
     minWidth: 1040,
     minHeight: 640,
-    backgroundColor: "#12100e",
+    show: false,
+    backgroundColor: "#14100c",
     title: "藏书库",
     autoHideMenuBar: true,
     ...(process.platform === "win32"
@@ -465,25 +508,42 @@ function createWindow(): void {
       sandbox: false
     }
   });
+  win = w;
 
-  if (st.maximized) win.maximize();
+  /* 首帧就绪前保持隐藏，避免冷启动露出黑色空窗口。
+     maximize 会提前显示窗口，所以只能在 ready-to-show 里调用。 */
+  let loadFailed = false;
+  w.once("ready-to-show", () => {
+    if (loadFailed || win !== w || w.isDestroyed()) return;
+    winReady = true;
+    if (st.maximized) w.maximize();
+    w.show();
+  });
 
-  if (DEV_URL) {
-    win.loadURL(DEV_URL);
-  } else {
-    win.loadFile(path.join(__dirname, "..", "..", "dist", "index.html"));
-  }
+  const loading = DEV_URL
+    ? w.loadURL(DEV_URL)
+    : w.loadFile(path.join(__dirname, "..", "..", "dist", "index.html"));
+  void loading.catch((error) => {
+    if (win !== w || w.isDestroyed()) return;
+    loadFailed = true;
+    console.error("[startup] 主界面加载失败", error);
+    winReady = false;
+    dialog.showErrorBox(
+      "藏书库无法启动",
+      "主界面加载失败：" + (error instanceof Error ? error.message : String(error)) +
+        "\n\n请重新启动应用。"
+    );
+    app.quit();
+  });
 
-  win.webContents.setWindowOpenHandler(({ url }) => {
+  w.webContents.setWindowOpenHandler(({ url }) => {
     shell.openExternal(url);
     return { action: "deny" };
   });
 
   let allowClose = false;
   let closing = false;
-  win.on("close", (e) => {
-    const w = win;
-    if (!w) return;
+  w.on("close", (e) => {
     if (allowClose || appQuitting) {
       saveWinState(w);
       return;
@@ -493,6 +553,7 @@ function createWindow(): void {
     closing = true;
     void (async () => {
       try {
+        if (startupLibrary) await startupLibrary;
         const saved = await flushReviews("close");
         if (!saved.ok) {
           await dialog.showMessageBox(w, {
@@ -514,8 +575,10 @@ function createWindow(): void {
       }
     })();
   });
-  win.on("closed", () => {
+  w.on("closed", () => {
+    if (win !== w) return;
     win = null;
+    winReady = false;
   });
 }
 
@@ -785,6 +848,14 @@ async function runCoverBatch(backfill: boolean): Promise<void> {
 function registerIpc(): void {
   const D = requireDb;
 
+  ipcMain.handle("startup:open", async ({ sender }) => {
+    if (sender !== win?.webContents) throw new Error("未找到启动窗口");
+    if (startupProgress) sender.send("startup:progress", startupProgress);
+    startupLibrary ??= openStartupLibrary();
+    const error = await startupLibrary;
+    return { hasLibrary: !!db && !!lib, error };
+  });
+
   ipcMain.handle("app:windowTheme", (event, theme: unknown) => {
     if (process.platform !== "win32" || !win || event.sender !== win.webContents) return;
     if (theme === "light" || theme === "dark") win.setTitleBarOverlay(windowTitleBar(theme));
@@ -1021,11 +1092,11 @@ function registerIpc(): void {
   ipcMain.handle("cats:tree", () => categoryTree(D()));
   ipcMain.handle("cats:create", (_e, name: string, parentId: number | null, color?: string) => createCategory(D(), name, parentId ?? null, color));
   ipcMain.handle("cats:color", (_e, id: number, color: string) => setCategoryColor(D(), id, color));
-  ipcMain.handle("cats:rename", (_e, id: number, name: string) => {
+  ipcMain.handle("cats:rename", (_e, id: number, name: string, color?: string) => {
     const db = D();
     const rename = db.transaction(() => {
       const old = db.prepare("SELECT name FROM categories WHERE id = ?").get(id) as { name: string } | undefined;
-      const result = renameCategory(db, id, name);
+      const result = renameCategory(db, id, name, color);
       if (result.ok && old) renameViewCategory(db, old.name, name.trim());
       return { result, before: old?.name };
     });
@@ -1541,7 +1612,8 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on("second-instance", () => {
-    if (win) {
+    /* 首帧前的窗口还藏着，不能为了第二次点击把它提前显示成空白 */
+    if (win && !win.isDestroyed() && winReady) {
       if (win.isMinimized()) win.restore();
       win.show();
       win.focus();
@@ -1550,7 +1622,7 @@ if (!app.requestSingleInstanceLock()) {
 
   app.setAppUserModelId("cn.chncrab.booklib");
 
-  app.whenReady().then(async () => {
+  app.whenReady().then(() => {
     protocol.handle("cover", (req) => {
       const name = decodeURIComponent(new URL(req.url).pathname.replace(/^\//, ""));
       const base = lib ? lib.coverDir : "";
@@ -1561,18 +1633,6 @@ if (!app.requestSingleInstanceLock()) {
     });
 
     registerIpc();
-
-    /* 从环境变量或上次记住的位置开库。都没有就留空，界面出选择页 */
-    const env = rootFromEnv();
-    const remembered = readConfig(userData()).root;
-    const start = env && isLibrary(env) ? env : remembered && isLibrary(remembered) ? remembered : "";
-    if (start) {
-      const r = await openLibrary(start);
-      if (r.ok) console.log(`[library] 已打开 ${r.root}，${r.books} 本`);
-      else console.error("[library] 打开失败", r.msg);
-    } else {
-      console.log("[library] 还没有选书库，等界面选择");
-    }
 
     createWindow();
 
@@ -1596,6 +1656,7 @@ if (!app.requestSingleInstanceLock()) {
     quitFlushing = true;
     void (async () => {
       try {
+        if (startupLibrary) await startupLibrary;
         const saved = await flushReviews("quit");
         if (!saved.ok) {
           await dialog.showMessageBox({

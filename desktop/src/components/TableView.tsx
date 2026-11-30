@@ -4,6 +4,7 @@ import { gradeIcon } from "./GridView";
 import { FieldCell } from "./FieldRenderer";
 import type { PickItem } from "./Pickers";
 import { colsFromFields, type ColDef } from "../columns";
+import ColumnResizeHandle, { useColumnWidths } from "./ColumnResizeHandle";
 
 interface Props {
   rows: BookRow[];
@@ -21,7 +22,8 @@ interface Props {
 
 /* 每一格按字段类型出控件，与详情页共用同一套，不再逐列手写 */
 export default function TableView({ rows, selected, fields, cats, hidden, onSelect, onCtx, onPatch }: Props) {
-  const cols = colsFromFields(fields, hidden);
+  const { widthFor, resize } = useColumnWidths("bookColumnWidths");
+  const cols = colsFromFields(fields, hidden).map((col) => ({ ...col, width: widthFor(col.key, col.width || 100) }));
   const byKey = new Map(fields.map((f) => [f.key, f]));
   /* 全表只维护一个活动格：书号 + 字段键 */
   const [active, setActive] = useState<string | null>(null);
@@ -40,22 +42,6 @@ export default function TableView({ rows, selected, fields, cats, hidden, onSele
   }, []);
 
   const cell = (c: ColDef, b: BookRow) => {
-    if (c.key === "more") {
-      return (
-        <td className="iconcell">
-          <button
-            className="mini xs"
-            title="更多操作：创建副本、查看详情、删除"
-            onClick={(e) => {
-              e.stopPropagation();
-              onCtx(e, b);
-            }}
-          >
-            ⋯
-          </button>
-        </td>
-      );
-    }
     if (c.key === "grade") {
       return (
         <td
@@ -89,17 +75,23 @@ export default function TableView({ rows, selected, fields, cats, hidden, onSele
   };
 
   return (
-    <table className="table" ref={tableRef} onKeyDown={(e) => { if (e.key === "Escape") setActive(null); }}>
+    <table
+      className="table resizable-table"
+      ref={tableRef}
+      style={{ width: cols.reduce((total, c) => total + c.width, 0) }}
+      onKeyDown={(e) => { if (e.key === "Escape") setActive(null); }}
+    >
+      <colgroup>{cols.map((c) => <col key={c.key} style={{ width: c.width }} />)}</colgroup>
       <thead>
         <tr>
           {cols.map((c) => (
             <th
               key={c.key}
               data-col={c.key}
-              style={c.width ? { width: c.width } : undefined}
               title={c.key === "grade" ? "点图标进详情" : undefined}
             >
               {c.label}
+              <ColumnResizeHandle label={c.label} width={c.width} onResize={(width, save) => resize(c.key, width, save)} />
             </th>
           ))}
         </tr>

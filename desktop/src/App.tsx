@@ -83,8 +83,9 @@ interface CtxState {
   book: BookRow;
 }
 
-export default function App() {
+export default function App({ startupError, onStartupReady }: { startupError: string; onStartupReady: () => void }) {
   const [info, setInfo] = useState<AppInfo | null>(null);
+  const [infoError, setInfoError] = useState("");
   const [dinfo, setDinfo] = useState<{ dir: string; covers: number; books: number; reviews: number } | null>(null);
   const [scopedFacets, setScopedFacets] = useState<{ media: string; value: Facets } | null>(null);
   const [rows, setRows] = useState<BookRow[]>([]);
@@ -195,7 +196,15 @@ export default function App() {
   const sortables = useMemo(() => sortablesOf(fields), [fields]);
 
   useEffect(() => {
-    api.info().then(setInfo);
+    let active = true;
+    api.info().then((value) => {
+      if (!active) return;
+      setInfo(value);
+      setInfoError("");
+    }).catch(() => {
+      if (active) setInfoError("无法读取书库状态，请重新选择书库。");
+    });
+    return () => { active = false; };
   }, [tick]);
 
   useEffect(() => {
@@ -356,7 +365,6 @@ export default function App() {
       noCover: temp.filter.noCover,
       categories: temp.filter.categories.length ? temp.filter.categories : undefined,
       states: temp.filter.states.length ? temp.filter.states : undefined,
-      ebook: temp.filter.ebook.length ? temp.filter.ebook : undefined,
       decades: temp.filter.decades.length ? temp.filter.decades : undefined,
       seriesId: temp.filter.seriesId,
       sorts,
@@ -379,7 +387,6 @@ export default function App() {
       presetRead: preset.read !== "all" ? preset.read : undefined,
       read: temp.filter.read !== "all" ? temp.filter.read : undefined,
       states: temp.filter.states.length ? temp.filter.states : undefined,
-      ebook: temp.filter.ebook.length ? temp.filter.ebook : undefined,
       decades: temp.filter.decades.length ? temp.filter.decades : undefined,
       adv: temp.adv,
       fvals: temp.adv.fvals || []
@@ -584,13 +591,15 @@ export default function App() {
       setCtx({ x: e.clientX, y: e.clientY, items, book: b });
       return;
     }
+    const filters: CtxItem[] = [
+      ...(b.seriesId ? [{ key: "series", label: b.seriesName ? "按《" + b.seriesName + "》筛选" : "按所属系列筛选" }] : []),
+      ...(b.categories.length ? [{ key: "cat", label: "按「" + b.categories[0] + "」筛选" }] : [])
+    ];
     const items: CtxItem[] = [
       { key: "open", label: "查看详情" },
       { key: "copy", label: "创建副本" },
       { key: "copyName", label: "复制书名和作者" },
-      { key: "s1", label: "", sep: true },
-      { key: "series", label: b.seriesName ? "按《" + b.seriesName + "》筛选" : "不属于任何系列", disabled: !b.seriesName },
-      ...(b.categories.length ? [{ key: "cat", label: "按「" + b.categories[0] + "」筛选" }] : []),
+      ...(filters.length ? [{ key: "s1", label: "", sep: true }, ...filters] : []),
       { key: "s2", label: "", sep: true },
       { key: "del", label: "删除书籍", danger: true }
     ];
@@ -894,9 +903,7 @@ export default function App() {
     chips.push({ key: "cover", label: temp.filter.noCover ? "无封面" : "有封面", clear: () => patch({ noCover: null }) });
   for (const c of temp.filter.categories) chips.push({ key: "cat-" + c, label: c, clear: () => patch({ categories: temp.filter.categories.filter((x) => x !== c) }) });
   for (const s of temp.filter.states)
-    chips.push({ key: "st-" + s, label: "实体书 " + s, clear: () => patch({ states: temp.filter.states.filter((x) => x !== s) }) });
-  for (const e of temp.filter.ebook)
-    chips.push({ key: "eb-" + e, label: "电子书 " + e, clear: () => patch({ ebook: temp.filter.ebook.filter((x) => x !== e) }) });
+    chips.push({ key: "st-" + s, label: "拥有 " + s, clear: () => patch({ states: temp.filter.states.filter((x) => x !== s) }) });
   for (const d of temp.filter.decades)
     chips.push({ key: "dec-" + d, label: d + " 年代", clear: () => patch({ decades: temp.filter.decades.filter((x) => x !== d) }) });
   if (temp.filter.seriesId) {
@@ -949,7 +956,6 @@ export default function App() {
     temp.filter.noCover !== null ||
     temp.filter.categories.length > 0 ||
     temp.filter.states.length > 0 ||
-    temp.filter.ebook.length > 0 ||
     temp.filter.decades.length > 0 ||
     temp.filter.seriesId !== null ||
     advCount > 0;
@@ -966,20 +972,18 @@ export default function App() {
     return seriesRows.slice().sort(cmp[serSort]);
   }, [seriesRows, seriesRowsKey, seriesKey, serSort]);
 
+  useEffect(() => {
+    if (infoError || (info && (!info.hasLibrary || rowsKey === bookKey))) onStartupReady();
+  }, [info, infoError, rowsKey, bookKey, onStartupReady]);
+
   /* 还没选书库就先把整页换成选择页，主界面一律不铺 */
   if (!info?.hasLibrary) {
     return (
       <div className="app">
         <div className="window-titlebar-placeholder" aria-hidden="true" />
-        {info ? (
-          <LibraryGate onOpened={() => window.location.reload()} />
-        ) : (
-          <div className="gate">
-            <div className="gate-in">
-              <div className="gate-lead">正在打开…</div>
-            </div>
-          </div>
-        )}
+        {info || infoError ? (
+          <LibraryGate initialMessage={startupError || infoError} onOpened={() => window.location.reload()} />
+        ) : null}
       </div>
     );
   }

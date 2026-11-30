@@ -12,10 +12,17 @@ import type {
   ReviewInput,
   ReviewPatch,
   SeriesPatch,
-  SeriesQuery
+  SeriesQuery,
+  StartupProgress
 } from "../shared/types";
 
 const api: BooklibApi = {
+  startLibrary: () => ipcRenderer.invoke("startup:open"),
+  onStartupProgress: (cb) => {
+    const listener = (_event: unknown, progress: StartupProgress) => cb(progress);
+    ipcRenderer.on("startup:progress", listener);
+    return () => ipcRenderer.removeListener("startup:progress", listener);
+  },
   info: () => ipcRenderer.invoke("app:info"),
   setWindowTheme: (theme) => ipcRenderer.invoke("app:windowTheme", theme),
 
@@ -71,7 +78,7 @@ const api: BooklibApi = {
     ipcRenderer.on("cats:renamed", fn);
     return () => ipcRenderer.removeListener("cats:renamed", fn);
   },
-  renameCategory: (id: number, name: string) => ipcRenderer.invoke("cats:rename", id, name),
+  renameCategory: (id: number, name: string, color?: string) => ipcRenderer.invoke("cats:rename", id, name, color),
   setCategoryParent: (id: number, parentId: number | null) => ipcRenderer.invoke("cats:parent", id, parentId),
   removeCategory: (id: number) => ipcRenderer.invoke("cats:remove", id),
   moveCategory: (id: number, dir: -1 | 1) => ipcRenderer.invoke("cats:move", id, dir),

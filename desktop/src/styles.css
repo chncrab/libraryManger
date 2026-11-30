@@ -241,6 +241,7 @@ button {
 /* 表格 */
 /* 列多，窗口窄时横向滚动，各列不被挤成一条缝 */
 .table { width: 100%; min-width: 1500px; border-collapse: collapse; font-size: 12px; }
+.table.resizable-table { min-width: 0; table-layout: fixed; }
 .table th {
   position: sticky;
   top: -14px;
@@ -251,8 +252,25 @@ button {
   padding: 7px 9px;
   border-bottom: 1px solid var(--line2);
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   z-index: 2;
 }
+.col-resize {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: 8px;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+}
+.col-resize::after {
+  content: "";
+  position: absolute;
+  inset: 6px 2px;
+  border-right: 1px solid var(--line2);
+}
+.col-resize:hover::after, .col-resize:focus-visible::after { border-color: var(--acc); }
 .table td {
   padding: 6px 9px;
   border-bottom: 1px solid var(--line);
@@ -269,20 +287,32 @@ button {
 .dim { color: var(--fg3); }
 
 /* 表格就地编辑：每一格平时是文字，点一下变成控件 */
-.table td.iconcell { width: 34px; text-align: center; cursor: pointer; }
+.table td.iconcell { text-align: center; cursor: pointer; }
 .tc {
   display: block;
   min-height: 18px;
   padding: 1px 4px;
   margin: -1px -4px;
   border-radius: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
   cursor: text;
 }
 .tc:hover { background: var(--bg4); color: var(--fg); }
 .tc.dim { color: var(--fg3); }
+.tc-rating { display: flex; align-items: center; gap: 5px; }
+.tc-rating-ring {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: conic-gradient(#46a171 0 var(--rating-fill), var(--rating-track, #30302e) var(--rating-fill) 100%);
+  mask: radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 2px));
+}
+[data-theme="light"] .tc-rating-ring { --rating-track: #d8e1da; }
 .tc-in {
   width: 100%;
-  min-width: 56px;
+  min-width: 0;
   height: 22px;
   padding: 0 5px;
   background: var(--bg);
@@ -292,13 +322,12 @@ button {
   font-size: 12px;
   font-family: inherit;
 }
-.tc-in.num { width: 66px; }
+.tc-in.num { width: min(66px, 100%); }
 .tc-in:focus { outline: none; }
 .tc.tick { text-align: center; color: var(--acc2); cursor: pointer; font-size: 12px; }
 .tc.tick:not(.on)::after { content: "○"; color: var(--fg3); }
 
 /* 多选下拉放进单元格后要瘦一圈，弹层不能被单元格裁掉 */
-.tc-mp { min-width: 120px; }
 .tc-mp .mp-show { min-height: 22px; padding: 1px 20px 1px 5px; font-size: 11.5px; }
 .tc-mp .mp-pop { width: max-content; min-width: 150px; max-width: 240px; }
 .table td:has(.tc-mp), .table td:has(.mp-pop) { overflow: visible; position: relative; z-index: 6; }
@@ -388,34 +417,6 @@ button {
   background: var(--bg2);
 }
 .rvs-h { display: flex; align-items: center; gap: 6px; padding: 11px 12px 9px; min-width: 0; }
-.rvs-sel {
-  height: 26px;
-  flex: none;
-  margin-left: auto;
-  border: 1px solid var(--line2);
-  border-radius: 6px;
-  background: var(--bg);
-  color: var(--fg2);
-  font-size: 11.5px;
-  padding: 0 4px;
-  outline: none;
-  cursor: pointer;
-}
-.rvs-grades { display: flex; gap: 4px; padding: 0 12px 8px; }
-.rvs-grades button {
-  height: 22px;
-  min-width: 30px;
-  border: 1px solid var(--line2);
-  border-radius: 5px;
-  background: transparent;
-  color: var(--fg3);
-  font-size: 11px;
-  cursor: pointer;
-  padding: 0 7px;
-  line-height: 1;
-}
-.rvs-grades button:hover { border-color: var(--acc); color: var(--acc2); }
-.rvs-grades button.on { background: var(--bg4); border-color: var(--acc); color: var(--acc2); }
 .rvs-list { flex: 1; overflow-y: auto; padding: 0 8px 16px; }
 .rvi { display: flex; gap: 8px; align-items: flex-start; padding: 8px 9px; border-radius: 7px; cursor: pointer; }
 .rvi:hover { background: var(--bg3); }
@@ -1122,19 +1123,6 @@ button {
 .dcacts .mini { padding: 0 4px; }
 .dcacts .mini:last-child { grid-column: 1 / -1; }
 
-/* 书评库的动作条：刷新、重命名，右边跟一句目录里现有几份 md */
-.rvs-acts { display: flex; align-items: center; gap: 6px; padding: 0 12px 7px; }
-.rvs-acts .mini { flex: 0 0 auto; }
-.rvs-cnt {
-  margin-left: auto;
-  min-width: 0;
-  font-size: 10.5px;
-  color: var(--fg3);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 /* toast 允许换行，导入汇总可能长一点 */
 .toast { max-width: 520px; text-align: center; white-space: pre-wrap; }
 
@@ -1197,8 +1185,7 @@ button {
 .fr-img { display: inline-flex; align-items: center; gap: 6px; }
 .fr-thumb { height: 46px; border-radius: 3px; border: 1px solid var(--line); }
 .table .tc-thumb { height: 26px; border-radius: 2px; border: 1px solid var(--line); vertical-align: middle; }
-.tc-date { min-width: 118px; }
-.tc-date input[type="date"] { width: 100%; height: 22px; font-size: 11.5px; padding: 0 4px; }
+.tc-date input[type="date"] { width: 100%; min-width: 0; height: 22px; font-size: 11.5px; padding: 0 4px; }
 
 /* 字段管理：勾选项与选项列表 */
 .cad-r.off { opacity: 0.45; }
@@ -2404,5 +2391,5 @@ select.vp-in { flex: 0 1 180px; }
 .table.sertable { min-width: 0; }
 .sertable tbody tr { cursor: pointer; }
 .sertable tbody tr:focus-visible { outline: 1px solid var(--acc); outline-offset: -1px; }
-.sertable-num { text-align: right; width: 84px; }
+.sertable-num { text-align: right; }
 .sertable td.sertable-num { color: var(--fg2); font-variant-numeric: tabular-nums; }

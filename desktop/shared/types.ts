@@ -681,7 +681,14 @@ export interface CoverQueueItem {
   createdAt: string;
 }
 
+export interface StartupProgress {
+  percent: number;
+  message: string;
+}
+
 export interface BooklibApi {
+  startLibrary(): Promise<{ hasLibrary: boolean; error: string }>;
+  onStartupProgress(cb: (progress: StartupProgress) => void): () => void;
   info(): Promise<AppInfo>;
   setWindowTheme(theme: "light" | "dark"): Promise<void>;
 
@@ -740,7 +747,7 @@ export interface BooklibApi {
   createCategory(name: string, parentId: number | null, color?: string): Promise<CatResult>;
   setCategoryColor(id: number, color: string): Promise<CatResult>;
   onCategoryRenamed(cb: (before: string, after: string) => void): () => void;
-  renameCategory(id: number, name: string): Promise<CatResult>;
+  renameCategory(id: number, name: string, color?: string): Promise<CatResult>;
   setCategoryParent(id: number, parentId: number | null): Promise<CatResult>;
   removeCategory(id: number): Promise<CatResult>;
   moveCategory(id: number, dir: -1 | 1): Promise<CatResult>;

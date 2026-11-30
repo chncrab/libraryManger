@@ -181,7 +181,7 @@ async function smoke() {
     }, String(value));
     const cell = (date) => '.rd-cal-cell[data-day="' + date + '"]';
     const selectedDay = () => evaluate("document.querySelector('.rd-cal-cell.sel')?.dataset.day");
-    const timelineDay = () => evaluate("document.querySelector('.rd-focus b')?.textContent");
+    const timelineDay = () => evaluate("document.querySelector('.rd-goto')?.value");
     const dayCount = (date) => run((sel) => Number(document.querySelector(sel)?.dataset.n), cell(date));
     const calendar = async () => {
       await until("日历入口", () => button("日历"));
@@ -192,7 +192,7 @@ async function smoke() {
       await button("全年");
       await year(date.slice(0, 4));
       await until("目标日期格", () => click(cell(date)));
-      check("能在时间线定位", await button("在时间线定位"));
+      check("能在时间线定位", await button("在时间线显示"));
       await until("切换排布", () => button(layout));
       await until("时间线保留日历日期", async () => await timelineDay() === date);
     };
@@ -582,7 +582,7 @@ async function smoke() {
       await until("真实鼠标打开读完书目", () => query(".rd-hpanel-row"));
       check("横排聚合仍可展开 26 本", await evaluate("document.querySelectorAll('.rd-hpanel-row').length") === 26);
       await click('[aria-label="关闭书目"]');
-      await button("在日历定位");
+      await button("在日历中显示");
       await until("时间线反查日历", async () => await selectedDay() === "2025-03-20");
       await locate("横排", "2025-03-20");
       await run(() => {

@@ -73,11 +73,20 @@ export function setCategoryColor(db: DB, id: number, color: string): CatResult {
   return info.changes ? { ok: true, id } : { ok: false, msg: "分类不存在" };
 }
 
-export function renameCategory(db: DB, id: number, name: string): CatResult {
+export function renameCategory(db: DB, id: number, name: string, color?: string): CatResult {
   const n = name.trim();
   if (!n) return { ok: false, msg: "名字不能为空" };
   if (nameTaken(db, n, id)) return { ok: false, msg: "已经有叫「" + n + "」的分类" };
-  const info = db.prepare("UPDATE categories SET name = ? WHERE id = ?").run(n, id);
+  /* 带颜色时一起校验，任一不合法都不落库，避免只改一半 */
+  let col: string | null = null;
+  if (color !== undefined) {
+    col = checkColor(color);
+    if (col === null) return { ok: false, msg: "颜色格式应为 #RRGGBB" };
+  }
+  const info =
+    col === null
+      ? db.prepare("UPDATE categories SET name = ? WHERE id = ?").run(n, id)
+      : db.prepare("UPDATE categories SET name = ?, color = ? WHERE id = ?").run(n, col, id);
   return info.changes ? { ok: true, id } : { ok: false, msg: "分类不存在" };
 }
 
