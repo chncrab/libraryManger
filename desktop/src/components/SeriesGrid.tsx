@@ -1,11 +1,14 @@
 import { coverUrl } from "../api";
 import type { SeriesInfo } from "../../shared/types";
+import { useShelfZoom } from "./useShelfZoom";
+import "./ShelfZoom.css";
 
 /** 系列集合视图：一格是一个系列，像影音库的剧集合集 */
 export default function SeriesGrid({ list, onOpen }: { list: SeriesInfo[]; onOpen: (s: SeriesInfo) => void }) {
-  if (!list.length) return <div className="empty">没有系列</div>;
+  const gridRef = useShelfZoom(150);
+  if (!list.length) return <div className="empty" ref={gridRef}>没有系列</div>;
   return (
-    <div className="sgrid">
+    <div className="sgrid shelf-zoom" ref={gridRef}>
       {list.map((s) => (
         <div key={s.id} className="scard" onClick={() => onOpen(s)} title={s.original && s.original !== s.label ? s.label + " · " + s.original : s.label}>
           {s.cover ? <img className="scov" src={coverUrl(s.cover, s.coverV)} alt="" loading="lazy" /> : <div className="scov empty">无封面</div>}

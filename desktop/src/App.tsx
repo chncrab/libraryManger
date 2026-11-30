@@ -22,6 +22,7 @@ import ViewEditor from "./components/ViewEditor";
 import LibraryGate from "./components/LibraryGate";
 import NewBookDrawer from "./components/NewBookDrawer";
 import NewBookDialog from "./components/NewBookDialog";
+import useTableZoom from "./components/TableZoom";
 import { copyText } from "./clip";
 import { loadJson, loadStr, saveJson, saveStr } from "./store";
 import { DEFAULT_HIDDEN, sortablesOf } from "./columns";
@@ -208,6 +209,11 @@ export default function App({ startupError, onStartupReady }: { startupError: st
   const facetMedia = viewMedia || temp.filter.media;
   const facets = scopedFacets?.media === facetMedia ? scopedFacets.value : null;
   const sortables = useMemo(() => sortablesOf(fields), [fields]);
+
+  /* Ctrl+滚轮只跟着书库的表格走：书架布局不挂，单册和系列共用同一个字号。
+     把书库门禁也算进 key，首次进入书库时 .scroll 才挂得上监听 */
+  const tableZoomOn = page === "library" && layout === "table";
+  useTableZoom(tableZoomOn, scrollRef, unit + (info?.hasLibrary ? "|lib" : "|gate"));
 
   useEffect(() => {
     let active = true;
@@ -1300,7 +1306,7 @@ export default function App({ startupError, onStartupReady }: { startupError: st
                 <AdvPanel adv={temp.adv} fields={fields} categories={cats.map((c) => c.name)} onChange={setAdv} onClose={() => setAdvOpen(false)} pos={panelPos} />
               ) : null}
 
-              <div className="scroll" ref={scrollRef}>
+              <div className={"scroll" + (tableZoomOn ? " table-zoom" : "")} ref={scrollRef}>
                 {layout === "table" ? (
                   <>
                     {pinned.length ? (
@@ -1330,7 +1336,7 @@ export default function App({ startupError, onStartupReady }: { startupError: st
                 <AdvPanel adv={temp.adv} fields={fields} categories={cats.map((c) => c.name)} onChange={setAdv} onClose={() => setAdvOpen(false)} pos={panelPos} />
               ) : null}
 
-              <div className="scroll" ref={scrollRef} onScroll={onScroll}>
+              <div className={"scroll" + (tableZoomOn ? " table-zoom" : "")} ref={scrollRef} onScroll={onScroll}>
                 {(layout === "table" ? tableRows.length : shownRows.length) ? (
                   <>
                     {layout === "shelf" ? (

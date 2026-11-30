@@ -3,6 +3,7 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState
@@ -30,6 +31,17 @@ import ReadTip, { type TipAnchor } from "./ReadTip";
 import ReadNav, { type ReadNavHandle } from "./ReadNav";
 import { ratingText } from "./GridView";
 import type { ReadTimelineHandle } from "./readTypes";
+import {
+  COVER_HEIGHT,
+  COVER_WIDTH,
+  MAX_COVERS,
+  coverMetrics,
+  flattenCoverItems,
+  layoutCoverPiles,
+  nextCoverScale,
+  pileWorldWidth,
+  type CoverItem
+} from "./readAxisCovers";
 
 interface Props {
   list: ReadEntry[];
@@ -47,59 +59,17 @@ interface Props {
 const K_MIN = 0.08;
 const K_MAX = 7;
 const EASE_MS = 90;
-const COVER_WIDTH = 108;
-const COVER_EDGE = 31;
-const MAX_COVERS = 7;
+/** 封面带在视口外多留一点才卸载，避免边缘来回抖动 */
+const COVER_MARGIN = 160;
+const COVER_FADE_MS = 180;
 
-interface CoverPile {
-  day: number;
-  left: number;
-  entries: ReadEntry[];
-}
-
-const visibleCoverCount = (pile: CoverPile) => Math.min(pile.entries.length, MAX_COVERS);
-const pileWidth = (pile: CoverPile) => COVER_WIDTH + (visibleCoverCount(pile) - 1) * COVER_EDGE;
-
-/** 相邻日期靠得过近时合成一叠，给每张封面留出可点击的边。 */
-function layoutCovers(days: ReadBucket<ReadEntry>[], sc: Scale, zoom: number, lo: number, hi: number): CoverPile[] {
-  const step = COVER_EDGE / zoom;
-  const piles: CoverPile[] = [];
-  for (const bucket of days) {
-    const anchor = sc.xOf(bucket.day);
-    if (anchor < lo || anchor >= hi) continue;
-    const left = Math.max(lo, anchor - COVER_WIDTH / (2 * zoom));
-    const last = piles[piles.length - 1];
-    if (last && left < last.left + visibleCoverCount(last) * step) {
-      last.entries.push(...bucket.entries);
-    } else {
-      piles.push({ day: bucket.day, left, entries: bucket.entries.slice() });
-    }
-  }
-
-  /* 右端把最后一叠向内靠齐。和前一叠挤到一起时合并，保持露边。 */
-  while (piles.length) {
-    const last = piles[piles.length - 1];
-    const width = pileWidth(last) / zoom;
-    if (last.left + width <= hi) break;
-    last.left = hi - width;
-    const previous = piles[piles.length - 2];
-    if (previous && last.left < previous.left + visibleCoverCount(previous) * step) {
-      previous.entries.push(...last.entries);
-      piles.pop();
-      continue;
-    }
-    if (last.left < lo) last.left = (lo + hi - width) / 2;
-    break;
-  }
-  return piles;
-}
 const ReadAxis = forwardRef<ReadTimelineHandle, Props>(function ReadAxis(
   { list, sc, bands, navRange, focusDay, today, initialZoom, onFocus, onZoom, onPick },
   ref
 ) {
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const hostRef = useRef<HTMLDivElement | null>(null);
-  const railRef = useRef<HTMLDivElement | null>(null);
+  const coverScrollRef = useRef<HTMLDivElement | null>(null);
   const navRef = useRef<ReadNavHandle | null>(null);
   const onFocusRef = useRef(onFocus);
   const onZoomRef = useRef(onZoom);
@@ -111,6 +81,14 @@ const ReadAxis = forwardRef<ReadTimelineHandle, Props>(function ReadAxis(
 
   const [view, setView] = useState({ x0: 0, x1: 0, k: initialZoom });
   const viewRef = useRef(view);
+  /** 封面大小：100%–500%，只受 Ctrl+滚轮影响，和镜头缩放分开 */
+  const [coverScale, setCoverScale] = useState(1);
+  const coverScaleRef = useRef(coverScale);
+  coverScaleRef.current = coverScale;
+  /** 封面是否显示的回差状态，只在跨过阈值时翻转 */
+  const coversOnRef = useRef(sc.monthW * (initialZoom || 1) >= 96);
+  const lastCoverItems = useRef<CoverItem[]>([]);
+  const [coverFadeDone, setCoverFadeDone] = useState(false);
   const [hover, setHover] = useState<{ e: ReadEntry; anchor: TipAnchor } | null>(null);
   const [panel, setPanel] = useState<{ title: string; day: number; entries: ReadEntry[] } | null>(null);
   const bucketRef = useRef(bucketAt(sc.monthW * (initialZoom || 1)));
@@ -181,8 +159,7 @@ const ReadAxis = forwardRef<ReadTimelineHandle, Props>(function ReadAxis(
   const draw = () => {
     rafRef.current = 0;
     const host = hostRef.current;
-    const rail = railRef.current;
-    if (!host || !rail) return;
+    if (!host) return;
 
     const now = performance.now();
     const dt = Math.min(64, Math.max(8, now - lastT.current || 16));
@@ -201,15 +178,18 @@ const ReadAxis = forwardRef<ReadTimelineHandle, Props>(function ReadAxis(
     }
 
     host.style.setProperty("--k", c.k.toFixed(6));
-    rail.style.transform = `translate3d(${-c.off}px,0,0)`;
+    /* 轴层和封面层共用同一个水平偏移，封面带保持可以独立竖向滚动 */
+    host.style.setProperty("--rd-hoff", (-c.off).toFixed(2) + "px");
 
     const vw = host.clientWidth;
     const vx0 = c.off / c.k;
     const vx1 = (c.off + vw) / c.k;
     navRef.current?.setView(vx0, vx1);
 
-    const x0 = (c.off - 320) / c.k;
-    const x1 = (c.off + vw + 320) / c.k;
+    /* 视口外留一点余量，按封面宽度放大，免得大封面临进门才挂上 */
+    const pad = Math.max(320, COVER_WIDTH * coverScaleRef.current + COVER_MARGIN);
+    const x0 = (c.off - pad) / c.k;
+    const x1 = (c.off + vw + pad) / c.k;
     const prev = viewRef.current;
     const slack = Math.max(180, (x1 - x0) * 0.18);
     const kq = Math.round(c.k * 20) / 20;
@@ -391,8 +371,21 @@ const ReadAxis = forwardRef<ReadTimelineHandle, Props>(function ReadAxis(
     const host = hostRef.current;
     if (!wrap || !host) return;
     const onWheel = (ev: WheelEvent) => {
+      const inPanel = !!(ev.target as HTMLElement | null)?.closest?.(".rd-hpanel");
+      /* Ctrl/Meta+滚轮只改封面大小，镜头、焦点和日期都不动 */
+      if (ev.ctrlKey || ev.metaKey) {
+        ev.preventDefault();
+        if (inPanel) return;
+        const unit = ev.deltaMode === 1 ? 16 : ev.deltaMode === 2 ? host.clientHeight : 1;
+        const next = nextCoverScale(coverScaleRef.current, ev.deltaY * unit);
+        if (next !== coverScaleRef.current) {
+          coverScaleRef.current = next;
+          setCoverScale(next);
+        }
+        return;
+      }
       /* 聚合清单里的 26 本要能独立滚完，别把滚轮吞成缩放 */
-      if ((ev.target as HTMLElement | null)?.closest?.(".rd-hpanel")) return;
+      if (inPanel) return;
       ev.preventDefault();
       stopGlide();
       const t = tgtRef.current;
@@ -427,11 +420,27 @@ const ReadAxis = forwardRef<ReadTimelineHandle, Props>(function ReadAxis(
     pts: { t: number; o: number }[];
   } | null>(null);
 
+  /* 封面比可视区还高时，把封面带滚到底，先露出挨着轴线的那半截 */
+  useEffect(() => {
+    const el = coverScrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [coverScale]);
+
   const onDown = (e: React.PointerEvent) => {
     if (e.button !== 0) return;
     const el0 = e.target as HTMLElement;
     /* 按钮、导航条和面板都走自己的原生点击/滚动，不在这里抢指针捕获 */
     if (el0.closest("button, .rd-nav, .rd-hpanel")) return;
+    /* 封面带右侧的滚动条（大封面时出现）留给原生拖动，别当成平移 */
+    const band = coverScrollRef.current;
+    if (
+      band &&
+      el0 === band &&
+      band.scrollHeight > band.clientHeight + 1 &&
+      e.clientX > band.getBoundingClientRect().right - 16
+    ) {
+      return;
+    }
     stopGlide();
     setHover(null);
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
@@ -530,13 +539,39 @@ const ReadAxis = forwardRef<ReadTimelineHandle, Props>(function ReadAxis(
 
   const { a: firstX, b: lastX } = boundsRef.current;
   const viewZoom = view.k || initialZoom || 1;
+  const metrics = coverMetrics(viewZoom, coverScale);
+  /* 封面显隐留一段回差：月宽接近阈值时不会因为一点点缩放反复整批挂上又卸掉 */
+  const monthPx = sc.monthW * viewZoom;
+  const coversOn = monthPx >= (coversOnRef.current ? 78 : 96);
+  coversOnRef.current = coversOn;
   const piles = useMemo(
-    () => sc.monthW * viewZoom < 90 ? [] : layoutCovers(days, sc, viewZoom, firstX, lastX),
-    [days, sc, viewZoom, firstX, lastX]
+    () => (coversOn ? layoutCoverPiles(days, sc, viewZoom, coverScale, firstX, lastX) : []),
+    [coversOn, days, sc, viewZoom, coverScale, firstX, lastX]
   );
-  const shownPiles = view.x1 ? piles.filter((pile) =>
-    pile.left < view.x1 && pile.left + pileWidth(pile) / viewZoom > view.x0
-  ) : [];
+  const shownPiles = view.x1 ? piles.filter((pile) => {
+    const margin = (COVER_WIDTH * coverScale + COVER_MARGIN) / viewZoom;
+    return pile.left - margin < view.x1 && pile.left + pileWorldWidth(pile, metrics) + margin > view.x0;
+  }) : [];
+  const coverItems = flattenCoverItems(shownPiles, metrics);
+  const displayedCovers = coversOn ? coverItems : coverFadeDone ? [] : lastCoverItems.current;
+
+  useLayoutEffect(() => {
+    if (coversOn) lastCoverItems.current = coverItems;
+  }, [coverItems, coversOn]);
+
+  useEffect(() => {
+    if (coversOn) {
+      setCoverFadeDone(false);
+      return;
+    }
+    setHover(null);
+    const duration = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : COVER_FADE_MS;
+    const timer = window.setTimeout(() => {
+      lastCoverItems.current = [];
+      setCoverFadeDone(true);
+    }, duration);
+    return () => window.clearTimeout(timer);
+  }, [coversOn]);
 
   const shownBuckets = useMemo(() => {
     if (!view.x1) return [];
@@ -555,7 +590,10 @@ const ReadAxis = forwardRef<ReadTimelineHandle, Props>(function ReadAxis(
 
   const enter = (e: ReadEntry) => (ev: React.SyntheticEvent<HTMLElement>) => {
     const r = ev.currentTarget.getBoundingClientRect();
-    setHover({ e, anchor: { x: r.left + r.width / 2, y: r.top, side: "top" } });
+    /* 封面放大后上半截可能滚在可视区外，浮卡贴着能看见的那条边 */
+    const band = coverScrollRef.current?.getBoundingClientRect();
+    const top = band ? Math.max(r.top, band.top) : r.top;
+    setHover({ e, anchor: { x: r.left + r.width / 2, y: top, side: "top" } });
   };
 
   return (
@@ -583,8 +621,59 @@ const ReadAxis = forwardRef<ReadTimelineHandle, Props>(function ReadAxis(
     >
       <ReadNav ref={navRef} bands={bands} marks={marks} range={navRange} onSeek={seekFrac} />
 
-      <div className="rd-hstage" ref={hostRef} style={{ ["--rd-hcover-width" as never]: COVER_WIDTH + "px" }}>
-        <div className="rd-hrail" ref={railRef}>
+      <div
+        className="rd-hstage"
+        ref={hostRef}
+        data-cover-scale={coverScale}
+        style={{
+          ["--rd-hcover-width" as never]: COVER_WIDTH * coverScale + "px",
+          ["--rd-hcover-height" as never]: COVER_HEIGHT * coverScale + "px",
+          ["--rd-hcover-scale" as never]: coverScale
+        }}
+      >
+        <div className="rd-hcoverscroll" ref={coverScrollRef}>
+          <div className="rd-hcovers">
+            {displayedCovers.map((item) =>
+              item.kind === "cover" ? (
+                <button
+                  key={item.key}
+                  type="button"
+                  className={"rd-hcover" + (coversOn ? "" : " is-leaving")}
+                  style={{ ["--wx" as never]: item.wx }}
+                  data-id={coversOn ? item.entry.id : undefined}
+                  aria-hidden={!coversOn || undefined}
+                  disabled={!coversOn}
+                  aria-label={item.entry.title}
+                  onMouseEnter={enter(item.entry)}
+                  onMouseLeave={() => setHover(null)}
+                  onFocus={enter(item.entry)}
+                  onBlur={() => setHover(null)}
+                  onClick={() => onPick(item.entry.id)}
+                >
+                  <span className="rd-hcover-face">
+                    {item.entry.cover ? <img src={coverUrl(item.entry.cover, item.entry.coverV)} alt="" loading="lazy" /> : null}
+                    <span className="rd-hcover-name">{item.entry.title}</span>
+                  </span>
+                </button>
+              ) : (
+                <button
+                  key={item.key}
+                  type="button"
+                  className={"rd-hcover-more" + (coversOn ? "" : " is-leaving")}
+                  style={{ ["--wx" as never]: item.wx }}
+                  aria-hidden={!coversOn || undefined}
+                  disabled={!coversOn}
+                  aria-label={`查看这组的 ${item.pile.entries.length} 本书`}
+                  onClick={() => openDay(item.pile.entries, item.pile.day, `${item.pile.entries.length} 本书`)}
+                >
+                  +{item.pile.entries.length - MAX_COVERS}
+                </button>
+              )
+            )}
+          </div>
+        </div>
+
+        <div className="rd-hrail">
           <div className="rd-hline" style={{ ["--wx" as never]: sc.width }} />
           <div
             className="rd-hfocus"
@@ -607,42 +696,6 @@ const ReadAxis = forwardRef<ReadTimelineHandle, Props>(function ReadAxis(
           {hoverStart != null && hoverEnd != null && hoverEnd > hoverStart ? (
             <span className="rd-hcover-range" style={{ ["--wx" as never]: hoverStart, ["--ww" as never]: hoverEnd - hoverStart }} aria-hidden="true" />
           ) : null}
-
-          {shownPiles.map((pile) => (
-            <div key={pile.day} className="rd-hcover-pile" style={{ ["--wx" as never]: pile.left }}>
-              {pile.entries.slice(0, MAX_COVERS).map((entry, index) => (
-                <button
-                  key={entry.id}
-                  type="button"
-                  className="rd-hcover"
-                  style={{ left: index * COVER_EDGE }}
-                  data-id={entry.id}
-                  aria-label={entry.title}
-                  onMouseEnter={enter(entry)}
-                  onMouseLeave={() => setHover(null)}
-                  onFocus={enter(entry)}
-                  onBlur={() => setHover(null)}
-                  onClick={() => onPick(entry.id)}
-                >
-                  <span className="rd-hcover-face">
-                    {entry.cover ? <img src={coverUrl(entry.cover, entry.coverV)} alt="" loading="lazy" /> : null}
-                    <span className="rd-hcover-name">{entry.title}</span>
-                  </span>
-                </button>
-              ))}
-              {pile.entries.length > MAX_COVERS ? (
-                <button
-                  type="button"
-                  className="rd-hcover-more"
-                  style={{ left: pileWidth(pile) }}
-                  aria-label={`查看这组的 ${pile.entries.length} 本书`}
-                  onClick={() => openDay(pile.entries, pile.day, `${pile.entries.length} 本书`)}
-                >
-                  +{pile.entries.length - MAX_COVERS}
-                </button>
-              ) : null}
-            </div>
-          ))}
 
           {shownBuckets.map((b) => {
             const x = sc.xOf(b.day);
@@ -684,7 +737,7 @@ const ReadAxis = forwardRef<ReadTimelineHandle, Props>(function ReadAxis(
       </div>
 
       <div className="rd-hfoot" aria-hidden="true">
-        <span>拖动平移 · 滚轮/触控板缩放 · 方向键按天移动</span>
+        <span>拖动平移 · 滚轮/触控板缩放 · Ctrl+滚轮调整封面大小 · 方向键按天移动</span>
       </div>
 
       {panel ? (

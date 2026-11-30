@@ -673,10 +673,41 @@ button.rd-cal-hover-card:focus-visible {
   min-height: 260px;
   overflow: hidden;
   --k: 1;
+  --rd-hoff: 0px;
+  /* 封面大小：100%–500%，由 Ctrl+滚轮改，和镜头缩放无关 */
+  --rd-hcover-scale: 1;
+  --rd-hcover-width: 108px;
   --rd-hcover-height: 158px;
+  --rd-hcover-more-slot: 34px;
   --rd-hcover-bottom: clamp(82px, 17%, 140px);
 }
-.rd-hrail { position: absolute; inset: 0; will-change: transform; }
+.rd-hrail {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  will-change: transform;
+  transform: translate3d(var(--rd-hoff), 0, 0);
+}
+/* 封面单独一层：水平跟着镜头走，竖向可以自己滚，放大后整张封面都够得着 */
+.rd-hcoverscroll {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  bottom: var(--rd-hcover-bottom);
+  z-index: 2;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.rd-hcovers {
+  position: relative;
+  width: 100%;
+  min-height: 100%;
+  height: max(100%, calc(var(--rd-hcover-height) + var(--rd-hcover-more-slot)));
+  overflow: clip;
+}
 .rd-hline {
   position: absolute;
   bottom: 38px;
@@ -737,13 +768,8 @@ button.rd-cal-hover-card:focus-visible {
 .rd-htk.day { z-index: 4; }
 .rd-htk.day::before { height: 3px; opacity: 0.55; }
 
-/* 书封保持屏幕尺寸，扑克牌般错开。只抬封面内层，按钮命中范围保持不动。 */
-.rd-hcover-pile {
-  position: absolute;
-  left: calc(var(--wx) * var(--k) * 1px);
-  bottom: var(--rd-hcover-bottom);
-  height: var(--rd-hcover-height);
-}
+/* 书封保持屏幕尺寸，扑克牌般错开。只抬封面内层，按钮命中范围保持不动。
+   同一层的兄弟节点按书 id 做键，日期合并或拆开时只挪位置，图片不会重载闪一下。 */
 .rd-hcover,
 .rd-hcover-more,
 .rd-hagg {
@@ -754,13 +780,14 @@ button.rd-cal-hover-card:focus-visible {
 }
 .rd-hcover {
   position: absolute;
-  top: 0;
+  bottom: 0;
+  left: calc(var(--wx) * var(--k) * 1px + var(--rd-hoff));
   width: var(--rd-hcover-width);
-  height: 100%;
+  height: var(--rd-hcover-height);
   padding: 0;
   background: transparent;
   border: 0;
-  border-radius: 5px;
+  border-radius: calc(5px * var(--rd-hcover-scale));
   cursor: pointer;
   z-index: 7;
 }
@@ -773,11 +800,15 @@ button.rd-cal-hover-card:focus-visible {
   justify-content: center;
   width: 100%;
   height: 100%;
-  padding: 12px 10px 12px 15px;
+  padding: calc(12px * var(--rd-hcover-scale)) calc(10px * var(--rd-hcover-scale)) calc(12px * var(--rd-hcover-scale)) calc(15px * var(--rd-hcover-scale));
   overflow: hidden;
   border-radius: inherit;
   border: 1px solid var(--line2);
-  background: linear-gradient(90deg, var(--bg4) 0 7px, var(--bg3) 8px 100%);
+  background: linear-gradient(
+    90deg,
+    var(--bg4) 0 calc(7px * var(--rd-hcover-scale)),
+    var(--bg3) calc(8px * var(--rd-hcover-scale)) 100%
+  );
   box-shadow: 0 3px 10px rgba(0, 0, 0, 0.3);
   color: var(--fg);
   text-align: left;
@@ -795,7 +826,7 @@ button.rd-cal-hover-card:focus-visible {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 4;
-  font-size: 13px;
+  font-size: calc(13px * var(--rd-hcover-scale));
   font-weight: 600;
   line-height: 1.4;
   overflow: hidden;
@@ -804,15 +835,16 @@ button.rd-cal-hover-card:focus-visible {
 .rd-hcover-face img + .rd-hcover-name {
   position: absolute;
   inset: auto 0 0;
-  padding: 7px 6px;
+  padding: calc(7px * var(--rd-hcover-scale)) calc(6px * var(--rd-hcover-scale));
   -webkit-line-clamp: 2;
   background: rgba(15, 14, 12, 0.8);
   color: white;
-  font-size: 11px;
+  font-size: calc(11px * var(--rd-hcover-scale));
 }
 .rd-hcover-more {
   position: absolute;
-  top: -30px;
+  bottom: calc(var(--rd-hcover-height) + 6px);
+  left: calc(var(--wx) * var(--k) * 1px + var(--rd-hoff));
   transform: translateX(-100%);
   padding: 4px 8px;
   border: 1px solid var(--line2);
@@ -824,6 +856,14 @@ button.rd-cal-hover-card:focus-visible {
   cursor: pointer;
   z-index: 9;
 }
+.rd-hcover,
+.rd-hcover-more { opacity: 1; transition: opacity 160ms ease-out; }
+@starting-style {
+  .rd-hcover,
+  .rd-hcover-more { opacity: 0; }
+}
+.rd-hcover.is-leaving,
+.rd-hcover-more.is-leaving { opacity: 0; pointer-events: none; }
 .rd-hcover-more:hover,
 .rd-hcover-more:focus-visible { border-color: var(--acc2); }
 .rd-hcover-range {
@@ -934,6 +974,13 @@ button.rd-cal-hover-card:focus-visible {
 .rd-hpanel-t { font-size: 11.5px; overflow-wrap: anywhere; }
 .rd-hpanel-a { font-size: 10px; color: var(--fg3); }
 .rd-hpanel-d { font-size: 9.5px; color: var(--fg3); font-variant-numeric: tabular-nums; }
+
+/* 减少动态效果：封面进出与悬停抬起都直接到位 */
+@media (prefers-reduced-motion: reduce) {
+  .rd-hcover,
+  .rd-hcover-more,
+  .rd-hcover-face { transition: none; }
+}
 
 /* ---- 竖排：日期尺 + 当月书目 ---- */
 .rd-vwrap { display: flex; height: 100%; min-height: 0; }
