@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { DB } from "../db";
 import type { BookPatch, BookRow } from "../../shared/types";
-import type { NewBookInput, NewBookOptions, NewBookResult } from "../../shared/bookCreation";
+import type { NewBookInput, NewBookOptions, NewBookResult, DraftBookInput } from "../../shared/bookCreation";
 import { seriesDisplay } from "../../shared/seriesText";
 import { getBook } from "./bookService";
 import { copyCoverFor, renameCoverFor } from "./coverService";
@@ -380,6 +380,49 @@ export function createBooks(db: DB, input: NewBookInput): NewBookResult {
   try {
     run();
     return { ok: true, ids };
+  } catch (e) {
+    return { ok: false, msg: "新增失败：" + (e instanceof Error ? e.message : String(e)) };
+  }
+}
+
+/**
+ * 新建一条草稿。先插一行「未命名」，再交给 updateBook 写字段、分类、状态与索引，
+ * 两段同一个事务，失败连空行一起回滚。
+ * 系列给了 id 就用精确的那条并校验媒介；没给才按 seriesName 认，允许手动建系列。
+ */
+export function createDraftBook(db: DB, input: DraftBookInput): { ok: boolean; book?: BookRow; msg?: string } {
+  const p = input || ({} as DraftBookInput);
+  const patch: BookPatch = { ...p };
+
+  let seriesId: number | null = null;
+  let mediaType = p.mediaType || "小说";
+  if (p.seriesId !== undefined && p.seriesId !== null) {
+    const sid = Number(p.seriesId);
+    if (!Number.isInteger(sid) || sid <= 0) return { ok: false, msg: "系列不对" };
+    const s = db.prepare("SELECT id, media_type FROM series WHERE id = ?").get(sid) as any;
+    if (!s) return { ok: false, msg: "这个系列不在库里" };
+    if (p.mediaType && p.mediaType !== s.media_type) return { ok: false, msg: "媒介与系列不一致" };
+    seriesId = s.id;
+    mediaType = String(s.media_type);
+    /* 精确系列已经定了，别让 updateBook 再按名字解析 */
+    delete patch.seriesName;
+    patch.mediaType = mediaType;
+  }
+
+  const id = randomUUID();
+  const at = now();
+  const run = db.transaction(() => {
+    db.prepare(
+      `INSERT INTO books (id, title, media_type, series_id, created_at, updated_at)
+       VALUES (?, '未命名', ?, ?, ?, ?)`
+    ).run(id, mediaType, seriesId, at, at);
+    const book = updateBook(db, id, patch);
+    if (!book) throw new Error("写入失败");
+    return book;
+  });
+
+  try {
+    return { ok: true, book: run() };
   } catch (e) {
     return { ok: false, msg: "新增失败：" + (e instanceof Error ? e.message : String(e)) };
   }

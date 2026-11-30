@@ -1,0 +1,40 @@
+/* 表头拖动排序：整块表头是拖柄，列宽手柄仍按自己的指针事件走 */
+.table th[draggable] {
+  cursor: grab;
+  user-select: none;
+}
+.table th[draggable]:active { cursor: grabbing; }
+.table th.col-dragging { opacity: 0.45; }
+.table th.col-over { box-shadow: inset 2px 0 0 var(--acc); }
+.table thead .col-resize { cursor: col-resize; }
+
+/* 详情行：专用的 || 手柄放在最左侧，不跟单元格里的输入抢拖动 */
+.kv > div.detail-row { gap: 6px; }
+.detail-grip {
+  order: -1;
+  flex: none;
+  width: 12px;
+  align-self: stretch;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--fg3);
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1;
+  letter-spacing: -1px;
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+  opacity: 0.55;
+}
+.detail-grip:hover,
+.detail-grip:focus-visible {
+  color: var(--acc);
+  opacity: 1;
+}
+.detail-grip:active { cursor: grabbing; }
+.kv > div.detail-over {
+  background: var(--bg3);
+  box-shadow: inset 2px 0 0 var(--acc);
+}

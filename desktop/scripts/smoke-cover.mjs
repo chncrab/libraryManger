@@ -181,8 +181,18 @@ await wait(900);
 const drawerOpen = await js("!!document.querySelector('.drawer.on')");
 check("详情抽屉打开了", drawerOpen === true);
 
-const hasBtn = await js("[...document.querySelectorAll('.dcacts .mini')].some(e => e.textContent.trim() === '搜封面')");
-check("封面区有搜封面按钮", hasBtn === true);
+const openCoverMenu = () => js(`(() => {
+  const cover = document.querySelector(".drawer.on .dc");
+  if (!cover) return false;
+  const rect = cover.getBoundingClientRect();
+  cover.dispatchEvent(new MouseEvent("contextmenu", {
+    bubbles: true, cancelable: true, button: 2, clientX: rect.left, clientY: rect.top
+  }));
+  return true;
+})()`);
+await openCoverMenu();
+const hasBtn = await js("[...document.querySelectorAll('.ctx-i')].some(e => e.textContent.trim() === '搜封面')");
+check("封面右键菜单有搜封面", hasBtn === true);
 
 /* 网格第一张卡对应的就是列表第一本，拿它的 id 记前后对照 */
 const target = JSON.parse(
@@ -196,7 +206,7 @@ const target = JSON.parse(
 );
 check("拿到封面区那本书", !!target.id, target.title || "");
 
-await clickText(".dcacts .mini", "搜封面");
+await clickText(".ctx-i", "搜封面");
 await wait(1600);
 const cards = await js("document.querySelectorAll('.csrch .ccard').length");
 check("弹层里铺出候选卡", cards > 0, cards + " 张");
@@ -220,7 +230,8 @@ const hasImg = await js("!!document.querySelector('.drawer.on .dc')");
 check("详情里换上了新图", hasImg === true);
 
 /* 移除封面：要二次确认，确认之后文件删掉，详情退回「无封面」 */
-await clickText(".dcacts .mini", "移除");
+await openCoverMenu();
+await clickText(".ctx-i", "移除");
 await wait(500);
 const asked = await js("!!document.querySelector('.cfm')");
 check("移除封面要二次确认", asked === true);
@@ -241,7 +252,8 @@ check("详情里显示无封面", emptyBox === true);
 /* ---- 搜不到时回落站内搜索 ----
    假数据里查询词以「台版」开头时 suggest 给空数组，只有站内搜索页有结果，
    跟真站上搜繁体、台版书的情形一样。这条就是那次搜不出书的回归。 */
-await clickText(".dcacts .mini", "搜封面");
+await openCoverMenu();
+await clickText(".ctx-i", "搜封面");
 await wait(1200);
 await js(`(() => {
   const inp = document.querySelector('.csrch-q input');

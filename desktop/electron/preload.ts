@@ -78,6 +78,7 @@ const api: BooklibApi = {
   copyBooks: (ids: string[]) => ipcRenderer.invoke("books:copyMany", ids),
   newBookOptions: () => ipcRenderer.invoke("books:newOptions"),
   createBooks: (p) => ipcRenderer.invoke("books:create", p),
+  createDraftBook: (p) => ipcRenderer.invoke("books:createDraft", p),
   categoryTree: () => ipcRenderer.invoke("cats:tree"),
   saveCategoryDraft: (input) => ipcRenderer.invoke("cats:saveDraft", input),
   createCategory: (name, parentId, color) => ipcRenderer.invoke("cats:create", name, parentId, color),

@@ -5,7 +5,7 @@ import { pathToFileURL } from "node:url";
 import { openDb, closeDb } from "./db";
 import type { DB } from "./db";
 import { listBooks, getBook, facets, seriesAvg, suggestBookField, bookCountries } from "./services/bookService";
-import { updateBook, deleteBook, restoreBook, copyBook, copyBooks, setRead, setRating, newBookOptions, createBooks } from "./services/editService";
+import { updateBook, deleteBook, restoreBook, copyBook, copyBooks, setRead, setRating, newBookOptions, createBooks, createDraftBook } from "./services/editService";
 import { categoryTree, createCategory, renameCategory, setCategoryColor, setCategoryParent, removeCategory, moveCategory, saveCategoryDraft } from "./services/categoryService";
 import { listReviews, counts } from "./services/reviewService";
 import { listSeries, renameSeries, seriesBooks } from "./services/seriesService";
@@ -51,7 +51,7 @@ import {
 import type { Http } from "./services/coverFetch";
 import { getSetting, setSetting } from "./services/settingsService";
 import { readViews, saveViews, updateViewCategories } from "./services/viewService";
-import type { NewBookInput } from "../shared/bookCreation";
+import type { DraftBookInput, NewBookInput } from "../shared/bookCreation";
 import type { CategoryDraftInput } from "../shared/categoryDraft";
 import { backupReviewLibrary, autoBackupWithReviews, listReviewBackups, isReviewSnapshot, restoreReviewLibrary } from "./services/reviewBackup";
 import { reconcileReviewFiles } from "./services/reviewFiles";
@@ -1102,6 +1102,7 @@ function registerIpc(): void {
   ipcMain.handle("books:copyMany", (_e, ids: string[]) => copyBooks(D(), ids || [], coverDir()));
   ipcMain.handle("books:newOptions", () => newBookOptions(D()));
   ipcMain.handle("books:create", (_e, p: NewBookInput) => createBooks(D(), p));
+  ipcMain.handle("books:createDraft", (_e, p: DraftBookInput) => createDraftBook(D(), p));
   ipcMain.handle("cats:tree", () => categoryTree(D()));
   ipcMain.handle("cats:saveDraft", (_e, input: CategoryDraftInput) => {
     const db = D();

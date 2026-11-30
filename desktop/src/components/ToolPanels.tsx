@@ -5,14 +5,12 @@ import { DEFAULT_HIDDEN } from "../columns";
 /** 工具栏下方浮出的面板，列设置与高级筛选共用外壳 */
 export function ToolPanel({
   title,
-  hint,
   onClose,
   children,
   width = 268,
   pos
 }: {
   title: string;
-  hint?: string;
   onClose: () => void;
   children: React.ReactNode;
   width?: number;
@@ -29,7 +27,6 @@ export function ToolPanel({
       }}>
         <div className="tp-h">
           <b>{title}</b>
-          {hint ? <span className="dim">{hint}</span> : null}
           <span className="spacer" />
           <button className="xbtn sm" onClick={onClose} aria-label="关闭">
             ×
@@ -60,7 +57,7 @@ export function ColumnPanel({
   };
   const list = fields.filter((f) => !f.deletedAt);
   return (
-    <ToolPanel title="列设置" hint="点一行显示或隐藏" onClose={onClose} width={230} pos={pos}>
+    <ToolPanel title="列设置" onClose={onClose} width={230} pos={pos}>
       {list.map((c) => (
         <div
           key={c.key}

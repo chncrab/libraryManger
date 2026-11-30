@@ -12,7 +12,7 @@ import CategoryAdmin from "./components/CategoryAdmin";
 import FieldAdmin from "./components/FieldAdmin";
 import CoverBatch from "./components/CoverBatch";
 import Confirm from "./components/Confirm";
-import SortBar, { DEFAULT_SORTS, normalizeSorts } from "./components/SortBar";
+import { DEFAULT_SORTS, normalizeSorts, SortAdd, SortChips } from "./components/SortBar";
 import { ColumnPanel, AdvPanel } from "./components/ToolPanels";
 import SeriesGrid from "./components/SeriesGrid";
 import SeriesTable from "./components/SeriesTable";
@@ -20,6 +20,7 @@ import SeriesPanel from "./components/SeriesPanel";
 import ViewTabs from "./components/ViewTabs";
 import ViewEditor from "./components/ViewEditor";
 import LibraryGate from "./components/LibraryGate";
+import NewBookDrawer from "./components/NewBookDrawer";
 import NewBookDialog from "./components/NewBookDialog";
 import { copyText } from "./clip";
 import { loadJson, loadStr, saveJson, saveStr } from "./store";
@@ -27,7 +28,8 @@ import { DEFAULT_HIDDEN, sortablesOf } from "./columns";
 import { EMPTY_ADV, EMPTY_VIEW_FILTER, FIXED_VIEW_ID } from "../shared/types";
 import { loadViews, saveViews } from "./viewBridge";
 import { FILTER_OPS, isActiveBookRule } from "../shared/filterRules";
-import type { NewBookInput } from "../shared/bookCreation";
+import type { DraftBookInput, NewBookInput } from "../shared/bookCreation";
+import { newBookDefaults } from "./newBookDefaults";
 import type {
   AdvFilter,
   AppInfo,
@@ -75,6 +77,13 @@ const makeTemp = (): TempState => ({
 const EMPTY_TEMP = makeTemp();
 
 type SerSort = "n" | "name" | "rating" | "updated";
+const SERIES_SORTS = [
+  { key: "n", label: "册数" },
+  { key: "name", label: "系列名" },
+  { key: "rating", label: "均分" },
+  { key: "updated", label: "最近改动" }
+];
+const seriesSortDirection = (key: string): 1 | -1 => key === "name" ? 1 : -1;
 
 interface CtxState {
   x: number;
@@ -99,8 +108,10 @@ export default function App({ startupError, onStartupReady }: { startupError: st
   const [views, setViews] = useState<LibraryView[]>([]);
   const [viewsLoaded, setViewsLoaded] = useState(false);
   const [viewId, setViewId] = useState(FIXED_VIEW_ID);
-  const [addBookOpen, setAddBookOpen] = useState(false);
-  const [firstIds, setFirstIds] = useState<string[]>([]);
+  const [newDraft, setNewDraft] = useState<DraftBookInput | null>(null);
+  const [batchAddOpen, setBatchAddOpen] = useState(false);
+  const [newRows, setNewRows] = useState<{ key: string; rows: BookRow[] } | null>(null);
+  const creatingBook = useRef(false);
 
   const [temps, setTemps] = useState<Record<string, TempState>>({});
 
@@ -126,7 +137,10 @@ export default function App({ startupError, onStartupReady }: { startupError: st
   const [seriesRows, setSeriesRows] = useState<SeriesInfo[]>([]);
   const [seriesRowsKey, setSeriesRowsKey] = useState("");
   const [seriesLoading, setSeriesLoading] = useState(false);
-  const [serSort, setSerSort] = useState<SerSort>(() => (loadStr("serSort", "n") as SerSort) || "n");
+  const [serSorts, setSerSorts] = useState<SortSpec[]>(() => {
+    const old = loadStr("serSort", "n");
+    return normalizeSorts(loadJson("seriesSorts", [{ key: old, dir: seriesSortDirection(old) }]));
+  });
   const [serPanel, setSerPanel] = useState<SeriesInfo | null>(null);
 
   const [ctx, setCtx] = useState<CtxState | null>(null);
@@ -253,16 +267,19 @@ export default function App({ startupError, onStartupReady }: { startupError: st
     let active = true;
     const off = api.onCategoriesChanged((changes) => {
       const names = new Map(changes.map(({ before, after }) => [before, after]));
+      const updateNames = (list: string[]) => list.flatMap((name) => {
+        const next = names.get(name);
+        return next === null ? [] : [next ?? name];
+      });
       setTemps((prev) => Object.fromEntries(Object.entries(prev).map(([id, state]) => [
         id,
         {
           ...state,
           filter: {
             ...state.filter,
-            categories: state.filter.categories.flatMap((name) => {
-              const next = names.get(name);
-              return next === null ? [] : [next ?? name];
-            })
+            categories: updateNames(state.filter.categories),
+            pausedCategories: updateNames(state.filter.pausedCategories),
+            excludedCategories: updateNames(state.filter.excludedCategories)
           },
           adv: state.adv.group ? {
             ...state.adv,
@@ -325,7 +342,7 @@ export default function App({ startupError, onStartupReady }: { startupError: st
 
   useEffect(() => saveJson("sorts", sorts), [sorts]);
   useEffect(() => saveJson("cols", hidden), [hidden]);
-  useEffect(() => saveStr("serSort", serSort), [serSort]);
+  useEffect(() => saveJson("seriesSorts", serSorts), [serSorts]);
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     saveStr("theme", theme);
@@ -343,21 +360,33 @@ export default function App({ startupError, onStartupReady }: { startupError: st
       const cur = prev[id] || makeTemp();
       const filter = { ...cur.filter, ...p };
       if (filter.media !== cur.filter.media) filter.seriesId = null;
+      if (p.categories) {
+        filter.pausedCategories = filter.pausedCategories.filter((name) => filter.categories.includes(name));
+        filter.excludedCategories = filter.excludedCategories.filter((name) => filter.categories.includes(name));
+      }
       return { ...prev, [id]: { ...cur, filter } };
     });
   };
 
   const setAdv = (a: AdvFilter) => setTemp({ adv: a });
 
-  const clearTemp = () => setTemps((prev) => ({ ...prev, [viewId]: makeTemp() }));
+  const clearFilters = () => setTemp({ filter: { ...EMPTY_FILTER }, adv: { ...EMPTY_ADV, fvals: [] } });
+  const clearSearch = () => setTemp({ q: "", qNow: "" });
+
+  const activeCategories = temp.filter.categories.filter((name) => !temp.filter.pausedCategories.includes(name));
+  const includeCategories = activeCategories.filter((name) => !temp.filter.excludedCategories.includes(name));
+  const excludeCategories = activeCategories.filter((name) => temp.filter.excludedCategories.includes(name));
 
   const presetKey = JSON.stringify(currentView.filter);
   const tempKey = JSON.stringify({ q: temp.qNow, filter: temp.filter, adv: temp.adv });
-  const bookKey = page + "|" + viewId + "|" + unit + "|" + presetKey + "|" + tempKey + "|" + JSON.stringify(sorts) + "|" + firstIds.join(",");
+  const bookKey = page + "|" + viewId + "|" + unit + "|" + presetKey + "|" + tempKey + "|" + JSON.stringify(sorts);
   const seriesKey = page + "|" + viewId + "|" + unit + "|" + presetKey + "|" + tempKey;
+  const newRowsKey = JSON.stringify([info?.libraryRoot, viewId, layout, currentView.filter, temp.q, temp.filter, temp.adv]);
+  const pinned = layout === "table" && newRows?.key === newRowsKey ? newRows.rows : [];
 
   /* 旧 key 的 rows/total 一律不画，避免切视图后的那一帧还挂着上一批书 */
   const shownRows = rowsKey === bookKey ? rows : [];
+  const tableRows = pinned.length ? [...pinned, ...shownRows.filter((book) => !pinned.some((row) => row.id === book.id))] : shownRows;
   const shownTotal = rowsKey === bookKey ? total : 0;
 
   const buildBookQuery = (offset: number, limit: number): BookQuery => {
@@ -370,12 +399,12 @@ export default function App({ startupError, onStartupReady }: { startupError: st
       presetCategories: preset.categories.length ? preset.categories : undefined,
       read: temp.filter.read !== "all" ? temp.filter.read : undefined,
       noCover: temp.filter.noCover,
-      categories: temp.filter.categories.length ? temp.filter.categories : undefined,
+      categories: includeCategories.length ? includeCategories : undefined,
+      excludeCategories: excludeCategories.length ? excludeCategories : undefined,
       states: temp.filter.states.length ? temp.filter.states : undefined,
       decades: temp.filter.decades.length ? temp.filter.decades : undefined,
       seriesId: temp.filter.seriesId,
       sorts,
-      firstIds,
       adv: temp.adv,
       fvals: temp.adv.fvals || [],
       offset: offset || undefined,
@@ -390,7 +419,8 @@ export default function App({ startupError, onStartupReady }: { startupError: st
       presetQ: preset.keywords.join(" ").trim() || undefined,
       media: preset.media || temp.filter.media || undefined,
       presetCategories: preset.categories.length ? preset.categories : undefined,
-      categories: temp.filter.categories.length ? temp.filter.categories : undefined,
+      categories: includeCategories.length ? includeCategories : undefined,
+      excludeCategories: excludeCategories.length ? excludeCategories : undefined,
       presetRead: preset.read !== "all" ? preset.read : undefined,
       read: temp.filter.read !== "all" ? temp.filter.read : undefined,
       states: temp.filter.states.length ? temp.filter.states : undefined,
@@ -518,16 +548,24 @@ export default function App({ startupError, onStartupReady }: { startupError: st
     if (el.scrollHeight - el.scrollTop - el.clientHeight < 400) loadMore();
   };
 
-  /* 书评、阅读页不留书库详情，回到书库时保留点开的那本 */
+  /* 离开书库只关闭浮层，保留视图和该视图的查询。 */
   useEffect(() => {
-    if (page !== "library") setPicked([]);
+    if (page !== "library") {
+      setPicked([]);
+      setColOpen(false);
+      setAdvOpen(false);
+      setSerPanel(null);
+      setNewDraft(null);
+      setBatchAddOpen(false);
+    }
     if (page !== "review") setReviewQuery("");
   }, [page]);
 
   const selectView = (id: string) => {
     setPage("library");
     setViewId(id);
-    setFirstIds([]);
+    setNewRows(null);
+    setNewDraft(null);
     setSerPanel(null);
     setColOpen(false);
     setAdvOpen(false);
@@ -655,6 +693,7 @@ export default function App({ startupError, onStartupReady }: { startupError: st
         onOk: async () => {
           await api.deleteBook(b.id);
           setPicked((p) => p.filter((x) => x !== b.id));
+          setNewRows((current) => current ? { ...current, rows: current.rows.filter((row) => row.id !== b.id) } : current);
           bump();
           say("已删除");
         }
@@ -662,19 +701,75 @@ export default function App({ startupError, onStartupReady }: { startupError: st
     }
   };
 
-  const saveAndRefresh = () => bump();
+  const updateNewRow = (book: BookRow) => {
+    setNewRows((current) => current?.rows.some((row) => row.id === book.id)
+      ? { ...current, rows: current.rows.map((row) => row.id === book.id ? book : row) }
+      : current);
+  };
+
+  const saveAndRefresh = () => {
+    if (selected && pinned.some((row) => row.id === selected)) {
+      void api.getBook(selected).then((entry) => { if (entry) updateNewRow(entry.book); }).catch(() => {});
+    }
+    bump();
+  };
+
+  const saveNewBook = async (draft: DraftBookInput) => {
+    const result = await api.createDraftBook(draft);
+    if (result.ok) {
+      setNewDraft(null);
+      bump();
+      say("已新增书目");
+    }
+    return result;
+  };
+
+  const beginNewBook = async () => {
+    const draft = newBookDefaults(preset, temp.filter, temp.adv, fields, includeCategories, facets?.series);
+    setPicked([]);
+    setSerPanel(null);
+    if (layout === "shelf") {
+      setNewDraft(draft);
+      return;
+    }
+    if (creatingBook.current) return;
+    creatingBook.current = true;
+    try {
+      const result = await saveNewBook(draft);
+      if (!result.ok || !result.book) {
+        say(result.msg || "新增失败");
+        return;
+      }
+      const book = result.book;
+      setNewRows((current) => ({
+        key: newRowsKey,
+        rows: [book, ...(current?.key === newRowsKey ? current.rows : [])]
+      }));
+      keep.current.top = 0;
+      scrollRef.current?.scrollTo({ top: 0 });
+    } catch (error) {
+      say(error instanceof Error ? error.message : "新增失败");
+    } finally {
+      creatingBook.current = false;
+    }
+  };
 
   const addBooks = async (input: NewBookInput) => {
     const result = await api.createBooks(input);
     if (!result.ok || !result.ids?.length) return result;
-    if (unit !== "book" || layout !== "table" || tempDirty || viewMedia ||
-        currentView.filter.categories.length || currentView.filter.keywords.length || currentView.filter.read !== "all") {
+    const resetView = unit !== "book" || layout !== "table" || tempDirty || !!temp.q || !!viewMedia ||
+        currentView.filter.categories.length > 0 || currentView.filter.keywords.length > 0 || currentView.filter.read !== "all";
+    if (resetView) {
       selectView(FIXED_VIEW_ID);
       setTemps((prev) => ({ ...prev, [FIXED_VIEW_ID]: makeTemp() }));
     }
     setPicked([]);
-    setFirstIds(result.ids);
-    setAddBookOpen(false);
+    const entries = await Promise.allSettled(result.ids.map((id) => api.getBook(id)));
+    setNewRows({
+      key: resetView ? JSON.stringify([info?.libraryRoot, FIXED_VIEW_ID, "table", ALL_VIEW.filter, "", EMPTY_TEMP.filter, EMPTY_TEMP.adv]) : newRowsKey,
+      rows: entries.flatMap((entry) => entry.status === "fulfilled" && entry.value ? [entry.value.book] : [])
+    });
+    setBatchAddOpen(false);
     say("已新增 " + result.ids.length + " 本书");
     bump();
     return result;
@@ -687,6 +782,7 @@ export default function App({ startupError, onStartupReady }: { startupError: st
       say("保存失败");
       return;
     }
+    updateNewRow(nb);
     bump();
   };
 
@@ -837,6 +933,7 @@ export default function App({ startupError, onStartupReady }: { startupError: st
     { key: "restore", label: "从索引备份恢复…" },
     { key: "copyLib", label: "把整个书库另存一份…" },
     { key: "s1", label: "", sep: true },
+    ...(page === "library" ? [{ key: "batchAdd", label: "按系列或作者新增…" }] : []),
     { key: "covers", label: "批量找封面…" },
     { key: "fields", label: "字段管理…" },
     { key: "cats", label: "分类管理…" },
@@ -861,6 +958,7 @@ export default function App({ startupError, onStartupReady }: { startupError: st
       if (r && !r.ok) say(r.msg || "已取消");
     }
     if (k === "covers") setCbatch(true);
+    if (k === "batchAdd") setBatchAddOpen(true);
     if (k === "fields") setFadmin(true);
     if (k === "cats") setCadmin(true);
     if (k === "theme") setTheme((t) => (t === "dark" ? "light" : "dark"));
@@ -881,7 +979,7 @@ export default function App({ startupError, onStartupReady }: { startupError: st
     if (k === "about") {
       setAsk({
         text:
-          "快捷键：/ 搜索，Ctrl+1 打开第一个书架视图，Ctrl+2 打开全部，Ctrl+3 书评，Ctrl+4 阅读，Ctrl+Shift+L 换主题，Esc 收面板。\n" +
+          "快捷键：/ 搜索，Ctrl+1 打开第一个书架视图，Ctrl+2 打开全部，Ctrl+3 书评，Ctrl+4 阅读记录，Ctrl+Shift+L 换主题，Esc 收面板。\n" +
           "书库文件夹在 " +
           (dinfo?.dir || info?.libraryRoot || "") +
           "，书、封面、书评都在里面，安装包里不含任何书目。换机器整个拷走就行。\n" +
@@ -893,7 +991,7 @@ export default function App({ startupError, onStartupReady }: { startupError: st
 
   const readLabel = (r: string) => ({ read: "已读", unread: "未读", rated: "有评分", all: "" } as Record<string, string>)[r] || "";
 
-  type Chip = { key: string; label: string; clear: () => void; preset?: boolean };
+  type Chip = { key: string; label: string; clear: () => void; preset?: boolean; category?: string };
   const chips: Chip[] = [];
   const preset = currentView.filter;
   if (preset.media) chips.push({ key: "p-media", label: "预设媒介 " + preset.media, preset: true, clear: editCurrentView });
@@ -908,7 +1006,12 @@ export default function App({ startupError, onStartupReady }: { startupError: st
     chips.push({ key: "read", label: readLabel(temp.filter.read), clear: () => patch({ read: "all" }) });
   if (temp.filter.noCover !== null)
     chips.push({ key: "cover", label: temp.filter.noCover ? "无封面" : "有封面", clear: () => patch({ noCover: null }) });
-  for (const c of temp.filter.categories) chips.push({ key: "cat-" + c, label: c, clear: () => patch({ categories: temp.filter.categories.filter((x) => x !== c) }) });
+  for (const c of temp.filter.categories) chips.push({
+    key: "cat-" + c,
+    label: c,
+    category: c,
+    clear: () => patch({ categories: temp.filter.categories.filter((x) => x !== c) })
+  });
   for (const s of temp.filter.states)
     chips.push({ key: "st-" + s, label: "拥有 " + s, clear: () => patch({ states: temp.filter.states.filter((x) => x !== s) }) });
   for (const d of temp.filter.decades)
@@ -917,6 +1020,7 @@ export default function App({ startupError, onStartupReady }: { startupError: st
     const s = facets?.series.find((x) => x.id === temp.filter.seriesId) || seriesRows.find((x) => x.id === temp.filter.seriesId);
     chips.push({ key: "series", label: "系列 " + (s?.name || ""), clear: () => patch({ seriesId: null }) });
   }
+  const advancedChipStart = chips.length;
   if (temp.adv.ratingMin != null)
     chips.push({ key: "rmin", label: "评分 ≥ " + temp.adv.ratingMin, clear: () => setAdv({ ...temp.adv, ratingMin: null }) });
   if (temp.adv.ratingMax != null)
@@ -957,7 +1061,6 @@ export default function App({ startupError, onStartupReady }: { startupError: st
     (temp.adv.group?.rules || []).filter(isActiveBookRule).length;
 
   const tempDirty =
-    !!temp.q.trim() ||
     temp.filter.media !== "" ||
     temp.filter.read !== "all" ||
     temp.filter.noCover !== null ||
@@ -971,13 +1074,22 @@ export default function App({ startupError, onStartupReady }: { startupError: st
   const shownSeries = useMemo(() => {
     if (seriesRowsKey !== seriesKey) return [];
     const cmp: Record<SerSort, (a: SeriesInfo, b: SeriesInfo) => number> = {
-      n: (a, b) => b.n - a.n || a.label.localeCompare(b.label, "zh"),
+      n: (a, b) => a.n - b.n,
       name: (a, b) => a.label.localeCompare(b.label, "zh"),
-      rating: (a, b) => (b.avg ?? -1) - (a.avg ?? -1) || b.n - a.n,
-      updated: (a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt))
+      rating: (a, b) => (a.avg ?? -1) - (b.avg ?? -1),
+      updated: (a, b) => String(a.updatedAt).localeCompare(String(b.updatedAt))
     };
-    return seriesRows.slice().sort(cmp[serSort]);
-  }, [seriesRows, seriesRowsKey, seriesKey, serSort]);
+    if (!serSorts.length) return seriesRows;
+    return seriesRows.slice().sort((a, b) => {
+      for (const { key, dir } of serSorts) {
+        if (!Object.hasOwn(cmp, key)) continue;
+        if (key === "rating" && (a.avg == null) !== (b.avg == null)) return a.avg == null ? 1 : -1;
+        const compared = cmp[key as SerSort](a, b);
+        if (compared) return compared * dir;
+      }
+      return a.label.localeCompare(b.label, "zh");
+    });
+  }, [seriesRows, seriesRowsKey, seriesKey, serSorts]);
 
   useEffect(() => {
     if (infoError || (info && (!info.hasLibrary || rowsKey === bookKey))) onStartupReady();
@@ -1005,6 +1117,87 @@ export default function App({ startupError, onStartupReady }: { startupError: st
       onManageCats={() => setCadmin(true)}
       onCategoryChanged={bump}
     />
+  );
+
+  const currentSorts = unit === "series" ? serSorts : sorts;
+  const availableSorts = unit === "series" ? SERIES_SORTS : sortables;
+  const changeSorts = (next: SortSpec[]) => {
+    setNewRows(null);
+    if (unit === "series") setSerSorts(next);
+    else setSorts(next);
+  };
+  const renderChip = (chip: Chip) => {
+    const name = chip.category;
+    if (name !== undefined) {
+      const paused = temp.filter.pausedCategories.includes(name);
+      const reversed = temp.filter.excludedCategories.includes(name);
+      const toggle = (key: "pausedCategories" | "excludedCategories") => {
+        const values = temp.filter[key];
+        patch({ [key]: values.includes(name) ? values.filter((category) => category !== name) : [...values, name] });
+      };
+      return (
+        <button
+          key={chip.key} type="button"
+          className={"chip category-chip" + (paused ? " paused" : " on") + (reversed ? " excluded" : "")}
+          aria-pressed={!paused}
+          title="左键暂停或恢复，右键删除，中键切换包含或排除"
+          onClick={() => toggle("pausedCategories")}
+          onContextMenu={(event) => { event.preventDefault(); chip.clear(); }}
+          onMouseDown={(event) => { if (event.button === 1) event.preventDefault(); }}
+          onAuxClick={(event) => {
+            if (event.button !== 1) return;
+            event.preventDefault();
+            toggle("excludedCategories");
+          }}
+        >
+          {reversed ? "排除 " : ""}{name}
+        </button>
+      );
+    }
+    return (
+      <span key={chip.key} className={"chip on" + (chip.preset ? " preset" : "")} onClick={chip.clear}
+        title={chip.preset ? "点一下编辑视图的预设" : "点掉这个条件"}>
+        {chip.label} ×
+      </span>
+    );
+  };
+
+  const toolbar = (
+    <div className="toolbar">
+      <span>{unit === "series" ? "共 " + shownSeries.length + " 个系列" : "共 " + shownTotal + " 本"}</span>
+      {unit === "book" && picked.length > 1 ? (
+        <span className="chip on" onClick={() => setPicked([])} title="取消多选">已选 {picked.length} 本 ×</span>
+      ) : null}
+      <div className="toolbar-conditions">
+        <SortChips sorts={currentSorts} onChange={changeSorts} sortables={availableSorts} />
+        {currentSorts.length > 0 && chips.length > advancedChipStart ? <span className="toolbar-divider" role="separator" aria-orientation="vertical" /> : null}
+        {chips.length > advancedChipStart ? <div className="chips advanced-chips">{chips.slice(advancedChipStart).map(renderChip)}</div> : null}
+        {advancedChipStart ? <div className="chips">{chips.slice(0, advancedChipStart).map(renderChip)}</div> : null}
+      </div>
+      {(unit === "series" ? seriesLoading : loading) ? <span>读取中…</span> : null}
+      <div className="toolbar-actions">
+        <button type="button" className="mini xs" onClick={clearFilters} disabled={!tempDirty}>清除条件</button>
+        <SortAdd sorts={currentSorts} onChange={changeSorts} sortables={availableSorts}
+          defaultDir={unit === "series" ? seriesSortDirection : undefined} />
+        <button className={"mini xs" + (advCount ? " on" : "")} onClick={(e) => {
+          anchor(e);
+          setColOpen(false);
+          setAdvOpen(!advOpen);
+        }}>
+          高级筛选{advCount ? "（" + advCount + "）" : ""}
+        </button>
+        {layout === "table" && unit === "book" ? (
+          <button className={"mini xs" + (hidden.length ? " on" : "")} onClick={(e) => {
+            anchor(e);
+            setAdvOpen(false);
+            setColOpen(!colOpen);
+          }}>
+            列设置{hidden.length ? "（隐藏 " + hidden.length + "）" : ""}
+          </button>
+        ) : null}
+        <button className="mini xs" onClick={() => void beginNewBook()} disabled={!fields.length}>新增书目</button>
+      </div>
+    </div>
   );
 
   return (
@@ -1037,8 +1230,8 @@ export default function App({ startupError, onStartupReady }: { startupError: st
               )}
               placeholder={unit === "series" ? "搜系列名、原名（@ 选字段）" : "搜书名、作者、原名（@ 选字段）"}
             />
-            <button className="mini" onClick={clearTemp} disabled={!tempDirty} title="清空临时条件，回到视图预筛选">
-              清除条件
+            <button className="mini" onClick={clearSearch} disabled={!temp.q && !temp.qNow}>
+              清除内容
             </button>
           </div>
         ) : page === "review" ? (
@@ -1054,11 +1247,17 @@ export default function App({ startupError, onStartupReady }: { startupError: st
         ) : null}
         <span className="spacer" />
         <div className="seg">
+          <button className={page === "library" ? "on" : ""} onClick={() => {
+            if (page !== "library") setPicked([]);
+            setPage("library");
+          }}>
+            书库
+          </button>
           <button className={page === "review" ? "on" : ""} onClick={() => setPage("review")}>
             书评
           </button>
           <button className={page === "read" ? "on" : ""} onClick={() => setPage("read")}>
-            阅读
+            阅读记录
           </button>
         </div>
         <button className="mini" onClick={moreMenu} title="备份、恢复、主题">
@@ -1095,49 +1294,23 @@ export default function App({ startupError, onStartupReady }: { startupError: st
           <>
             {sidebar}
             <div className="main">
-              <div className="toolbar">
-                <span>共 {shownSeries.length} 个系列</span>
-                <select value={serSort} onChange={(e) => setSerSort(e.target.value as SerSort)}>
-                  <option value="n">按册数</option>
-                  <option value="name">按系列名</option>
-                  <option value="rating">按均分</option>
-                  <option value="updated">按最近改动</option>
-                </select>
-                <span className="dim">点一行或一格看系列详情，可写系列总评</span>
-                <button
-                  className={"mini xs" + (advCount ? " on" : "")}
-                  onClick={(e) => {
-                    anchor(e);
-                    setAdvOpen(!advOpen);
-                  }}
-                  title="按字段组合筛选条件"
-                >
-                  高级筛选{advCount ? "（" + advCount + "）" : ""}
-                </button>
-                <div className="chips">
-                  {chips.map((c) => (
-                    <span
-                      key={c.key}
-                      className={"chip on" + (c.preset ? " preset" : "")}
-                      onClick={c.clear}
-                      title={c.preset ? "点一下编辑视图的预设" : "点掉这个条件"}
-                    >
-                      {c.label} ×
-                    </span>
-                  ))}
-                </div>
-                <span className="spacer" />
-                <button className="mini xs" onClick={() => setAddBookOpen(true)}>新增书目</button>
-                {seriesLoading ? <span>读取中…</span> : null}
-              </div>
+              {toolbar}
 
               {advOpen ? (
                 <AdvPanel adv={temp.adv} fields={fields} categories={cats.map((c) => c.name)} onChange={setAdv} onClose={() => setAdvOpen(false)} pos={panelPos} />
               ) : null}
 
-              <div className="scroll">
+              <div className="scroll" ref={scrollRef}>
                 {layout === "table" ? (
-                  <SeriesTable list={shownSeries} onOpen={setSerPanel} />
+                  <>
+                    {pinned.length ? (
+                      <section className="new-series-books" aria-label="新增书目">
+                        <TableView rows={pinned} selected={picked} fields={fields} cats={cats} hidden={hidden}
+                          onSelect={pickBook} onCtx={openCtx} onPatch={patchBook} newBookId={pinned[0]?.id} />
+                      </section>
+                    ) : null}
+                    <SeriesTable list={shownSeries} onOpen={setSerPanel} />
+                  </>
                 ) : (
                   <SeriesGrid list={shownSeries} onOpen={setSerPanel} />
                 )}
@@ -1148,52 +1321,7 @@ export default function App({ startupError, onStartupReady }: { startupError: st
           <>
             {sidebar}
             <div className="main">
-              <div className="toolbar">
-                <span>共 {shownTotal} 本</span>
-                {picked.length > 1 ? (
-                  <span className="chip on" onClick={() => setPicked([])} title="点掉取消多选">
-                    已选 {picked.length} 本 ×
-                  </span>
-                ) : null}
-                <SortBar sorts={sorts} onChange={(next) => { setFirstIds([]); setSorts(next); }} sortables={sortables} />
-                {layout === "table" ? (
-                  <button
-                    className={"mini xs" + (hidden.length ? " on" : "")}
-                    onClick={(e) => {
-                      anchor(e);
-                      setColOpen(!colOpen);
-                    }}
-                    title="选择表格显示哪些列"
-                  >
-                    列设置{hidden.length ? "（隐藏 " + hidden.length + "）" : ""}
-                  </button>
-                ) : null}
-                <button
-                  className={"mini xs" + (advCount ? " on" : "")}
-                  onClick={(e) => {
-                    anchor(e);
-                    setAdvOpen(!advOpen);
-                  }}
-                  title="按字段组合筛选条件"
-                >
-                  高级筛选{advCount ? "（" + advCount + "）" : ""}
-                </button>
-                <div className="chips">
-                  {chips.map((c) => (
-                    <span
-                      key={c.key}
-                      className={"chip on" + (c.preset ? " preset" : "")}
-                      onClick={c.clear}
-                      title={c.preset ? "点一下编辑视图的预设" : "点掉这个条件"}
-                    >
-                      {c.label} ×
-                    </span>
-                  ))}
-                </div>
-                <span className="spacer" />
-                <button className="mini xs" onClick={() => setAddBookOpen(true)}>新增书目</button>
-                {loading ? <span>读取中…</span> : null}
-              </div>
+              {toolbar}
 
               {colOpen ? (
                 <ColumnPanel fields={fields} hidden={hidden} onChange={setHidden} onClose={() => setColOpen(false)} pos={panelPos} />
@@ -1203,13 +1331,13 @@ export default function App({ startupError, onStartupReady }: { startupError: st
               ) : null}
 
               <div className="scroll" ref={scrollRef} onScroll={onScroll}>
-                {shownRows.length ? (
+                {(layout === "table" ? tableRows.length : shownRows.length) ? (
                   <>
                     {layout === "shelf" ? (
                       <GridView rows={shownRows} selected={picked} onSelect={pickBook} onCtx={openCtx} />
                     ) : (
                       <TableView
-                        rows={shownRows}
+                        rows={tableRows}
                         selected={picked}
                         fields={fields}
                         cats={cats}
@@ -1217,6 +1345,7 @@ export default function App({ startupError, onStartupReady }: { startupError: st
                         onSelect={pickBook}
                         onCtx={openCtx}
                         onPatch={patchBook}
+                        newBookId={pinned[0]?.id}
                       />
                     )}
                     <div className="loadmore">
@@ -1262,7 +1391,10 @@ export default function App({ startupError, onStartupReady }: { startupError: st
       </div>
 
       <DetailPanel id={selected} fields={fields} cats={cats} onClose={() => setPicked([])} onSaved={saveAndRefresh} />
-      {addBookOpen ? <NewBookDialog onClose={() => setAddBookOpen(false)} loadOptions={api.newBookOptions} onCreate={addBooks} /> : null}
+      {page === "library" && newDraft ? (
+        <NewBookDrawer initial={newDraft} fields={fields} cats={cats} onSave={saveNewBook} onClose={() => setNewDraft(null)} />
+      ) : null}
+      {batchAddOpen ? <NewBookDialog onClose={() => setBatchAddOpen(false)} loadOptions={api.newBookOptions} onCreate={addBooks} /> : null}
 
       {serPanel ? (
         <SeriesPanel
