@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import api, { coverUrl } from "../api";
+import api from "../api";
 import "./ReviewAssociationDialog.css";
 
 export type ReviewAssociationTarget = { kind: "book"; id: string } | { kind: "series"; id: number };
-type Result = { target: ReviewAssociationTarget; title: string; description: string; cover: string };
+type Result = { target: ReviewAssociationTarget; label: string };
 type Search = { rows: Result[]; pending: boolean; error: string };
 
 interface Props {
@@ -34,19 +34,18 @@ export default function ReviewAssociationDialog({ title, initialKind, onConfirm,
         if (kind === "book") {
           // Match each keyword separately so short words can fall back to LIKE.
           const result = await api.listBooks({ presetQ: q, limit: 40, sorts: [{ key: "title", dir: 1 }] });
-          rows = result.rows.map((b) => ({
-            target: { kind, id: b.id },
-            title: b.title,
-            description: [b.authors.join("、"), b.seriesName, b.reviewGrade && "已有书评"].filter(Boolean).join(" · "),
-            cover: b.cover ? coverUrl(b.cover, b.coverV) : ""
-          }));
+          rows = result.rows.map((b) => {
+            const author = b.authors.join("、");
+            return {
+              target: { kind, id: b.id },
+              label: author ? `${author} · ${b.title}` : b.title
+            };
+          });
         } else {
-          const result = await api.seriesList({ q });
+          const result = await api.seriesList({ q, includeAuthor: true });
           rows = result.map((s) => ({
             target: { kind, id: s.id },
-            title: s.label,
-            description: [s.original !== s.label && s.original, s.mediaType, s.n + " 册"].filter(Boolean).join(" · "),
-            cover: s.cover ? coverUrl(s.cover, s.coverV) : ""
+            label: s.author ? `${s.author} · ${s.label}` : s.label
           }));
         }
         if (active) setSearch({ rows, pending: false, error: "" });
@@ -118,11 +117,7 @@ export default function ReviewAssociationDialog({ title, initialKind, onConfirm,
           {search.rows.map((r) => (
             <button key={r.target.id} type="button" className={"bp-i" + (selected === r ? " on" : "")}
               aria-pressed={selected === r} disabled={busy} onClick={() => { setSelected(r); setError(""); }}>
-              {r.cover ? <img src={r.cover} alt="" /> : <span className="bp-cov" />}
-              <span className="bp-t">
-                <span>{r.title}</span>
-                <span className="dim">{r.description}</span>
-              </span>
+              <span className="bp-t" title={r.label}>{r.label}</span>
             </button>
           ))}
           {search.pending ? <div className="empty" role="status">搜索中…</div> : null}

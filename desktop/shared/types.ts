@@ -234,6 +234,8 @@ export interface SeriesQuery {
   decades?: number[];
   adv?: AdvFilter;
   fvals?: FieldFilter[];
+  /** 顺带取系列主作者，关联这类要显示作者的场合才开，默认不查 */
+  includeAuthor?: boolean;
 }
 
 /* ---- 自定义书库视图 ---- */
@@ -432,6 +434,8 @@ export interface SeriesInfo {
   /** 封面版本，取那张封面所属书的 updated_at，道理同 BookRow.coverV */
   coverV: string;
   updatedAt: string;
+  /** 系列主作者，册序最靠前那本的作者。只有 SeriesQuery.includeAuthor 为真时才有 */
+  author?: string;
 }
 
 /** 改系列名：只传要改的那个键，没传的保持原值 */

@@ -88,7 +88,8 @@ export function listSeries(db: DB, arg: string | SeriesQuery = ""): SeriesInfo[]
       avg: r.avg == null ? null : Number(r.avg),
       cover: coverOf.get(r.id)?.file || "",
       coverV: coverOf.get(r.id)?.upd || "",
-      updatedAt: r.updatedAt || ""
+      updatedAt: r.updatedAt || "",
+      ...(q.includeAuthor ? { author: seriesAuthor(db, r.id) } : {})
     }))
     .sort((a, b) => b.n - a.n || a.label.localeCompare(b.label, "zh"));
 }
