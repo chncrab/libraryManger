@@ -27,8 +27,6 @@ const OPEN_EVENT = "review-cover-open";
 const EDGE = 8;
 const OFFSET_X = 16;
 const OFFSET_Y = 14;
-const LEAVE_GRACE = 480;
-const POPUP_GRACE = 320;
 const GAP = 12;
 const PAD = 18;
 const TITLE_H = 22;
@@ -84,7 +82,8 @@ export default function ReviewCoverLink({ title, bookId, seriesId, onOpenBook }:
   const instance = useRef<object>({}).current;
   const trigger = useRef<HTMLButtonElement>(null);
   const popup = useRef<HTMLDivElement>(null);
-  const leaveTimer = useRef<number | undefined>(undefined);
+  /* 固定是同步状态，鼠标刚点完马上移开也不会被当成未固定而关掉 */
+  const pinnedRef = useRef(false);
   const placement = useRef<Placement>("anchor");
   const pointer = useRef({ x: 0, y: 0 });
   const suppressFocus = useRef(false);
@@ -96,32 +95,20 @@ export default function ReviewCoverLink({ title, bookId, seriesId, onOpenBook }:
   const [viewport, setViewport] = useState(() => ({ w: window.innerWidth, h: window.innerHeight }));
   const gallery = seriesId ?? expandedSeries;
 
-  const cancelLeave = useCallback(() => {
-    window.clearTimeout(leaveTimer.current);
-    leaveTimer.current = undefined;
-  }, []);
-
   const close = useCallback(() => {
-    cancelLeave();
+    pinnedRef.current = false;
     placement.current = "follow";
     setOpen(false);
     setPinned(false);
     setExpandedSeries(null);
     setBooks(null);
     setActiveBook(null);
-  }, [cancelLeave]);
+  }, []);
 
   const openPopup = useCallback(() => {
-    cancelLeave();
     document.dispatchEvent(new CustomEvent(OPEN_EVENT, { detail: instance }));
     setOpen(true);
-  }, [cancelLeave, instance]);
-
-  const scheduleClose = useCallback((delay: number) => {
-    if (pinned) return;
-    cancelLeave();
-    leaveTimer.current = window.setTimeout(close, delay);
-  }, [cancelLeave, close, pinned]);
+  }, [instance]);
 
   const placeFollow = useCallback(() => {
     const panel = popup.current;
@@ -164,8 +151,6 @@ export default function ReviewCoverLink({ title, bookId, seriesId, onOpenBook }:
     panel.style.left = clamp(rect.left, EDGE, window.innerWidth - w - EDGE) + "px";
     panel.style.top = clamp(rect.top, EDGE, window.innerHeight - h - EDGE) + "px";
   }, []);
-
-  useEffect(() => cancelLeave, [cancelLeave]);
 
   useEffect(() => {
     const sync = () => setViewport({ w: window.innerWidth, h: window.innerHeight });
@@ -256,7 +241,7 @@ export default function ReviewCoverLink({ title, bookId, seriesId, onOpenBook }:
   };
 
   const showFollowing = (event: MouseEvent<HTMLButtonElement>) => {
-    if (!pinned && document.querySelector(".rv-cover-pop.pinned")) return;
+    if (!pinnedRef.current && document.querySelector(".rv-cover-pop.pinned")) return;
     rememberPointer(event);
     if (placement.current !== "pinned") placement.current = "follow";
     openPopup();
@@ -264,19 +249,19 @@ export default function ReviewCoverLink({ title, bookId, seriesId, onOpenBook }:
 
   const follow = (event: MouseEvent<HTMLButtonElement>) => {
     rememberPointer(event);
-    if (pinned) return;
+    if (pinnedRef.current) return;
     placement.current = "follow";
     if (open) placeFollow();
   };
 
+  /* 未固定的浮窗只是跟着书名预览，指针一离开就收，不留等待 */
   const leaveTitle = () => {
-    if (pinned) return;
-    placement.current = "frozen";
-    scheduleClose(LEAVE_GRACE);
+    if (pinnedRef.current) return;
+    close();
   };
 
   const showAnchored = (event: FocusEvent<HTMLButtonElement>) => {
-    if (suppressFocus.current || pinned) return;
+    if (suppressFocus.current || pinnedRef.current) return;
     if (document.querySelector(".rv-cover-pop.pinned")) return;
     if (!event.currentTarget.matches(":focus-visible")) return;
     placement.current = "anchor";
@@ -284,13 +269,15 @@ export default function ReviewCoverLink({ title, bookId, seriesId, onOpenBook }:
   };
 
   const pinOrClose = () => {
-    if (pinned) {
+    if (pinnedRef.current) {
       close();
       return;
     }
     if (open) placement.current = "pinned";
     else if (placement.current !== "follow") placement.current = "anchor";
     openPopup();
+    /* 先落同步标记再改 state，紧接着的 mouseleave/blur 不会把刚固定的浮窗收掉 */
+    pinnedRef.current = true;
     setPinned(true);
     setActiveBook((current) => current ?? books?.[0]?.id ?? null);
   };
@@ -320,7 +307,9 @@ export default function ReviewCoverLink({ title, bookId, seriesId, onOpenBook }:
         onMouseMove={follow}
         onMouseLeave={leaveTitle}
         onFocus={showAnchored}
-        onBlur={() => { if (!pinned) scheduleClose(180); }}
+        onBlur={(event) => {
+          if (!pinnedRef.current && !popup.current?.contains(event.relatedTarget)) close();
+        }}
         onClick={pinOrClose}
       >
         {title}
@@ -334,14 +323,12 @@ export default function ReviewCoverLink({ title, bookId, seriesId, onOpenBook }:
           aria-label={title + "的封面"}
           style={popupStyle}
           onMouseEnter={() => {
-            cancelLeave();
             if (placement.current === "follow") placement.current = "frozen";
           }}
-          onMouseLeave={() => scheduleClose(POPUP_GRACE)}
-          onFocus={cancelLeave}
+          onMouseLeave={() => { if (!pinnedRef.current) close(); }}
           onBlur={(event) => {
-            if (pinned) return;
-            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) scheduleClose(180);
+            if (pinnedRef.current) return;
+            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) close();
           }}
         >
           {books?.length ? (

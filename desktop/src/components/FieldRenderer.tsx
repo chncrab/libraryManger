@@ -59,12 +59,18 @@ export function valuesOf(f: FieldDef, b: BookRow): string[] {
   return f.builtin === 0 ? b.custom[f.key] || [] : builtinValues(f, b);
 }
 
+function ratingText(value: string): string {
+  const n = Number(value);
+  return value.trim() !== "" && Number.isFinite(n) ? n.toFixed(1) : value;
+}
+
 /** 表格与详情里显示的那一行字 */
 export function valuesText(f: FieldDef, b: BookRow): string {
   const v = valuesOf(f, b);
   if (!v.length) return "";
   if (f.type === "switch") return v[0] === "1" ? "✓" : "";
-  if (f.type === "rating" || f.type === "number") {
+  if (f.type === "rating") return ratingText(v[0]);
+  if (f.type === "number") {
     const n = Number(v[0]);
     return Number.isFinite(n) ? String(Math.round(n * 100) / 100) : v[0];
   }
@@ -182,19 +188,21 @@ export function FieldEditor({ field, values, onCommit, autoOpen, onDismiss, pick
     );
   }
   if (field.type === "number" || field.type === "rating") {
+    const rating = field.type === "rating";
+    const formatted = rating ? ratingText(one) : one;
+    const initial = Number(formatted) === Number(one) ? formatted : one;
     return (
       <input
         className={(inCell ? "tc-in " : "") + "num"}
         autoFocus={autoOpen}
         type="number"
-        step={field.type === "rating" ? "0.1" : "1"}
-        min={field.type === "rating" ? "0" : undefined}
-        max={field.type === "rating" ? "10" : undefined}
-        defaultValue={one}
-        placeholder={field.type === "rating" ? "0 到 10" : undefined}
+        step={rating ? "0.1" : "1"}
+        min={rating ? "0" : undefined}
+        max={rating ? "10" : undefined}
+        defaultValue={initial}
         onBlur={(e) => {
-          const v = e.target.value === "" ? [] : [e.target.value];
-          if (e.target.value !== one) onCommit(v);
+          const raw = e.target.value;
+          if (raw !== initial) onCommit(raw === "" ? [] : [raw]);
         }}
         onKeyDown={(e) => {
           if (e.key === "Enter") (e.target as HTMLInputElement).blur();

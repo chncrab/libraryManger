@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { LibraryView } from "../../shared/types";
 import { FIXED_VIEW_ID } from "../../shared/types";
+import api from "../api";
 
 interface Props {
   views: LibraryView[];
@@ -22,6 +23,23 @@ interface Props {
 export default function ViewTabs({ views, currentId, active, onSelect, onAdd, onMenu, onDelete, onMove, addDisabled }: Props) {
   const [dragId, setDragId] = useState<string | null>(null);
   const [overId, setOverId] = useState<string | null>(null);
+  const [maximized, setMaximized] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    let gotEvent = false;
+    const off = api.onWindowMaximized((v) => {
+      gotEvent = true;
+      setMaximized(v);
+    });
+    void api.isWindowMaximized().then((v) => {
+      if (alive && !gotEvent) setMaximized(v);
+    });
+    return () => {
+      alive = false;
+      off();
+    };
+  }, []);
 
   const allOn = active && currentId === FIXED_VIEW_ID;
 
@@ -33,7 +51,7 @@ export default function ViewTabs({ views, currentId, active, onSelect, onAdd, on
   };
 
   return (
-    <div className="viewtabs" aria-label="书库视图">
+    <div className={"viewtabs" + (maximized ? " maximized" : "")} aria-label="书库视图">
       <div className="vt-all">
         <div
           className={"vt-tab fixed" + (allOn ? " on" : "")}

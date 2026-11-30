@@ -2330,6 +2330,17 @@ button {
 .vt-plus:hover { border-color: var(--acc); color: var(--acc2); }
 .vt-plus:disabled { opacity: 0.35; cursor: default; }
 
+/* 最大化时没有标题栏余量，标签本体顶到窗口上边和左边，
+   屏幕顶边与左上角直接落到对应标签的点击范围里；其余空白仍由 .viewtabs 拖动 */
+.viewtabs.maximized { padding-left: 0; }
+.viewtabs.maximized .vt-all { align-self: stretch; }
+.viewtabs.maximized .vt-tab {
+  height: 100%;
+  border-top: none;
+  border-radius: 0;
+}
+.viewtabs.maximized .vt-plus { height: 100%; }
+
 .chip.preset { border-style: dashed; color: var(--fg3); }
 .facet.preset { color: var(--fg3); cursor: default; }
 .facet.preset:hover { background: none; color: var(--fg3); }

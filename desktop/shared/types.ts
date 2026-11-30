@@ -691,6 +691,8 @@ export interface BooklibApi {
   onStartupProgress(cb: (progress: StartupProgress) => void): () => void;
   info(): Promise<AppInfo>;
   setWindowTheme(theme: "light" | "dark"): Promise<void>;
+  isWindowMaximized(): Promise<boolean>;
+  onWindowMaximized(cb: (maximized: boolean) => void): () => void;
 
   /* 书库文件夹：一个文件夹装全部用户数据，换机器搬它就行 */
   libraryRecent(): Promise<LibraryBrief[]>;
