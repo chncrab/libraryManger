@@ -194,6 +194,8 @@ export interface BookQuery {
   categories?: string[];
   /** 视图预设分类。与 categories 各自成一条条件，同一本册要同时落在两边 */
   presetCategories?: string[];
+  /** 排除的分类，服务层展开后代后整支排除 */
+  excludeCategories?: string[];
   states?: string[];
   ebook?: string[];
   decades?: number[];
@@ -223,6 +225,8 @@ export interface SeriesQuery {
   q?: string;
   presetCategories?: string[];
   categories?: string[];
+  /** 排除的分类，成员条件里同样要求这一册不落在被排除的子树 */
+  excludeCategories?: string[];
   presetRead?: ReadFilter;
   read?: ReadFilter;
   states?: string[];
@@ -754,6 +758,7 @@ export interface BooklibApi {
   copyBooks(ids: string[]): Promise<BookRow[]>;
   newBookOptions(): Promise<NewBookOptions>;
   createBooks(input: NewBookInput): Promise<NewBookResult>;
+  createDraftBook(input: import("./bookCreation").DraftBookInput): Promise<{ ok: boolean; book?: BookRow; msg?: string }>;
   categoryTree(): Promise<CatNode[]>;
   saveCategoryDraft(input: import("./categoryDraft").CategoryDraftInput): Promise<import("./categoryDraft").CategoryDraftResult>;
   createCategory(name: string, parentId: number | null, color?: string): Promise<CatResult>;

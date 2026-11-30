@@ -283,6 +283,17 @@ export function bookWhere(
     );
     params.push(...picked);
   }
+  if (q.excludeCategories && q.excludeCategories.length) {
+    /* 排除也按整棵子树算：排除「题材」就是旗下所有标签的书都不要 */
+    const picked = expandCategories(db, q.excludeCategories);
+    if (picked.length) {
+      const marks = picked.map(() => "?").join(",");
+      where.push(
+        `NOT EXISTS (SELECT 1 FROM book_categories bc JOIN categories c ON c.id = bc.category_id WHERE bc.book_id = ${alias}.id AND c.name IN (${marks}))`
+      );
+      params.push(...picked);
+    }
+  }
   if (q.states && q.states.length) {
     const marks = q.states.map(() => "?").join(",");
     where.push(`${alias}.id IN (SELECT book_id FROM book_states WHERE state IN (${marks}))`);

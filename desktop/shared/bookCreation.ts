@@ -3,7 +3,14 @@
  * 逻辑只在 services/editService.ts。
  */
 
+import type { BookPatch } from "./types";
+
 export type NewBookMode = "series-one" | "series-many" | "author" | "blank";
+
+/** 新建草稿：与编辑用同一套字段，系列优先按 id 精确指定 */
+export interface DraftBookInput extends BookPatch {
+  seriesId?: number | null;
+}
 
 export interface NewBookInput {
   mode: NewBookMode;

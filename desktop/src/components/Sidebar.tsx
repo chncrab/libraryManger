@@ -9,6 +9,10 @@ export interface FilterState {
   read: "all" | "read" | "unread" | "rated";
   noCover: boolean | null;
   categories: string[];
+  /** 暂时不参与筛选的分类，顶部条件条可以恢复 */
+  pausedCategories: string[];
+  /** 明确排除的分类，展开后代后整支排除 */
+  excludedCategories: string[];
   states: string[];
   decades: number[];
   seriesId: number | null;
@@ -19,6 +23,8 @@ export const EMPTY_FILTER: FilterState = {
   read: "all",
   noCover: null,
   categories: [],
+  pausedCategories: [],
+  excludedCategories: [],
   states: [],
   decades: [],
   seriesId: null
@@ -42,11 +48,11 @@ export default function Sidebar({ facets, filter, presetMedia = "", unit = "book
   const [editingTag, setEditingTag] = useState<{ id: number; name: string; color?: string } | null>(null);
   if (!facets) return <aside className="side" />;
 
-  /* 和 demo 一样：普通点击是单选替换，再点一次取消；Shift 点击是叠加 */
+  /* 普通点击是单选替换，再点一次取消；Ctrl 点击是叠加，再按一次取消这一项 */
   const pick = (key: MultiKey, value: string | number, ev: React.MouseEvent) => {
     const cur = filter[key] as (string | number)[];
     let next: (string | number)[];
-    if (ev.shiftKey) next = cur.includes(value) ? cur.filter((x) => x !== value) : [...cur, value];
+    if (ev.ctrlKey || ev.metaKey) next = cur.includes(value) ? cur.filter((x) => x !== value) : [...cur, value];
     else if (cur.length === 1 && cur[0] === value) next = [];
     else next = [value];
     onChange({ [key]: next } as Partial<FilterState>);

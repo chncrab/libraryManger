@@ -722,7 +722,7 @@ async function smoke() {
     await setSearch("测试唯一正文");
     await until("书评正文关键词生效", async () => (await count(".rvi")) === 1, 10000);
     check("按正文过滤出对应书评", (await run(() => document.querySelector(".rvi-t").textContent)).includes("银河英雄传说"));
-    assert(await openPage("阅读"), "找不到阅读入口");
+    assert(await openPage("阅读记录"), "找不到阅读记录入口");
     await until("阅读页无通用搜索框", async () => !(await query(".topbar .search")));
     await clickTab("全部");
     await until("切回书库时临时搜索保留", async () => (await count(BOOK_ROWS)) === 5 && (await searchValue()) === "星海", 10000);

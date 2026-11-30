@@ -1,4 +1,5 @@
-import { Fragment, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import api, { coverUrl } from "../api";
 import type { BookPatch, BookRow, CatNode, FieldDef } from "../../shared/types";
 import { gradeIcon } from "./GridView";
@@ -7,6 +8,9 @@ import CoverSearch from "./CoverSearch";
 import CoverViewer from "./CoverViewer";
 import Confirm from "./Confirm";
 import CategoryTagDialog from "./CategoryTagDialog";
+import CtxMenu from "./CtxMenu";
+import { useFieldOrder } from "./useFieldOrder";
+import "./fieldOrder.css";
 
 interface Props {
   id: string | null;
@@ -106,6 +110,9 @@ function Body({
   const [msg, setMsg] = useState("");
   const [finding, setFinding] = useState(false);
   const [askCover, setAskCover] = useState(false);
+  const [coverMenu, setCoverMenu] = useState<{ x: number; y: number } | null>(null);
+  const dragField = useRef<string | null>(null);
+  const [overField, setOverField] = useState<string | null>(null);
   const msgTimer = useRef<number>(0);
 
   const flash = (t: string) => {
@@ -153,9 +160,11 @@ function Body({
     flash("封面已移除");
   };
 
-  const usable = fields.filter((f) => !f.deletedAt && f.builtin !== 3);
-  const head = usable.filter((f) => f.key === "title" || f.key === "subtitle");
-  const rest = usable.filter((f) => f.key !== "title" && f.key !== "subtitle");
+  const usable = fields.filter((field) => !field.deletedAt && field.builtin !== 3);
+  const byKey = new Map(usable.map((field) => [field.key, field]));
+  const keys = usable.flatMap((field) => field.key === "series"
+    ? [field.key, "series-original"] : [field.key]);
+  const { order, move } = useFieldOrder("detailFieldOrder", keys);
 
   const editor = (f: FieldDef) => (
     <FieldEditor
@@ -168,71 +177,58 @@ function Body({
     />
   );
 
-  /* 系列与卷在原界面里是一行放两个控件，字段驱动之后照旧并排。
-     阅读开始与结束各自成行，两条日期分开看更清楚，不必挤在一行 */
-  const PAIRS: Record<string, string[]> = { series: ["index"] };
-  const merged = new Set(Object.values(PAIRS).flat());
-  const row = (f: FieldDef) => {
-    const mates = (PAIRS[f.key] || []).map((k) => rest.find((x) => x.key === k)).filter(Boolean) as FieldDef[];
-    /* 系列有两个名字。格子里那个是这本书挂靠的名字，原名是系列自己的身份，
-       改原名动的是整个系列，所以单独成一行，走系列改名那条路 */
-    if (f.key === "series") {
+  const row = (key: string) => {
+    const field = byKey.get(key);
+    const body = () => {
+      if (!field) return <SeriesNameField book={b} onPatched={onPatched} onSaved={onSaved} flash={flash} />;
+      if (field.patchKey !== "categories") return editor(field);
       return (
-        <Fragment key={f.key}>
-          <Row label={f.label}>
-            <div className="drow2">
-              {editor(f)}
-              {mates.map((m) => editor(m))}
-            </div>
-          </Row>
-          {b.seriesId ? (
-            <Row label="系列原名">
-              <SeriesNameField book={b} onPatched={onPatched} onSaved={onSaved} flash={flash} />
-            </Row>
-          ) : null}
-        </Fragment>
+        <div onContextMenu={(e) => {
+          const name = (e.target as Element).closest("[data-pick-name]")?.getAttribute("data-pick-name");
+          const tag = cats.find((item) => item.name === name);
+          if (!tag) return;
+          e.preventDefault();
+          setEditingTag(tag);
+        }}>
+          {editor(field)}
+        </div>
       );
-    }
-    if (mates.length) {
-      return (
-        <Row key={f.key} label={f.label}>
-          <div className="drow2">
-            {editor(f)}
-            {mates.map((m) => editor(m))}
-          </div>
-        </Row>
-      );
-    }
-    /* 评分旁边那句范围提示是原界面就有的，字段驱动之后跟着字段走 */
-    if (f.patchKey === "rating") {
-      return (
-        <Row key={f.key} label={f.label}>
-          <div className="drow2">
-            {editor(f)}
-            <span className="dim">0 到 10，空着算未评分</span>
-          </div>
-        </Row>
-      );
-    }
-    if (f.patchKey === "categories") {
-      return (
-        <Row key={f.key} label={f.label}>
-          <div onContextMenu={(e) => {
-            const name = (e.target as Element).closest("[data-pick-name]")?.getAttribute("data-pick-name");
-            const tag = cats.find((c) => c.name === name);
-            if (!tag) return;
-            e.preventDefault();
-            setEditingTag(tag);
-          }}>
-            {editor(f)}
-          </div>
-        </Row>
-      );
-    }
+    };
     return (
-      <Row key={f.key} label={f.label}>
-        {editor(f)}
-      </Row>
+      <div key={key} data-field-key={key} className={"detail-row" + (overField === key ? " detail-over" : "")}
+        onDragOver={(event) => {
+          if (!dragField.current || dragField.current === key) return;
+          event.preventDefault();
+          event.dataTransfer.dropEffect = "move";
+          setOverField(key);
+        }}
+        onDragLeave={(event) => {
+          if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+          setOverField((current) => current === key ? null : current);
+        }}
+        onDrop={(event) => {
+          const source = dragField.current;
+          if (!source) return;
+          event.preventDefault();
+          move(source, key);
+          dragField.current = null;
+          setOverField(null);
+        }}
+      >
+        <span>{field?.label || "系列原名"}</span>
+        <span className="ctl">{body()}</span>
+        <span className="detail-grip" draggable aria-hidden="true" title="拖动调整位置"
+          onDragStart={(event) => {
+            dragField.current = key;
+            event.dataTransfer.effectAllowed = "move";
+            event.dataTransfer.setData("text/plain", key);
+          }}
+          onDragEnd={() => {
+            dragField.current = null;
+            setOverField(null);
+          }}
+        >||</span>
+      </div>
     );
   };
 
@@ -249,7 +245,10 @@ function Body({
       </div>
       <div className="db">
         <div className="dtop">
-          <div className="dcwrap">
+          <div className="dcwrap" onContextMenu={(event) => {
+            event.preventDefault();
+            setCoverMenu({ x: event.clientX, y: event.clientY });
+          }}>
             {b.cover ? (
               <img
                 className="dc click"
@@ -261,29 +260,10 @@ function Body({
             ) : (
               <div className="dc empty">无封面</div>
             )}
-            <div className="dcacts">
-              <button className="mini xs" onClick={changeCover} title="选一张本地图片作为封面，旧图会被替换掉">
-                换封面
-              </button>
-              <button className="mini xs" onClick={() => setFinding(true)} title="按书名或 ISBN 去豆瓣找，选一张落盘">
-                搜封面
-              </button>
-              <button className="mini xs" onClick={() => setAskCover(true)} title="删掉这张封面图">
-                移除
-              </button>
-            </div>
-          </div>
-          <div className="dfields">
-            {head.map((f) => (
-              <div key={f.key} className="dhead-field">
-                <label className="dlab">{f.label}</label>
-                <FieldEditor field={f} values={valuesOf(f, b)} bookId={b.id} onCommit={(v) => put(f, v)} />
-              </div>
-            ))}
           </div>
         </div>
 
-        <div className="kv edit">{rest.filter((f) => !merged.has(f.key)).map(row)}</div>
+        <div className="kv edit">{order.filter((key) => key !== "series-original" || b.seriesId).map(row)}</div>
 
         {data.review && data.review.md ? (
           <>
@@ -292,6 +272,23 @@ function Body({
           </>
         ) : null}
       </div>
+
+      {coverMenu ? createPortal(
+        <CtxMenu
+          {...coverMenu}
+          items={[
+            { key: "change", label: "换封面" },
+            { key: "search", label: "搜封面" },
+            { key: "remove", label: "移除", danger: true, disabled: !b.cover }
+          ]}
+          onPick={(key) => {
+            if (key === "change") void changeCover();
+            if (key === "search") setFinding(true);
+            if (key === "remove") setAskCover(true);
+          }}
+          onClose={() => setCoverMenu(null)}
+        />, document.body
+      ) : null}
 
       {editingTag ? (
         <CategoryTagDialog
@@ -334,15 +331,6 @@ function Body({
       {b.cover && coverOpen ? (
         <CoverViewer src={coverUrl(b.cover, b.coverV)} title={b.title} onClose={() => setCoverOpen(false)} />
       ) : null}
-    </div>
-  );
-}
-
-function Row({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <div>
-      <span>{label}</span>
-      <span className="ctl">{children}</span>
     </div>
   );
 }

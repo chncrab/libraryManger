@@ -184,6 +184,18 @@ button {
   font-size: 12px;
 }
 .chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.toolbar-conditions, .toolbar-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.toolbar-actions { margin-left: auto; justify-content: flex-end; }
+.toolbar-divider { height: 16px; width: 1px; background: var(--line2); flex: none; }
+.category-chip.paused { color: var(--fg3); border-color: var(--line); background: var(--bg2); }
+.category-chip.excluded.on { border-style: dashed; }
+.new-series-books { margin-bottom: 14px; }
+.new-book-actions { justify-content: flex-end; }
 .chip {
   height: 22px;
   display: inline-flex;

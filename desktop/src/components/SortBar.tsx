@@ -1,13 +1,16 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { SortSpec } from "../../shared/types";
 
 export const DEFAULT_SORTS: SortSpec[] = [{ key: "title", dir: 1 }];
 
-/* 老配置里可能存着旧键，排序时找不到会被忽略，这里只把形状理正 */
+/* 老配置里可能存着旧键，排序时找不到会被忽略，这里只把形状理正。
+   数组原样过滤，空数组也保留：最后一条排序允许删掉 */
 export function normalizeSorts(v: unknown): SortSpec[] {
   if (Array.isArray(v)) {
     const out = v.filter((x) => x && typeof x.key === "string" && (x.dir === 1 || x.dir === -1)) as SortSpec[];
-    return out.length ? out : DEFAULT_SORTS;
+    if (out.length) return out;
+    /* 空数组是有意的结果（最后一条排序被删掉）；坏条目仍退回默认 */
+    return v.length === 0 ? [] : DEFAULT_SORTS;
   }
   if (typeof v === "string" && v) {
     return [{ key: v, dir: v === "rating" || v === "year" || v === "read" ? -1 : 1 }];
@@ -15,25 +18,18 @@ export function normalizeSorts(v: unknown): SortSpec[] {
   return DEFAULT_SORTS;
 }
 
-/**
- * 排序条件做成可拖拽的圆片，工具栏与设置面板共用这一套。
- * 点一下翻方向，× 去掉，拖到别的位置就换优先级。
- * 能排的字段由外部的字段表给，自定义字段建出来就在列表里。
- */
-export default function SortBar({
-  sorts,
-  onChange,
-  sortables,
-  compact = false
-}: {
+interface SortBarProps {
   sorts: SortSpec[];
   onChange: (s: SortSpec[]) => void;
   sortables: { key: string; label: string }[];
-  compact?: boolean;
-}) {
-  const [drag, setDrag] = useState<number | null>(null);
-  const [addOpen, setAddOpen] = useState(false);
+}
 
+/**
+ * 已选排序条件的圆片。左键翻方向，右键删除，拖到别的位置换优先级。
+ * 可排序字段由外部传入，自定义字段建出来就能用。
+ */
+export function SortChips({ sorts, onChange, sortables }: SortBarProps) {
+  const [drag, setDrag] = useState<number | null>(null);
   const labelOf = (key: string) => sortables.find((s) => s.key === key)?.label || key;
 
   const move = (from: number, to: number) => {
@@ -44,14 +40,8 @@ export default function SortBar({
     onChange(next);
   };
 
-  const add = (key: string) => {
-    if (sorts.some((s) => s.key === key)) return;
-    onChange([...sorts, { key, dir: key === "rating" || key === "read" || key === "year" ? -1 : 1 }]);
-    setAddOpen(false);
-  };
-
   return (
-    <div className={"sortbar" + (compact ? " compact" : "")}>
+    <div className="sortbar">
       {sorts.map((s, i) => (
         <span
           key={s.key}
@@ -61,47 +51,106 @@ export default function SortBar({
           onDragEnd={() => setDrag(null)}
           onDragOver={(e) => {
             e.preventDefault();
-            if (drag !== null && drag !== i) move(drag, i), setDrag(i);
+            if (drag !== null && drag !== i) {
+              move(drag, i);
+              setDrag(i);
+            }
           }}
-          title="拖到别处换优先级，点一下翻方向"
+          onClick={() => onChange(sorts.map((x, j) => (j === i ? { ...x, dir: x.dir === 1 ? -1 : 1 } : x)))}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            onChange(sorts.filter((_, j) => j !== i));
+          }}
+          title="拖到别处换优先级；左键翻方向，右键删除"
         >
-          <b onClick={() => onChange(sorts.map((x, j) => (j === i ? { ...x, dir: x.dir === 1 ? -1 : 1 } : x)))}>
-            {labelOf(s.key)} {s.dir === 1 ? "↑" : "↓"}
-          </b>
-          {sorts.length > 1 ? (
-            <i
-              title="去掉这个排序条件"
-              onClick={(e) => {
-                e.stopPropagation();
-                onChange(sorts.filter((_, j) => j !== i));
-              }}
-            >
-              ×
-            </i>
-          ) : null}
+          {labelOf(s.key)} {s.dir === 1 ? "↑" : "↓"}
         </span>
       ))}
-
-      <div className="sort-add">
-        <button className="mini xs" onClick={() => setAddOpen(!addOpen)} title="再加一个排序条件">
-          + 排序
-        </button>
-        {addOpen ? (
-          <>
-            <div className="sort-mask" onClick={() => setAddOpen(false)} />
-            <div className="sort-pop">
-              {sortables
-                .filter((s) => !sorts.some((x) => x.key === s.key))
-                .map((s) => (
-                  <div key={s.key} className="sort-item" onClick={() => add(s.key)}>
-                    {s.label}
-                  </div>
-                ))}
-              {sortables.every((s) => sorts.some((x) => x.key === s.key)) ? <div className="dim">都加上了</div> : null}
-            </div>
-          </>
-        ) : null}
-      </div>
     </div>
+  );
+}
+
+/**
+ * 「＋排序」按钮与候选弹层。弹层按按钮位置夹在窗口内，窄窗口也不会跑出去；
+ * 关闭时整块卸载，不留下遮罩。
+ */
+export function SortAdd({
+  sorts,
+  onChange,
+  sortables,
+  defaultDir
+}: SortBarProps & { defaultDir?: (key: string) => 1 | -1 }) {
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+  const btn = useRef<HTMLButtonElement>(null);
+
+  const dirOf: (key: string) => 1 | -1 =
+    defaultDir || ((key: string) => (key === "rating" || key === "read" || key === "year" ? -1 : 1));
+
+  const toggle = () => {
+    if (open) {
+      setOpen(false);
+      return;
+    }
+    const r = btn.current?.getBoundingClientRect();
+    if (r) {
+      const width = 180;
+      const height = 220;
+      const left = Math.max(8, Math.min(r.left, window.innerWidth - width - 8));
+      let top = r.bottom + 4;
+      if (top + height > window.innerHeight - 8) top = Math.max(8, r.top - height - 4);
+      setPos({ left, top });
+    }
+    setOpen(true);
+  };
+
+  const add = (key: string) => {
+    if (sorts.some((s) => s.key === key)) return;
+    onChange([...sorts, { key, dir: dirOf(key) }]);
+    setOpen(false);
+  };
+
+  return (
+    <div className="sort-add">
+      <button ref={btn} className="mini xs" onClick={toggle} title="再加一个排序条件">
+        ＋排序
+      </button>
+      {open ? (
+        <>
+          <div className="sort-mask" onClick={() => setOpen(false)} />
+          <div
+            className="sort-pop"
+            style={{
+              position: "fixed",
+              left: pos ? pos.left : 8,
+              top: pos ? pos.top : 8,
+              right: "auto",
+              maxWidth: "calc(100vw - 16px)",
+              maxHeight: "50vh",
+              overflowY: "auto"
+            }}
+          >
+            {sortables
+              .filter((s) => !sorts.some((x) => x.key === s.key))
+              .map((s) => (
+                <div key={s.key} className="sort-item" onClick={() => add(s.key)}>
+                  {s.label}
+                </div>
+              ))}
+            {sortables.every((s) => sorts.some((x) => x.key === s.key)) ? <div className="dim">都加上了</div> : null}
+          </div>
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+/** 旧调用点继续可用：圆片与加号并排，内部仍是两个可单独摆放的组件 */
+export default function SortBar({ sorts, onChange, sortables }: SortBarProps & { compact?: boolean }) {
+  return (
+    <>
+      <SortChips sorts={sorts} onChange={onChange} sortables={sortables} />
+      <SortAdd sorts={sorts} onChange={onChange} sortables={sortables} />
+    </>
   );
 }

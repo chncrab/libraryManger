@@ -77,13 +77,14 @@ for (const act of acts) {
     await clickText(".seg button", act.slice(6));
     await wait(900);
   } else if (act.startsWith("tab:")) {
-    await clickText(".seg button", act.slice(4));
+    const label = act.slice(4);
+    await clickText(".seg button", label === "阅读" ? "阅读记录" : label);
     await wait(900);
   } else if (act.startsWith("close")) {
     await evalJs("(() => { const m = document.querySelector('.mask'); if (m) m.click(); })()");
     await wait(500);
   } else if (act === "clearchips") {
-    await evalJs("(() => { document.querySelectorAll('.chip.on').forEach((c) => c.click()); })()");
+    await clickText(".toolbar-actions button", "清除条件");
     await wait(900);
   } else if (act === "ctx") {
     await evalJs(`(() => { const c = document.querySelectorAll('.card')[0];
@@ -93,8 +94,15 @@ for (const act of acts) {
     await evalJs("(() => { const b = [...document.querySelectorAll('.rvm-h .mini')].find(x => x.textContent === '编辑'); if (b) b.click(); })()");
     await wait(700);
   } else if (act === "csearch") {
-    /* 详情里点「搜封面」，等候选图下来 */
-    await clickText(".dcacts .mini", "搜封面");
+    await evalJs(`(() => {
+      const cover = document.querySelector(".drawer.on .dc");
+      if (!cover) return;
+      const rect = cover.getBoundingClientRect();
+      cover.dispatchEvent(new MouseEvent("contextmenu", {
+        bubbles: true, cancelable: true, button: 2, clientX: rect.left, clientY: rect.top
+      }));
+    })()`);
+    await clickText(".ctx-i", "搜封面");
     await wait(2600);
   } else if (act === "cbatch") {
     /* 顶栏更多 → 批量找封面… */

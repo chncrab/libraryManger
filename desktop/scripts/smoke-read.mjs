@@ -201,7 +201,7 @@ async function smoke() {
     await call("Emulation.setFocusEmulationEnabled", { enabled: true });
     await resize(1260, 780);
     await until("全部表格加载", () => query(".table tbody tr"), 15000);
-    check("打开阅读", await button("阅读"));
+    check("打开阅读记录", await button("阅读记录"));
     const api = await evaluate("(async () => ({ list: await window.api.readTimeline(), stats: await window.api.readStats() }))()");
     check("只有小说进入阅读视图", api.list.length === 34 && !api.list.some((entry) => entry.id === "manga"));
     check("按实际读完日统计", api.stats.byDay.find((entry) => entry.day === "2025-03-20")?.n === 26);
@@ -280,7 +280,7 @@ async function smoke() {
       await until("点闰日固定浮窗", () => query(pinned));
       check("单本日期不直接打开详情", !(await query(".drawer.on")));
       await mouseClick(popupCard);
-      await until("点浮窗里的书打开详情", () => query(".drawer.on .dhead-field input[value='闰日唯一测试书']"));
+      await until("点浮窗里的书打开详情", () => query(".drawer.on [data-field-key=title] input[value='闰日唯一测试书']"));
       await run(() => {
         const date = document.querySelector('.drawer.on input[type="date"][value="2024-02-29"]');
         date.focus();
@@ -450,7 +450,7 @@ async function smoke() {
       await until("月历同样能固定浮窗", () => query(pinned));
       const rangeA = `${pinned} .rd-cal-hover-card`;
       await run((sel) => [...document.querySelectorAll(sel)].find((card) => card.textContent.includes('区间甲')).click(), rangeA);
-      await until("月历点浮窗内的书才开对应详情", () => query(".drawer.on .dhead-field input[value='区间甲']"));
+      await until("月历点浮窗内的书才开对应详情", () => query(".drawer.on [data-field-key=title] input[value='区间甲']"));
       await click(".drawer.on .xbtn");
       await click(cell("2025-03-11"));
       check("月历将只填开始日的书计入当天", await dayCount("2025-03-11") === 4 && await run((sel) => {
@@ -517,7 +517,7 @@ async function smoke() {
       check("竖排标出只填开始日期", await evaluate("document.querySelector('.rd-vbooks').textContent.includes('仅有开始日期')"));
       check("竖排有原年度导航条", await query(".rd-vwrap .rd-nav"));
       await click('.rd-vbook[data-id="dense-1"]');
-      await until("竖排书目打开详情", () => query(".drawer.on .dhead-field input[value='同日测试书 1']"));
+      await until("竖排书目打开详情", () => query(".drawer.on [data-field-key=title] input[value='同日测试书 1']"));
       await click(".drawer.on .xbtn");
       check("关闭详情保留竖排日期", await timelineDay() === "2025-03-20");
       const top = () => evaluate("document.querySelector('.rd-vbooks').scrollTop");
@@ -570,7 +570,7 @@ async function smoke() {
       for (const type of ["mousePressed", "mouseReleased"]) {
         await call("Input.dispatchMouseEvent", { type, ...overlap.edge, button: "left", clickCount: 1 });
       }
-      await until("叠放封面用真实点击打开对应作品", () => query(".drawer.on .dhead-field input[value='同日测试书 " + overlap.id.slice(6) + "']"));
+      await until("叠放封面用真实点击打开对应作品", () => query(".drawer.on [data-field-key=title] input[value='同日测试书 " + overlap.id.slice(6) + "']"));
       await click(".drawer.on .xbtn");
       await mouseClick(".rd-hcover-more");
       await until("叠放的数量按钮可打开未露出的书目", () => evaluate("[...document.querySelectorAll('.rd-hpanel-row')].some(el => el.textContent.includes('同日测试书 26'))"));
