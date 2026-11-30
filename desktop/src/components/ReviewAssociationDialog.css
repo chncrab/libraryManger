@@ -1,0 +1,9 @@
+.rv-association { max-width: calc(100vw - 24px); min-height: min(390px, 76vh); }
+.rv-association-title { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.rv-association .cad-h h3 { flex: none; }
+.rv-association-search { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.rv-association .bp-i { width: 100%; text-align: left; background: transparent; }
+.rv-association .bp-i:hover { background: var(--bg3); }
+.rv-association .bp-i.on { background: var(--bg4); }
+.rv-association .bp-t > span { display: block; }
+.rv-association-error { color: var(--red); overflow-wrap: anywhere; }

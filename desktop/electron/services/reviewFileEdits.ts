@@ -640,7 +640,7 @@ export function moveFileReview(
 
   const occupied = allRows(db).find(
     (r) =>
-      r.id !== row.id &&
+      (r.kind !== row.kind || r.id !== row.id) &&
       ((bookId && r.bookId === bookId) || (seriesId !== null && r.seriesId === seriesId))
   );
   if (occupied) {
