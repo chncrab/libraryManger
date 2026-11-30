@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { categoryTagStyle } from "./CategoryTagDialog";
 
 export interface PickItem {
@@ -35,6 +35,8 @@ export function SinglePick({
   onCommit,
   placeholder = "未选择",
   title,
+  optionStyle,
+  emptyOption,
   autoOpen = false,
   onDismiss
 }: {
@@ -43,6 +45,8 @@ export function SinglePick({
   onCommit: (v: string) => void;
   placeholder?: string;
   title?: string;
+  optionStyle?: (value: string) => CSSProperties | undefined;
+  emptyOption?: string;
   autoOpen?: boolean;
   onDismiss?: () => void;
 }) {
@@ -50,7 +54,7 @@ export function SinglePick({
   return (
     <div className="mp" ref={box}>
       <div className="mp-show" onClick={() => setOpen(!open)} title={title || "点开选择"}>
-        {value ? <span className="mp-one">{value}</span> : <span className="dim">{placeholder}</span>}
+        {value ? <span className="mp-one" style={optionStyle?.(value)}>{value}</span> : <span className="dim">{placeholder}</span>}
         <span className="mp-arrow">▾</span>
       </div>
       {open ? (
@@ -64,7 +68,7 @@ export function SinglePick({
                 if (o !== value) onCommit(o);
               }}
             >
-              {o}
+              <span style={optionStyle?.(o)}>{o || emptyOption}</span>
             </div>
           ))}
           {options.length === 0 ? <div className="dim">没有可选项</div> : null}

@@ -125,15 +125,7 @@ function Body({
     flash("已保存");
   };
 
-  /* 某个字段改了就提交，内建走原有补丁键，自定义走 custom */
-  const put = (f: FieldDef, vals: string[]) => {
-    const p = patchOf(f, vals);
-    if (f.patchKey === "isRead" && vals.length && !b.readDate) {
-      commit({ ...p, readDate: today() });
-      return;
-    }
-    commit(p);
-  };
+  const put = (field: FieldDef, values: string[]) => void commit(patchOf(field, values));
 
   const changeCover = async () => {
     const r = await api.pickCover(b.id);
@@ -171,7 +163,7 @@ function Body({
       field={f}
       values={valuesOf(f, b)}
       bookId={b.id}
-      pickAll={f.patchKey === "categories" ? cats : undefined}
+      pickAll={f.patchKey === "categories" || f.patchKey === "country" ? cats : undefined}
       onCommit={(v) => put(f, v)}
     />
   );
@@ -355,10 +347,6 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
   );
 }
 
-/**
- * 系列原名。改的是整个系列的身份，同系列的书一起变，系列总评的文件名也跟着改，
- * 所以走 series:update，不走书籍补丁；改完重取这本书，让系列名与原名一起刷新。
- */
 function SeriesNameField({
   book,
   onPatched,
@@ -372,8 +360,11 @@ function SeriesNameField({
 }) {
   const cur = book.seriesOriginal || "";
   const [draft, setDraft] = useState(cur);
+  const [bound, setBound] = useState(false);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
+  const saving = useRef(false);
+  const nameInput = useRef<HTMLInputElement>(null);
 
   /* 换书、或者改完重取回来，输入框跟着库里的值走 */
   useEffect(() => {
@@ -383,53 +374,73 @@ function SeriesNameField({
 
   const save = async () => {
     const v = draft.trim();
-    if (busy || v === cur) return;
-    if (!v) {
-      setDraft(cur);
-      setErr("系列原名不能空着，它是这个系列的身份");
+    if (saving.current || v === cur) return;
+    if (bound && !v) {
+      setErr("系列原名不能为空");
       return;
     }
     const sid = book.seriesId;
     if (!sid) return;
+    saving.current = true;
     setBusy(true);
     try {
-      const r = await api.seriesUpdate(sid, { name: v });
-      if (!r.ok) {
-        setErr(r.msg || "没有改成");
+      let next: BookRow | null;
+      let message: string | undefined;
+      if (bound) {
+        const result = await api.seriesUpdate(sid, { name: v, sourceBookId: book.id });
+        if (!result.ok) {
+          setErr(result.msg || "修改系列原名失败");
+          return;
+        }
+        message = result.msg;
+        next = (await api.getBook(book.id))?.book ?? null;
+      } else {
+        next = await api.updateBook(book.id, { seriesOriginal: v || null });
+      }
+      if (!next) {
+        setErr("保存系列原名失败");
         return;
       }
-      const d = await api.getBook(book.id);
-      if (d) onPatched(d.book);
+      setDraft(next.seriesOriginal);
+      onPatched(next);
       onSaved();
       setErr("");
-      flash(r.msg || "系列原名已改");
+      flash(message || "系列原名已保存");
+    } catch (error) {
+      setErr(error instanceof Error ? error.message : "保存系列原名失败");
     } finally {
+      saving.current = false;
       setBusy(false);
     }
   };
 
   return (
-    <div className="dcol">
-      <input
-        value={draft}
-        placeholder="原作语言的写法"
-        disabled={busy}
-        onChange={(e) => setDraft(e.target.value)}
-        onBlur={() => void save()}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") (e.target as HTMLInputElement).blur();
-          if (e.key === "Escape") {
-            setDraft(cur);
-            setErr("");
-          }
-        }}
-      />
-      {err ? <div className="dcol-err">{err}</div> : <div className="dcol-hint">改的是整个系列的名字，同系列的书一起变</div>}
+    <div className="dcol" onBlur={(event) => {
+      if (!event.currentTarget.contains(event.relatedTarget)) void save();
+    }}>
+      <div className="drow2">
+        <input
+          ref={nameInput}
+          aria-label="系列原名"
+          value={draft}
+          disabled={busy}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") e.currentTarget.blur();
+            if (e.key === "Escape") {
+              setDraft(cur);
+              setErr("");
+            }
+          }}
+        />
+        <label className="chk" onMouseDown={(event) => {
+          if (document.activeElement === nameInput.current) event.preventDefault();
+        }}>
+          <input type="checkbox" checked={bound} disabled={busy} onChange={(event) => setBound(event.target.checked)} />
+          <span>绑定系列</span>
+        </label>
+      </div>
+      {err ? <div className="dcol-err" role="alert">{err}</div> : null}
     </div>
   );
-}
-
-function today(): string {
-  const d = new Date();
-  return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
 }

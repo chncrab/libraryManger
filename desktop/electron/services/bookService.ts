@@ -15,6 +15,7 @@ const ORDER_COL: Record<string, string> = {
   index: "b.series_index",
   rating: "b.rating",
   read: "b.read_date",
+  reading: "b.is_reading",
   readStart: "b.read_start",
   year: "b.publish_year",
   updated: "b.updated_at",
@@ -53,11 +54,13 @@ export function orderBy(db: DB, sorts?: SortSpec[]): string {
 
 const SELECT_ROW = `
 SELECT b.id, b.title, b.subtitle, b.original_title, b.original_subtitle, b.media_type,
-       b.series_id, b.series_index, b.country, b.is_mystery, b.publish_date, b.publish_year,
-       b.is_read, b.read_start, b.read_date, b.rating, b.ebook_state, b.note, b.cover_file, b.updated_at,
+       b.series_id, b.series_index, b.series_original_override, b.country, b.is_mystery, b.publish_date, b.publish_year,
+       b.is_read, b.is_reading, b.read_start, b.read_date, b.rating, b.ebook_state, b.note, b.cover_file, b.updated_at,
        s.name AS series_name, s.zh_name AS series_zh,
-       (SELECT group_concat(a.name, '、') FROM book_authors ba JOIN authors a ON a.id = ba.author_id
-          WHERE ba.book_id = b.id) AS authors_text,
+       (SELECT group_concat(name, '、') FROM (
+          SELECT a.name FROM book_authors ba JOIN authors a ON a.id = ba.author_id
+           WHERE ba.book_id = b.id ORDER BY ba.ord, ba.author_id
+        )) AS authors_text,
        (SELECT group_concat(c.name, '、') FROM book_categories bc JOIN categories c ON c.id = bc.category_id
           WHERE bc.book_id = b.id) AS cats_text,
        (SELECT group_concat(bs.state, '、') FROM book_states bs WHERE bs.book_id = b.id) AS states_text,
@@ -70,6 +73,7 @@ function splitList(v: unknown): string[] {
 }
 
 function toRow(r: any): BookRow {
+  const sharedOriginal = String(r.series_name || "");
   return {
     id: r.id,
     title: r.title,
@@ -79,13 +83,15 @@ function toRow(r: any): BookRow {
     mediaType: r.media_type,
     seriesId: r.series_id,
     seriesName: r.series_name ? seriesDisplay(r.series_zh, r.series_name) : "",
-    seriesOriginal: r.series_name || "",
+    /* 单册覆盖优先，没有覆盖才落到系列原名 */
+    seriesOriginal: String(r.series_original_override || "").trim() || sharedOriginal,
     seriesIndex: r.series_index,
     country: r.country,
     isMystery: !!r.is_mystery,
     publishDate: r.publish_date,
     publishYear: r.publish_year,
     isRead: !!r.is_read,
+    isReading: !!r.is_reading,
     readDate: r.read_date,
     readStart: r.read_start,
     rating: r.rating,
@@ -180,9 +186,9 @@ function fieldWhere(terms: BookSearchFieldTerm[], alias: string): { sql: string;
     } else if (term.field === "系列") {
       where.push(
         `EXISTS (SELECT 1 FROM series sx WHERE sx.id = ${alias}.series_id` +
-          ` AND (sx.name LIKE ? OR sx.zh_name LIKE ?))`
+          ` AND (sx.name LIKE ? OR sx.zh_name LIKE ? OR COALESCE(${alias}.series_original_override, '') LIKE ?))`
       );
-      params.push(like, like);
+      params.push(like, like, like);
     } else if (term.field === "分类") {
       where.push(
         `EXISTS (SELECT 1 FROM book_categories bc JOIN categories c ON c.id = bc.category_id` +

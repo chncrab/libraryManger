@@ -65,7 +65,7 @@ export default function TableView({ rows, selected, fields, cats, hidden, onSele
         <FieldCell
           field={f}
           row={b}
-          pickAll={f.patchKey === "categories" ? cats : undefined}
+          pickAll={f.patchKey === "categories" || f.patchKey === "country" ? cats : undefined}
           editing={active === key}
           onDismiss={() => setActive((k) => (k === key ? null : k))}
           onPatch={onPatch}

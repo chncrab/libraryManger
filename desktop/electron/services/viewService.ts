@@ -86,9 +86,9 @@ function writeViews(db: DB, views: LibraryView[]): void {
   setSetting(db, VIEW_CONFIG_KEY, JSON.stringify({ v: 1, views }));
 }
 
-/** 分类改名时，随库保存的视图预筛选继续引用同一个分类。 */
-export function renameViewCategory(db: DB, before: string, after: string): void {
-  if (before === after) return;
+/** 用同一份变更表更新预筛选，批量改名时只替换一次。 */
+export function updateViewCategories(db: DB, names: ReadonlyMap<string, string | null>): void {
+  if (!names.size) return;
   const row = db.prepare("SELECT value FROM settings WHERE key = ?").get(VIEW_CONFIG_KEY) as { value: string } | undefined;
   if (!row) return;
   let config: { v?: number; views?: LibraryView[] } | null;
@@ -101,8 +101,11 @@ export function renameViewCategory(db: DB, before: string, after: string): void 
   let changed = false;
   for (const view of config.views) {
     const filter = view?.filter;
-    if (!Array.isArray(filter?.categories) || !filter.categories.includes(before)) continue;
-    filter.categories = [...new Set(filter.categories.map((name) => name === before ? after : name))];
+    if (!Array.isArray(filter?.categories) || !filter.categories.some((name) => names.has(name))) continue;
+    filter.categories = [...new Set(filter.categories.flatMap((name) => {
+      const next = names.get(name);
+      return next === null ? [] : [next ?? name];
+    }))];
     changed = true;
   }
   if (changed) setSetting(db, VIEW_CONFIG_KEY, JSON.stringify(config));

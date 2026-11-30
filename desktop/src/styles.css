@@ -755,13 +755,19 @@ button {
 .ctl input[type="date"] { color-scheme: dark; }
 .ctl .num { width: 72px; flex: none; }
 .drow2 { display: flex; gap: 8px; align-items: center; }
-/* 系列原名单独一行，下面跟一句说明；改不动时那句话换成理由，能换行不受挤 */
 .dcol { display: flex; flex-direction: column; gap: 3px; }
-.dcol-hint, .dcol-err { font-size: 11.5px; line-height: 1.55; }
-.dcol-hint { color: var(--fg3); }
-.dcol-err { color: var(--red); }
-.drow2 .chk { display: flex; align-items: center; gap: 5px; color: var(--fg2); font-size: 12px; flex: none; }
-.drow2 .chk input { width: auto; }
+.dcol-err { color: var(--red); font-size: 11.5px; line-height: 1.55; }
+.dcol .drow2 > input { min-width: 0; }
+.ctl .chk {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--fg2);
+  font-size: 12px;
+  flex: none;
+  white-space: nowrap;
+}
+.ctl .chk input { width: auto; margin: 0; padding: 0; }
 
 /* 多选下拉 */
 .mp { position: relative; }
@@ -2292,7 +2298,7 @@ button {
   background: var(--bg);
   color: var(--fg2);
   font-size: 12px;
-  cursor: pointer;
+  cursor: default;
   user-select: none;
   outline: none;
   position: relative;
@@ -2309,8 +2315,6 @@ button {
   height: 2px;
   background: var(--acc);
 }
-.vt-tab.custom { cursor: grab; }
-.vt-tab.custom:active { cursor: grabbing; }
 .vt-tab.dragging { opacity: 0.45; }
 .vt-tab.over { border-color: var(--acc); }
 .vt-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

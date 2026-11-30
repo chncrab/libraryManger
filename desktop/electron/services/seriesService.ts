@@ -161,6 +161,10 @@ export function oneSeries(db: DB, id: number): SeriesInfo | undefined {
  * 译名没有唯一约束，撞了只提示不拦，拦死了反而挡路；后果是书评首部写这个译名时
  * 可能认到另一个系列上去，提示足够。
  *
+ * sourceBookId 是发起改名的单册。共享名换了，这一册不该再留着与系列不同的单册原名，
+ * 所以同一个事务里校验它确实属于这个系列，再清掉它的覆盖；别的册的覆盖原样保留。
+ * 只清覆盖、共享名没动时也照样做，界面原样保存不会把覆盖留着。
+ *
  * 文件那边不在这里做。系列总评的文件名由原名派生，改名之后由调用方拿返回的 renamed
  * 去走 writeOne，服务层不碰文件系统。
  */
@@ -176,9 +180,12 @@ export function renameSeries(db: DB, id: number, patch: SeriesPatch): SeriesResu
 
   const oldName = String(cur.name);
   const oldZh = String(cur.zhName || "");
-  if (name === oldName && zhName === oldZh) return { ok: true, series: oneSeries(db, id) };
+  const nameChanged = name !== oldName;
+  const zhChanged = zhName !== oldZh;
+  const sourceBookId = String(patch.sourceBookId || "").trim();
+  if (!nameChanged && !zhChanged && !sourceBookId) return { ok: true, series: oneSeries(db, id) };
 
-  if (name !== oldName) {
+  if (nameChanged) {
     const hit = db
       .prepare("SELECT id FROM series WHERE media_type = ? AND name = ? AND id <> ?")
       .get(cur.mediaType, name, id) as any;
@@ -195,7 +202,7 @@ export function renameSeries(db: DB, id: number, patch: SeriesPatch): SeriesResu
   }
 
   let warn = "";
-  if (zhName) {
+  if (zhName && (nameChanged || zhChanged)) {
     const others = db.prepare("SELECT name, zh_name FROM series WHERE id <> ?").all(id) as any[];
     const clash = others.find((r) => {
       const zh = String(r.zh_name || "");
@@ -204,13 +211,36 @@ export function renameSeries(db: DB, id: number, patch: SeriesPatch): SeriesResu
     if (clash) warn = "这个译名与另一个系列重了，书评首部写这个名字时可能认到那个系列上";
   }
 
+  let sourceMissing = false;
   const run = db.transaction(() => {
-    db.prepare("UPDATE series SET name = ?, zh_name = ? WHERE id = ?").run(name, zhName, id);
-    /* 全文索引的系列列是原名与译名拼起来的，不会自己跟，名下每本都得重灌 */
-    const books = db.prepare("SELECT id FROM books WHERE series_id = ? AND deleted_at IS NULL").all(id) as any[];
-    for (const b of books) rebuildFts(db, String(b.id));
+    if (nameChanged || zhChanged) {
+      db.prepare("UPDATE series SET name = ?, zh_name = ? WHERE id = ?").run(name, zhName, id);
+    }
+    if (sourceBookId) {
+      const hit = db.prepare("SELECT id FROM books WHERE id = ? AND series_id = ?").get(sourceBookId, id) as any;
+      if (!hit) {
+        sourceMissing = true;
+        throw new Error("source-book-not-in-series");
+      }
+      db.prepare("UPDATE books SET series_original_override = NULL, updated_at = ? WHERE id = ?").run(
+        new Date().toISOString(),
+        sourceBookId
+      );
+    }
+    if (nameChanged || zhChanged) {
+      /* 全文索引的系列列是原名、译名与单册覆盖拼起来的，不会自己跟，名下每本都得重灌 */
+      const books = db.prepare("SELECT id FROM books WHERE series_id = ? AND deleted_at IS NULL").all(id) as any[];
+      for (const b of books) rebuildFts(db, String(b.id));
+    } else if (sourceBookId) {
+      rebuildFts(db, sourceBookId);
+    }
   });
-  run();
+  try {
+    run();
+  } catch (e) {
+    if (sourceMissing) return { ok: false, msg: "这本书不在这个系列里，改名没做" };
+    throw e;
+  }
 
-  return { ok: true, msg: warn || undefined, series: oneSeries(db, id), renamed: name !== oldName };
+  return { ok: true, msg: warn || undefined, series: oneSeries(db, id), renamed: nameChanged };
 }

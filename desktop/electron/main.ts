@@ -6,7 +6,7 @@ import { openDb, closeDb } from "./db";
 import type { DB } from "./db";
 import { listBooks, getBook, facets, seriesAvg, suggestBookField } from "./services/bookService";
 import { updateBook, deleteBook, restoreBook, copyBook, copyBooks, setRead, setRating, newBookOptions, createBooks } from "./services/editService";
-import { categoryTree, createCategory, renameCategory, setCategoryColor, setCategoryParent, removeCategory, moveCategory } from "./services/categoryService";
+import { categoryTree, createCategory, renameCategory, setCategoryColor, setCategoryParent, removeCategory, moveCategory, saveCategoryDraft } from "./services/categoryService";
 import { listReviews, counts } from "./services/reviewService";
 import { listSeries, renameSeries, seriesBooks } from "./services/seriesService";
 import { readReviewFile, reviewFileVersion } from "./services/reviewFiles";
@@ -50,8 +50,9 @@ import {
 } from "./services/coverFetch";
 import type { Http } from "./services/coverFetch";
 import { getSetting, setSetting } from "./services/settingsService";
-import { readViews, saveViews, renameViewCategory } from "./services/viewService";
+import { readViews, saveViews, updateViewCategories } from "./services/viewService";
 import type { NewBookInput } from "../shared/bookCreation";
+import type { CategoryDraftInput } from "../shared/categoryDraft";
 import { backupReviewLibrary, autoBackupWithReviews, listReviewBackups, isReviewSnapshot, restoreReviewLibrary } from "./services/reviewBackup";
 import { reconcileReviewFiles } from "./services/reviewFiles";
 import { ReviewRuntime } from "./services/reviewRuntime";
@@ -1059,7 +1060,7 @@ function registerIpc(): void {
       const keys: Parameters<typeof refreshLinkedReviewFront>[4] = [];
       if (Object.prototype.hasOwnProperty.call(p, "title")) keys.push("书籍");
       if (Object.prototype.hasOwnProperty.call(p, "authors")) keys.push("作者");
-      if (Object.prototype.hasOwnProperty.call(p, "readDate")) keys.push("阅读时间");
+      if (p.isRead === true || Object.prototype.hasOwnProperty.call(p, "readDate")) keys.push("阅读时间");
       if (Object.prototype.hasOwnProperty.call(p, "rating")) keys.push("评分");
       if (Object.prototype.hasOwnProperty.call(p, "categories")) keys.push("分类");
       if (keys.length) {
@@ -1101,6 +1102,18 @@ function registerIpc(): void {
   ipcMain.handle("books:newOptions", () => newBookOptions(D()));
   ipcMain.handle("books:create", (_e, p: NewBookInput) => createBooks(D(), p));
   ipcMain.handle("cats:tree", () => categoryTree(D()));
+  ipcMain.handle("cats:saveDraft", (_e, input: CategoryDraftInput) => {
+    const db = D();
+    const result = db.transaction(() => {
+      const saved = saveCategoryDraft(db, input);
+      if (saved.ok && saved.changes?.length) {
+        updateViewCategories(db, new Map(saved.changes.map(({ before, after }) => [before, after])));
+      }
+      return saved;
+    })();
+    if (result.ok && result.changes?.length) win?.webContents.send("cats:changed", result.changes);
+    return result;
+  });
   ipcMain.handle("cats:create", (_e, name: string, parentId: number | null, color?: string) => createCategory(D(), name, parentId ?? null, color));
   ipcMain.handle("cats:color", (_e, id: number, color: string) => setCategoryColor(D(), id, color));
   ipcMain.handle("cats:rename", (_e, id: number, name: string, color?: string) => {
@@ -1108,11 +1121,15 @@ function registerIpc(): void {
     const rename = db.transaction(() => {
       const old = db.prepare("SELECT name FROM categories WHERE id = ?").get(id) as { name: string } | undefined;
       const result = renameCategory(db, id, name, color);
-      if (result.ok && old) renameViewCategory(db, old.name, name.trim());
+      if (result.ok && old && old.name !== name.trim()) {
+        updateViewCategories(db, new Map([[old.name, name.trim()]]));
+      }
       return { result, before: old?.name };
     });
     const { result, before } = rename();
-    if (result.ok && before && before !== name.trim()) win?.webContents.send("cats:renamed", before, name.trim());
+    if (result.ok && before && before !== name.trim()) {
+      win?.webContents.send("cats:changed", [{ before, after: name.trim() }]);
+    }
     return result;
   });
   ipcMain.handle("cats:parent", (_e, id: number, parentId: number | null) => setCategoryParent(D(), id, parentId ?? null));
