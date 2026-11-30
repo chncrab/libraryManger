@@ -1,0 +1,33 @@
+.shelf-zoom.grid { --shelf-default-track: 126px; }
+.shelf-zoom.sgrid { --shelf-default-track: 150px; }
+.shelf-zoom.grid,
+.shelf-zoom.sgrid {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--shelf-track, var(--shelf-default-track))), 1fr));
+  overflow-x: clip;
+}
+.shelf-zoom > .card,
+.shelf-zoom > .scard { min-width: 0; }
+.shelf-cover { position: relative; }
+.shelf-read,
+.shelf-reading {
+  position: absolute;
+  z-index: 1;
+  pointer-events: none;
+}
+.shelf-read {
+  left: 1px;
+  top: 1px;
+  width: 18px;
+  height: 18px;
+  border-top-left-radius: 4px;
+  background: var(--green);
+  clip-path: polygon(0 0, 100% 0, 0 100%);
+}
+.shelf-reading {
+  right: 9px;
+  top: 1px;
+  width: 11px;
+  height: 24px;
+  background: var(--blue);
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 78%, 0 100%);
+}

@@ -1,5 +1,6 @@
 import {
   forwardRef,
+  useCallback,
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
@@ -50,7 +51,8 @@ interface Props {
   onPick: (id: string) => void;
 }
 
-const Z_MIN = 0.5;
+/* 1 倍就是初始刻度，也是最小刻度：再往外缩只会把日期压得更挤 */
+const Z_MIN = 1;
 const Z_MAX = 5;
 const WEEK = ["日", "一", "二", "三", "四", "五", "六"];
 
@@ -250,7 +252,7 @@ const ReadFeed = forwardRef<ReadTimelineHandle, Props>(function ReadFeed(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [range.a, range.b]);
 
-  /* 缩放按钮：仍把焦点日停在日期尺中间。Ctrl 滚轮自己锚定光标，不在这里抢 */
+  /* 缩放按钮：仍把焦点日停在日期尺中间。Ctrl 滚轮自带锚点（光标或尺心），不在这里抢 */
   useEffect(() => {
     if (anchorZoom.current) {
       anchorZoom.current = false;
@@ -301,28 +303,48 @@ const ReadFeed = forwardRef<ReadTimelineHandle, Props>(function ReadFeed(
     };
   }, [zoom, x0, first, last, sc]);
 
+  /**
+   * Ctrl / Cmd + 滚轮共用的缩放：只改日期尺刻度密度，锚点全部落在日期尺几何上。
+   * 日期尺内的滚轮锚定光标下那一天；右侧书目区锚定日期尺可见中心（稳定态下
+   * 就是已提交的焦点日），所以缩完不会顺手翻月。即使已到 1 倍或 5 倍，也照样
+   * 吞掉这次滚轮，别让浏览器去缩放整页。
+   */
+  const zoomWheel = useCallback((ev: WheelEvent, anchor: "cursor" | "ruler"): boolean => {
+    if (!ev.ctrlKey && !ev.metaKey) return false;
+    if (ev.cancelable) ev.preventDefault();
+    const el = rulerRef.current;
+    const g = geomRef.current;
+    const z0 = zoomRef.current;
+    /* 行 / 页模式的 delta 先换成像素，鼠标和触控板走同一套手感 */
+    const unit = ev.deltaMode === 1 ? 16 : ev.deltaMode === 2 ? Math.max(1, el?.clientHeight ?? 1) : 1;
+    const z = Math.min(
+      Z_MAX,
+      Math.max(Z_MIN, Math.round(z0 * Math.exp(-ev.deltaY * unit * 0.002) * 40) / 40)
+    );
+    if (Math.abs(z - z0) < 0.001 || !el) return true;
+    const py = anchor === "cursor" ? ev.clientY - el.getBoundingClientRect().top : el.clientHeight / 2;
+    const wx = g.x0 + (el.scrollTop + py) / z0;
+    skipScroll.current = performance.now() + 120;
+    window.clearTimeout(previewTimer.current);
+    setPreview(null);
+    zoomRef.current = z;
+    anchorZoom.current = true;
+    anchorRef.current = { wx, py };
+    setZoom(z);
+    onZoomRef.current(z);
+    return true;
+  }, []);
+
   /* Ctrl + 滚轮只改刻度密度，并让光标下的那一天留在原处 */
   useEffect(() => {
     const el = rulerRef.current;
     if (!el) return;
     const onWheel = (ev: WheelEvent) => {
-      if (!ev.ctrlKey && !ev.metaKey) return;
-      ev.preventDefault();
-      const rect = el.getBoundingClientRect();
-      const py = ev.clientY - rect.top;
-      const z0 = zoomRef.current;
-      const wx = geomRef.current.x0 + (el.scrollTop + py) / z0;
-      const z = Math.min(Z_MAX, Math.max(Z_MIN, Math.round(z0 * Math.exp(-ev.deltaY * 0.002) * 40) / 40));
-      if (z === z0) return;
-      zoomRef.current = z;
-      anchorZoom.current = true;
-      anchorRef.current = { wx, py };
-      setZoom(z);
-      onZoomRef.current(z);
+      zoomWheel(ev, "cursor");
     };
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);
-  }, []);
+  }, [zoomWheel]);
 
   /** 翻到紧邻的自然月，边界夹在既有年份区间里，空月也照走不跳 */
   const flipMonth = (dir: 1 | -1): boolean => {
@@ -340,13 +362,13 @@ const ReadFeed = forwardRef<ReadTimelineHandle, Props>(function ReadFeed(
     return true;
   };
 
-  /* 书目区滚轮：平常走原生滚动，滚到边后的下一次同向动作才翻月，Ctrl/Meta 留给系统 */
+  /* 书目区的普通滚轮仍走原生滚动，滚到边后再同向滚动才翻月 */
   useEffect(() => {
     const el = booksRef.current;
     if (!el) return;
     const g = flipRef.current;
     const onWheel = (ev: WheelEvent) => {
-      if (ev.ctrlKey || ev.metaKey) return;
+      if (zoomWheel(ev, "ruler")) return;
       if (ev.deltaY === 0 || Math.abs(ev.deltaY) < Math.abs(ev.deltaX)) return;
       const now = performance.now();
       const gap = now - g.last;

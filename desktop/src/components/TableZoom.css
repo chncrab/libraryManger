@@ -1,0 +1,16 @@
+/* 只作用于挂上 table-zoom 的书库表格滚动区，书架和阅读区不受影响 */
+.scroll.table-zoom .table {
+  font-size: var(--table-zoom-size, 12px);
+}
+
+/* 就地编辑控件里写死的字号跟着放大，但别把 22px 高的输入框撑破 */
+.scroll.table-zoom .tc-in,
+.scroll.table-zoom .tc.tick,
+.scroll.table-zoom .fr-ta {
+  font-size: min(var(--table-zoom-size, 12px), 16px);
+}
+
+.scroll.table-zoom .tc-mp .mp-show,
+.scroll.table-zoom .tc-date input[type="date"] {
+  font-size: min(calc(var(--table-zoom-size, 12px) - 0.5px), 16px);
+}

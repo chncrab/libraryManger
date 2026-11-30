@@ -1,5 +1,7 @@
 import { coverUrl } from "../api";
 import type { BookRow } from "../../shared/types";
+import { useShelfZoom } from "./useShelfZoom";
+import "./ShelfZoom.css";
 
 const GRADE_ICON: Record<string, string> = { god: "❤️", normal: "🤍", mine: "💣", bomb: "💣" };
 
@@ -20,8 +22,9 @@ interface GridProps {
 }
 
 export default function GridView({ rows, selected, onSelect, onCtx }: GridProps) {
+  const gridRef = useShelfZoom(126);
   return (
-    <div className="grid">
+    <div className="grid shelf-zoom" ref={gridRef}>
       {rows.map((b) => (
         <div
           key={b.id}
@@ -30,11 +33,15 @@ export default function GridView({ rows, selected, onSelect, onCtx }: GridProps)
           onContextMenu={(e) => onCtx(e, b)}
           title={b.title}
         >
-          {b.cover ? (
-            <img className="cov" src={coverUrl(b.cover, b.coverV)} alt="" loading="lazy" />
-          ) : (
-            <div className="cov empty">无封面</div>
-          )}
+          <div className="shelf-cover">
+            {b.cover ? (
+              <img className="cov" src={coverUrl(b.cover, b.coverV)} alt="" loading="lazy" />
+            ) : (
+              <div className="cov empty">无封面</div>
+            )}
+            {b.isRead ? <span className="shelf-read" role="img" aria-label="已读" /> : null}
+            {b.isReading ? <span className="shelf-reading" role="img" aria-label="正在阅读" /> : null}
+          </div>
           <div className="t">
             {gradeIcon(b.reviewGrade) && <span className="grade">{gradeIcon(b.reviewGrade)}</span>}
             {b.title}
