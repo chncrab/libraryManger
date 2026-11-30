@@ -474,6 +474,8 @@ export interface ReviewRow {
   seriesLabel?: string;
   /** 所属书籍的作者，导出成「作者-《书名》书评.md」要用 */
   author?: string;
+  /** 读完日期。单本取这一册的，系列取成员里最晚的非空日期，草稿与未匹配为空串 */
+  readDate?: string;
 }
 
 export interface ReviewFrontmatterField {

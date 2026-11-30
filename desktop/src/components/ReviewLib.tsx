@@ -4,8 +4,7 @@ import { mdToHtml } from "../markdown";
 import { copyText } from "../clip";
 import CtxMenu, { type CtxItem } from "./CtxMenu";
 import Confirm from "./Confirm";
-import BookPicker from "./BookPicker";
-import SeriesPicker from "./SeriesPicker";
+import ReviewAssociationDialog, { type ReviewAssociationTarget } from "./ReviewAssociationDialog";
 import { ToolPanel } from "./ToolPanels";
 import RichEditor, { type RichHandle } from "./RichEditor";
 import ReviewFrontmatter, { frontmatterChanges } from "./ReviewFrontmatter";
@@ -44,6 +43,26 @@ const gradeOf = (row: ReviewRow): string => {
 
 const keyOf = (r: ReviewRow) => r.kind + ":" + r.id;
 
+const REVIEW_SORTS = [
+  { key: "rating", label: "评分", dir: -1 },
+  { key: "author", label: "作者", dir: 1 },
+  { key: "title", label: "书名", dir: 1 },
+  { key: "readDate", label: "阅读时间", dir: -1 }
+] as const;
+
+type ReviewSortKey = typeof REVIEW_SORTS[number]["key"];
+type ReviewSort = { key: ReviewSortKey; dir: number };
+
+function compareReviews(a: ReviewRow, b: ReviewRow, sort: ReviewSort | null) {
+  if (!sort) return (b.happenedAt || "").localeCompare(a.happenedAt || "");
+  const left = a[sort.key];
+  const right = b[sort.key];
+  if (left == null || left === "") return right == null || right === "" ? 0 : 1;
+  if (right == null || right === "") return -1;
+  if (typeof left === "number" && typeof right === "number") return (left - right) * sort.dir;
+  return String(left).localeCompare(String(right), "zh") * sort.dir;
+}
+
 const KIND_TAG: Record<string, string> = { series: "系列", draft: "草稿", orphan: "未匹配" };
 
 /* 系列名有的本身自带书名号，外面不要再套一层 */
@@ -71,7 +90,8 @@ export default function ReviewLib({
   onRefreshDir
 }: Props) {
   const [selKey, setSelKey] = useState<string | null>(null);
-  const [sort, setSort] = useState<"time" | "title" | "len" | "grade">("time");
+  const [sort, setSort] = useState<ReviewSort | null>(null);
+  const [sortMenu, setSortMenu] = useState<{ x: number; y: number } | null>(null);
   const [grade, setGrade] = useState("all");
 
   const [editing, setEditing] = useState(false);
@@ -92,8 +112,7 @@ export default function ReviewLib({
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [rename, setRename] = useState<RenameDraft | null>(null);
   const [del, setDel] = useState<ReviewRow | null>(null);
-  const [pick, setPick] = useState<ReviewRow | null>(null);
-  const [pickSer, setPickSer] = useState<ReviewRow | null>(null);
+  const [association, setAssociation] = useState<ReviewRow | null>(null);
   const [stripAsk, setStripAsk] = useState(false);
   const [busy, setBusy] = useState("");
   const [toast, setToast] = useState("");
@@ -122,7 +141,6 @@ export default function ReviewLib({
 
   const list = useMemo(() => {
     const k = q.trim().toLowerCase();
-    const rank: Record<string, number> = { god: 0, normal: 1, bad: 2 };
     const out = reviews.filter((r) => {
       if (grade !== "all" && gradeOf(r) !== grade) return false;
       if (!k) return true;
@@ -132,12 +150,7 @@ export default function ReviewLib({
         !!hits?.has(keyOf(r))
       );
     });
-    out.sort((a, b) => {
-      if (sort === "title") return (a.title || "").localeCompare(b.title || "", "zh");
-      if (sort === "len") return (b.length || 0) - (a.length || 0);
-      if (sort === "grade") return rank[gradeOf(a)] - rank[gradeOf(b)];
-      return String(b.happenedAt || "").localeCompare(String(a.happenedAt || ""));
-    });
+    out.sort((a, b) => compareReviews(a, b, sort));
     return out;
   }, [reviews, q, sort, grade, hits]);
 
@@ -623,33 +636,35 @@ export default function ReviewLib({
     } else say(res.msg || "删除失败");
   };
 
-  const doAssociate = async (bookId: string) => {
-    if (!pick) return;
-    const r = pick.kind === "orphan" ? await api.associateOrphan(pick.id, bookId) : await api.moveReview(pick.kind, pick.id, bookId);
-    if (r.ok) {
-      setPick(null);
-      selectKey("book:" + (r.id || ""));
-      onChanged();
-      onRefreshDir?.();
-      say(pick.kind === "orphan" ? "已关联到书籍" : "已绑定到该书");
-    } else {
-      say(r.msg || "没关联上");
-    }
+  const openAssociation = (row: ReviewRow) => {
+    const base = snapRef.current;
+    const changesAssociation = keyOf(row) === curKey && editing && base
+      && frontmatterChanges(base.frontmatter, fmDraft).length > 0;
+    return afterSavingEdits(async () => {
+      // Saving a changed title or series tag may have reindexed the same file.
+      const source = changesAssociation
+        ? (await api.reviews()).find((item) => item.fileName === row.fileName)
+        : row;
+      if (!source) return say("无法找到已保存的书评");
+      setAssociation(source);
+    });
   };
 
-  const doAssociateSeries = async (seriesId: number) => {
-    if (!pickSer) return;
-    const r = await api.moveReviewToSeries(pickSer.kind, pickSer.id, seriesId);
-    if (r.ok) {
-      setPickSer(null);
-      /* 未匹配那条搬过去会新建一行，选中要跟着新 id 走 */
-      selectKey("series:" + (r.id || pickSer.id));
+  const associate = async (target: ReviewAssociationTarget) => {
+    if (!association) return { ok: false, msg: "请选择书评" };
+    const { kind, id } = association;
+    const result = target.kind === "series"
+      ? await api.moveReviewToSeries(kind, id, target.id)
+      : kind === "orphan"
+        ? await api.associateOrphan(id, target.id)
+        : await api.moveReview(kind, id, target.id);
+    if (result.ok) {
+      selectKey((result.kind ?? target.kind) + ":" + (result.id ?? id));
       onChanged();
       onRefreshDir?.();
-      say("已挂成系列总评");
-    } else {
-      say(r.msg || "没关联上");
+      say(target.kind === "book" ? "已关联到书籍" : "已关联到系列");
     }
+    return result;
   };
 
   /* ---- 导入导出与目录同步 ---- */
@@ -783,21 +798,20 @@ export default function ReviewLib({
   };
 
   const menuItems: CtxItem[] = [
-    { key: "renameAll", label: "批量更名", disabled: !!busy || saving },
-    { key: "del", label: "删除当前书评", danger: true, disabled: !cur || !!busy || saving },
     ...(cur ? [
-      { key: "exportOne", label: "导出当前 Markdown" },
+      { key: "assoc", label: "关联", disabled: dirBad },
       ...(cur.bookId ? [{ key: "goto", label: "在书库中查看" }] : []),
-      { key: "assoc", label: cur.kind === "series" ? "关联到单本书" : cur.bookId ? "绑定其他书籍" : "关联到书籍" },
-      { key: "assocSer", label: cur.kind === "series" ? "换绑到其他系列" : "关联到系列" }
+      { key: "exportOne", label: "导出当前 Markdown" },
+      { key: "del", label: "删除当前书评", danger: true, disabled: dirBad }
     ] : []),
+    { key: "renameAll", label: "批量更名", sep: !!cur, disabled: dirBad },
     { key: "importFiles", label: "导入 Markdown 文件…" },
     { key: "importFolder", label: "导入整个文件夹…" },
     { key: "export", label: "导出书评文件夹…" },
     { key: "openDir", label: "打开书评文件夹" },
-    { key: "fillFront", label: "补齐书评标签…" },
+    { key: "fillFront", label: "补齐书评标签…", sep: true },
     { key: "stripFront", label: "撤销标签" },
-    { key: "diag", label: "存储自检" }
+    { key: "diag", label: "存储自检", sep: true }
   ];
 
   const pickMenu = async (k: string) => {
@@ -818,8 +832,7 @@ export default function ReviewLib({
     if (k === "del") setDel(cur);
     if (k === "exportOne") return afterSavingEdits(() => exportMd(cur));
     if (k === "goto" && cur.bookId) return afterSavingEdits(async () => onGoto(cur.bookId as string));
-    if (k === "assoc") return afterSavingEdits(async () => setPick(cur));
-    if (k === "assocSer") return afterSavingEdits(async () => setPickSer(cur));
+    if (k === "assoc") return openAssociation(cur);
   };
 
   const openCtx = (e: React.MouseEvent, r: ReviewRow) => {
@@ -827,6 +840,7 @@ export default function ReviewLib({
     e.stopPropagation();
     const disabled = !!busy || saving || dirBad;
     const items: CtxItem[] = [
+      { key: "assoc", label: "关联", disabled },
       { key: "rename", label: "更名", disabled },
       { key: "copy", label: "拷贝" },
       { key: "refresh", label: "刷新", disabled },
@@ -838,6 +852,7 @@ export default function ReviewLib({
   const pickCtx = async (k: string) => {
     const r = ctx?.row;
     if (!r) return;
+    if (k === "assoc") return openAssociation(r);
     if (k === "rename") return openRename(r);
     if (k === "refresh") return afterSavingEdits(doRefresh);
     if (k === "copy") {
@@ -861,12 +876,18 @@ export default function ReviewLib({
           <button className="mini" onClick={addNew} title="新建一篇空书评，写完再挂到书上">
             新增
           </button>
+          <button className="mini" aria-expanded={!!sortMenu} onClick={(e) => {
+            const r = e.currentTarget.getBoundingClientRect();
+            setSortMenu({ x: r.left, y: r.bottom + 6 });
+          }}>
+            排序 ▾
+          </button>
           <button className="mini" onClick={() => void afterSavingEdits(doRefresh)} disabled={!!busy || saving} title="重新扫描书评文件夹">
             刷新
           </button>
           <button
             className="mini"
-            title="书评排序、筛选与文件管理"
+            title="书评筛选与文件管理"
             aria-expanded={!!menu}
             onClick={(e) => {
               const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
@@ -953,8 +974,8 @@ export default function ReviewLib({
                   在书库中查看
                 </button>
               ) : (
-                <button className="mini" onClick={() => setPick(cur)}>
-                  关联到书籍
+                <button className="mini" disabled={saving || !!busy} onClick={() => void openAssociation(cur)}>
+                  关联
                 </button>
               )}
               {editing ? (
@@ -1043,21 +1064,24 @@ export default function ReviewLib({
       </section>
 
       {ctx ? <CtxMenu x={ctx.x} y={ctx.y} items={ctx.items} onPick={pickCtx} onClose={() => setCtx(null)} /> : null}
+      {sortMenu ? (
+        <CtxMenu {...sortMenu}
+          items={REVIEW_SORTS.map(({ key, label }) => ({
+            key,
+            label: label + (sort?.key === key ? (sort.dir === 1 ? " ↑" : " ↓") : "")
+          }))}
+          onPick={(key) => {
+            const selected = REVIEW_SORTS.find((item) => item.key === key);
+            if (!selected) return;
+            if (cur) setSelKey(keyOf(cur));
+            setSort((prev) => ({ key: selected.key, dir: prev?.key === key ? -prev.dir : selected.dir }));
+          }}
+          onClose={() => setSortMenu(null)}
+        />
+      ) : null}
       {menu ? (
-        <ToolPanel title="书评" width={330} pos={menu} onClose={() => setMenu(null)}>
+        <ToolPanel title="书评" width={236} pos={menu} onClose={() => setMenu(null)}>
           <div className="rv-more-prefs">
-            <label>
-              排序
-              <select aria-label="书评排序" value={sort} onChange={(e) => {
-                if (cur) setSelKey(keyOf(cur));
-                setSort(e.target.value as typeof sort);
-              }}>
-                <option value="time">最近改的</option>
-                <option value="title">书名</option>
-                <option value="len">字数</option>
-                <option value="grade">评价</option>
-              </select>
-            </label>
             <label>
               评价
               <select aria-label="书评评价筛选" value={grade} onChange={(e) => {
@@ -1071,14 +1095,16 @@ export default function ReviewLib({
           </div>
           <div className="rv-more-actions">
             {menuItems.map((item) => (
-              <button
-                key={item.key}
-                className={"mini" + (item.danger ? " danger" : "")}
-                disabled={item.disabled || !!busy || saving}
-                onClick={() => void pickMenu(item.key)}
-              >
-                {item.label}
-              </button>
+              <div key={item.key}>
+                {item.sep ? <hr className="rv-more-sep" /> : null}
+                <button
+                  className={"mini" + (item.danger ? " danger" : "")}
+                  disabled={item.disabled || !!busy || saving}
+                  onClick={() => void pickMenu(item.key)}
+                >
+                  {item.label}
+                </button>
+              </div>
             ))}
           </div>
         </ToolPanel>
@@ -1120,12 +1146,10 @@ export default function ReviewLib({
         />
       ) : null}
 
-      {pick ? (
-        <BookPicker hint={"为《" + (pick.title || "未命名") + "》选择要绑定的书籍"} onPick={doAssociate} onCancel={() => setPick(null)} />
-      ) : null}
-
-      {pickSer ? (
-        <SeriesPicker hint={"把《" + (pickSer.title || "未命名") + "》挂成整个系列的总评"} onPick={doAssociateSeries} onCancel={() => setPickSer(null)} />
+      {association ? (
+        <ReviewAssociationDialog title={fileNameOf(association)}
+          initialKind={association.kind === "series" ? "series" : "book"}
+          onConfirm={associate} onClose={() => setAssociation(null)} />
       ) : null}
 
       {stripAsk ? (

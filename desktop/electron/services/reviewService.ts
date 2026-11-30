@@ -15,36 +15,44 @@ SELECT r.id, r.book_id AS bookId, r.series_id AS seriesId, r.grade, r.md, r.file
           WHERE b2.series_id = r.series_id AND b2.deleted_at IS NULL
             AND b2.is_read = 1 AND b2.rating > 0)
        END AS rating,
+       CASE WHEN r.book_id IS NOT NULL THEN COALESCE(b.read_date, '')
+            ELSE (SELECT COALESCE(MAX(b2.read_date), '') FROM books b2
+                   WHERE b2.series_id = r.series_id AND b2.deleted_at IS NULL)
+       END AS readDate,
        (SELECT a.name FROM book_authors ba JOIN authors a ON a.id = ba.author_id
           WHERE ba.book_id = r.book_id ORDER BY ba.ord LIMIT 1) AS author
   FROM reviews r
   LEFT JOIN books b ON b.id = r.book_id
   LEFT JOIN series s ON s.id = r.series_id`;
 
-function shape(rows: any[], kind: ReviewRow["kind"]): ReviewRow[] {
+function shape(db: DB, rows: any[], kind: ReviewRow["kind"]): ReviewRow[] {
   return rows.map((r) => ({
     ...r,
     kind,
     rating: r.rating > 0 ? Number(r.rating) : null,
     seriesLabel: r.seriesName ? seriesLabel(seriesDisplay(r.seriesZh, r.seriesName)) : undefined,
-    author: r.author || ""
+    author: r.author || (kind === "series" && r.seriesId ? seriesAuthor(db, r.seriesId) : ""),
+    readDate: r.readDate || ""
   }));
 }
 
 export function listReviews(db: DB): ReviewRow[] {
   const bookReviews = shape(
+    db,
     db.prepare(`${BASE} WHERE r.deleted_at IS NULL AND r.book_id IS NOT NULL ORDER BY happenedAt DESC`).all(),
     "book"
   );
 
   /* 挂在系列上的总评，和单本书评同一张表，靠 series_id 区分 */
   const seriesReviews = shape(
+    db,
     db.prepare(`${BASE} WHERE r.deleted_at IS NULL AND r.book_id IS NULL AND r.series_id IS NOT NULL ORDER BY happenedAt DESC`).all(),
     "series"
   );
 
   /* 新建时还没挂靠的草稿，既不属某本书也不属某个系列 */
   const drafts = shape(
+    db,
     db.prepare(`${BASE} WHERE r.deleted_at IS NULL AND r.book_id IS NULL AND r.series_id IS NULL ORDER BY happenedAt DESC`).all(),
     "draft"
   );
@@ -63,7 +71,8 @@ export function listReviews(db: DB): ReviewRow[] {
       ...r,
       title: cleanLabel(r),
       kind: "orphan" as const,
-      rating: null
+      rating: null,
+      readDate: ""
     }));
 
   return [...bookReviews, ...seriesReviews, ...drafts, ...orphans];

@@ -56,6 +56,22 @@ async function withLibrary(run) {
 
 const front = (k, v, md) => `---\n${k}: ${v}\n---\n\n${md}`;
 
+test("未匹配书评与目标书评的编号相同时仍拒绝重复关联", () =>
+  withLibrary(({ db, dir, recovery }) => {
+    const linked = createFileReview(db, dir, { bookId: "book-a", md: "已有关联正文" });
+    assert.ok(linked.ok, linked.msg);
+    fs.writeFileSync(path.join(dir, "未匹配-《库外书》书评.md"), "未匹配正文");
+    reconcileReviewFiles(db, dir);
+    const orphan = listReviews(db).find((r) => r.kind === "orphan");
+    assert.equal(orphan.id, linked.id);
+    const original = readIndexedReview(db, dir, orphan.kind, orphan.id);
+    const result = moveFileReview(db, dir, recovery, orphan.kind, orphan.id, { bookId: "book-a" });
+    assert.equal(result.ok, false);
+    assert.equal(result.msg, "目标已有书评");
+    assert.equal(readIndexedReview(db, dir, orphan.kind, orphan.id).raw, original.raw);
+    assert.equal(readIndexedReview(db, dir, linked.kind, linked.id).md.trim(), "已有关联正文");
+  }));
+
 test("文件移出、移回和清空；数据库从不补写正文", () =>
   withLibrary(({ db, dir, root }) => {
     const name = "完全自定义.md";
