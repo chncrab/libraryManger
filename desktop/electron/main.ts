@@ -510,6 +510,13 @@ function createWindow(): void {
   });
   win = w;
 
+  /* 最大化时标签要顶到屏幕边，界面需要知道当前是不是最大化 */
+  const notifyMaximized = () => {
+    if (!w.isDestroyed()) w.webContents.send("app:maximized", w.isMaximized());
+  };
+  w.on("maximize", notifyMaximized);
+  w.on("unmaximize", notifyMaximized);
+
   /* 首帧就绪前保持隐藏，避免冷启动露出黑色空窗口。
      maximize 会提前显示窗口，所以只能在 ready-to-show 里调用。 */
   let loadFailed = false;
@@ -859,6 +866,10 @@ function registerIpc(): void {
   ipcMain.handle("app:windowTheme", (event, theme: unknown) => {
     if (process.platform !== "win32" || !win || event.sender !== win.webContents) return;
     if (theme === "light" || theme === "dark") win.setTitleBarOverlay(windowTitleBar(theme));
+  });
+
+  ipcMain.handle("app:isMaximized", (event) => {
+    return BrowserWindow.fromWebContents(event.sender)?.isMaximized() ?? false;
   });
 
   ipcMain.handle("app:info", () => {
