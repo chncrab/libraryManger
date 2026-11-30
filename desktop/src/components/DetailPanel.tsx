@@ -304,7 +304,6 @@ function Body({
       {editingTag ? (
         <CategoryTagDialog
           tag={editingTag}
-          mode="name"
           onClose={() => setEditingTag(null)}
           onSaved={() => {
             void api.getBook(b.id).then((d) => { if (d) onPatched(d.book); });

@@ -1,8 +1,15 @@
 /* 阅读页三块：日历、横排区间、竖排日期尺。全部走主题变量，不新造配色体系 */
 
-.toolbar.rd-bar { flex-wrap: wrap; align-content: center; gap: 6px 10px; }
-.toolbar.rd-bar > span:not(.spacer) { flex: 0 0 auto; white-space: nowrap; }
-.toolbar.rd-bar > .spacer { min-width: 8px; }
+.toolbar.rd-bar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 6px 10px;
+}
+.rd-left, .rd-right { display: flex; align-items: center; gap: 6px 10px; min-height: 28px; }
+.rd-left { flex-wrap: wrap; min-width: 0; }
+.rd-left > span { white-space: nowrap; }
+.rd-right { justify-self: end; white-space: nowrap; }
 
 .rd-cal-book,
 .rd-vbook,
@@ -12,8 +19,6 @@
 .rd-errorbody { display: flex; flex-direction: column; align-items: center; gap: 12px; height: 100%; justify-content: center; }
 .rd-mode { flex: none; }
 .rd-timectl { flex: none; display: flex; align-items: center; gap: 4px; }
-.rd-focus { font-size: 11.5px; color: var(--fg3); white-space: nowrap; }
-.rd-focus b { font-weight: normal; color: var(--fg2); font-variant-numeric: tabular-nums; }
 .rd-goto {
   height: 22px;
   width: 122px;
@@ -25,7 +30,7 @@
   padding: 0 5px;
 }
 .rd-goto:focus { outline: none; border-color: var(--acc); }
-.rd-to-cal { flex: none; }
+.rd-to-cal { flex: none; width: 97px; }
 .rd-calscroll { padding: 0; overflow: auto; }
 /* 月历按容器实际高度铺满，外层滚动留给全年视图 */
 .rd-calscroll:has(> .rd-cal[data-mode="month"]) {
@@ -1120,5 +1125,4 @@ button.rd-cal-hover-card:focus-visible {
   .rd-vhead { padding: 8px 10px; }
   .rd-vbooks { padding: 6px 10px 18px; }
   .rd-vt { font-size: 12px; }
-  .rd-timectl .rd-focus { display: none; }
 }

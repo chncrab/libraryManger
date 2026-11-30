@@ -326,124 +326,116 @@ export default function ReadView({ ver, onPick }: Props) {
   return (
     <div className="main">
       <div className="toolbar rd-bar">
-        {error ? (
-          <span className="rd-error">
-            {error}
-            <button className="mini xs" onClick={() => setReload((n) => n + 1)}>
-              重试
-            </button>
-          </span>
-        ) : stats ? (
-          <>
-            <span>
-              <b className="rd-n">{stats.total}</b> 本有日期
-            </span>
-            <span>
-              今年读完 <b className="rd-n">{stats.yearRead}</b> 本
-            </span>
-            {stats.busiest ? (
-              <span>
-                最忙 <b className="rd-n">{stats.busiest.n}</b> 本在 {stats.busiest.day}
-              </span>
-            ) : null}
-            {stats.avgRating != null ? (
-              <span>
-                均分 <b className="rd-n">{stats.avgRating}</b>
-              </span>
-            ) : null}
-            {stats.streak.days > 1 ? (
-              <span>
-                最长连读 <b className="rd-n">{stats.streak.days}</b> 天，止于 {stats.streak.end}
-              </span>
-            ) : null}
-            <span className="rd-scope">仅小说</span>
-            <span className="spacer" />
-            {stats.noDate ? <span className="dim">另有 {stats.noDate} 本标了已读、没填日期，落不到这里</span> : null}
-
-            <div className="seg rd-mode">
-              <button className={mode === "timeline" ? "on" : ""} onClick={() => setMode("timeline")}>
-                时间线
+        <div className="rd-left">
+          {error ? (
+            <span className="rd-error">
+              {error}
+              <button className="mini xs" onClick={() => setReload((n) => n + 1)}>
+                重试
               </button>
-              <button className={mode === "calendar" ? "on" : ""} onClick={() => openCalendar()}>
-                日历
-              </button>
-            </div>
+            </span>
+          ) : stats ? (
+            <>
+              <span>
+                <b className="rd-n">{stats.total}</b> 本有日期
+              </span>
+              <span>
+                今年读完 <b className="rd-n">{stats.yearRead}</b> 本
+              </span>
+              {stats.busiest ? (
+                <span>
+                  最忙 <b className="rd-n">{stats.busiest.n}</b> 本在 {stats.busiest.day}
+                </span>
+              ) : null}
+              {stats.avgRating != null ? (
+                <span>
+                  均分 <b className="rd-n">{stats.avgRating}</b>
+                </span>
+              ) : null}
+              {stats.streak.days > 1 ? (
+                <span>
+                  最长连读 <b className="rd-n">{stats.streak.days}</b> 天，止于 {stats.streak.end}
+                </span>
+              ) : null}
+              <span className="rd-scope">仅小说</span>
+              {stats.noDate ? <span className="dim">另有 {stats.noDate} 本标了已读、没填日期，落不到这里</span> : null}
 
-            {mode === "timeline" && years.length ? (
-              <div className="rd-range">
-                <span className="rd-range-name">显示区间</span>
-                <YearBox
-                  value={eff.y0}
-                  min={yearLo}
-                  max={eff.y1}
-                  onChange={(y) => setYear("from", y)}
-                  title={"从哪一年起，最早 " + yearLo}
-                />
-                <span className="rd-dash">–</span>
-                <YearBox
-                  value={eff.y1}
-                  min={eff.y0}
-                  max={yearHi}
-                  onChange={(y) => setYear("to", y)}
-                  title={"到哪一年止，最晚 " + yearHi}
-                />
-                <button className="mini xs" onClick={resetRange} title={"回到 " + yearLo + " – " + yearHi}>
-                  重置
-                </button>
-              </div>
-            ) : null}
+              {mode === "timeline" && years.length ? (
+                <div className="rd-range">
+                  <span className="rd-range-name">显示区间</span>
+                  <YearBox
+                    value={eff.y0}
+                    min={yearLo}
+                    max={eff.y1}
+                    onChange={(y) => setYear("from", y)}
+                    title={"从哪一年起，最早 " + yearLo}
+                  />
+                  <span className="rd-dash">–</span>
+                  <YearBox
+                    value={eff.y1}
+                    min={eff.y0}
+                    max={yearHi}
+                    onChange={(y) => setYear("to", y)}
+                    title={"到哪一年止，最晚 " + yearHi}
+                  />
+                  <button className="mini xs" onClick={resetRange} title={"回到 " + yearLo + " – " + yearHi}>
+                    重置
+                  </button>
+                </div>
+              ) : null}
 
+              {mode === "timeline" ? (
+                <div className="rd-timectl">
+                  <input
+                    className="rd-goto"
+                    type="date"
+                    value={dayStr(focusDay)}
+                    min={dayStr(sc.first)}
+                    max={todayStr}
+                    aria-label="定位日期"
+                    title="定位到日期"
+                    onChange={(e) => gotoDate(e.target.value)}
+                  />
+                  <button
+                    className="mini xs"
+                    onClick={() => viewRef.current?.zoomBy(0.8)}
+                    title="缩小"
+                    aria-label="缩小"
+                  >
+                    −
+                  </button>
+                  <button
+                    className="mini xs"
+                    onClick={() => viewRef.current?.zoomBy(1.25)}
+                    title="放大"
+                    aria-label="放大"
+                  >
+                    ＋
+                  </button>
+                </div>
+              ) : null}
+            </>
+          ) : (
+            <span>读取中…</span>
+          )}
+        </div>
+
+        {!error && stats ? (
+          <div className="rd-right">
             {mode === "timeline" ? (
               <div className="seg rd-switch">
-                <button className={layout === "feed" ? "on" : ""} onClick={() => setLayout("feed")}>
-                  竖排
-                </button>
                 <button className={layout === "axis" ? "on" : ""} onClick={() => setLayout("axis")}>
                   横排
                 </button>
+                <button className={layout === "feed" ? "on" : ""} onClick={() => setLayout("feed")}>
+                  竖排
+                </button>
               </div>
             ) : null}
 
-            {mode === "timeline" ? (
-              <div className="rd-timectl">
-                <span className="rd-focus" title="当前焦点日期">
-                  焦点 <b>{dayStr(focusDay)}</b>
-                </span>
-                <button className="mini xs" onClick={goToday} title="回到今天">
-                  今天
-                </button>
-                <input
-                  className="rd-goto"
-                  type="date"
-                  value={dayStr(focusDay)}
-                  min={dayStr(sc.first)}
-                  max={todayStr}
-                  aria-label="定位日期"
-                  title="定位到日期"
-                  onChange={(e) => gotoDate(e.target.value)}
-                />
-                <button
-                  className="mini xs"
-                  onClick={() => viewRef.current?.zoomBy(0.8)}
-                  title="缩小"
-                  aria-label="缩小"
-                >
-                  −
-                </button>
-                <button
-                  className="mini xs"
-                  onClick={() => viewRef.current?.zoomBy(1.25)}
-                  title="放大"
-                  aria-label="放大"
-                >
-                  ＋
-                </button>
-              </div>
-            ) : (
-              <button className="mini xs" onClick={goToday} title="回到今天">
-                今天
-              </button>
-            )}
+            <button className="mini xs rd-today" onClick={goToday} title="回到今天">
+              今天
+            </button>
 
             <button
               className="mini xs rd-to-cal"
@@ -454,14 +446,21 @@ export default function ReadView({ ver, onPick }: Props) {
                   setMode("timeline");
                 } else openCalendar(true);
               }}
-              title={mode === "calendar" ? "回到时间线" : "在日历中定位当前焦点"}
+              title={mode === "calendar" ? "在时间线显示当前焦点" : "在日历中显示当前焦点"}
             >
-              {mode === "calendar" ? "在时间线定位" : "在日历定位"}
+              {mode === "calendar" ? "在时间线显示" : "在日历中显示"}
             </button>
-          </>
-        ) : (
-          <span>读取中…</span>
-        )}
+
+            <div className="seg rd-mode">
+              <button className={mode === "timeline" ? "on" : ""} onClick={() => setMode("timeline")}>
+                时间线
+              </button>
+              <button className={mode === "calendar" ? "on" : ""} onClick={() => openCalendar()}>
+                日历
+              </button>
+            </div>
+          </div>
+        ) : null}
       </div>
 
       <div

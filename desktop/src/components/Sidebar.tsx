@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { FacetItem, Facets, ViewUnit } from "../../shared/types";
 import CategoryTagDialog, { categoryTagStyle } from "./CategoryTagDialog";
+import { stateTagStyle } from "./stateColors";
 
 export interface FilterState {
   /** 临时媒介。视图预设了媒介时不用这一条 */
@@ -9,7 +10,6 @@ export interface FilterState {
   noCover: boolean | null;
   categories: string[];
   states: string[];
-  ebook: string[];
   decades: number[];
   seriesId: number | null;
 }
@@ -20,12 +20,11 @@ export const EMPTY_FILTER: FilterState = {
   noCover: null,
   categories: [],
   states: [],
-  ebook: [],
   decades: [],
   seriesId: null
 };
 
-type MultiKey = "categories" | "states" | "ebook" | "decades";
+type MultiKey = "categories" | "states" | "decades";
 
 interface Props {
   facets: Facets | null;
@@ -70,10 +69,9 @@ export default function Sidebar({ facets, filter, presetMedia = "", unit = "book
   }
   for (const c of cats) if (!shown.some((x) => x.c.name === c.name)) shown.push({ c, depth: c.parentId ? 1 : 0 });
 
-  const states = ["实体", "私印", "预定中", "购物车", "无"]
+  const states = ["实体", "私印", "电子书", "预定中", "购物车", "无"]
     .map((s) => ({ name: s, n: n(facets.states, s) }))
     .filter((x) => x.n > 0);
-  const ebooks = facets.ebook.slice().sort((a, b) => (a.name === "有" ? -1 : b.name === "有" ? 1 : 0));
 
   return (
     <aside className="side">
@@ -151,27 +149,15 @@ export default function Sidebar({ facets, filter, presetMedia = "", unit = "book
         </>
       ) : null}
 
-      <h4>实体书</h4>
+      <h4>拥有</h4>
       {states.map((s) => (
         <div
           key={s.name}
           className={"facet" + (filter.states.includes(s.name) ? " on" : "")}
           onClick={(e) => pick("states", s.name, e)}
         >
-          {s.name}
+          <span className="mp-tag" style={stateTagStyle(s.name)}>{s.name}</span>
           <span className="n">{s.n}</span>
-        </div>
-      ))}
-
-      <h4>电子书</h4>
-      {ebooks.map((e) => (
-        <div
-          key={e.name}
-          className={"facet" + (filter.ebook.includes(e.name) ? " on" : "")}
-          onClick={(ev) => pick("ebook", e.name, ev)}
-        >
-          {e.name}
-          <span className="n">{e.n}</span>
         </div>
       ))}
 
@@ -223,7 +209,7 @@ export default function Sidebar({ facets, filter, presetMedia = "", unit = "book
           ) : null}
         </>
       ) : null}
-      {editingTag ? <CategoryTagDialog tag={editingTag} mode="color" onClose={() => setEditingTag(null)} onSaved={onCategoryChanged} /> : null}
+      {editingTag ? <CategoryTagDialog tag={editingTag} onClose={() => setEditingTag(null)} onSaved={onCategoryChanged} /> : null}
     </aside>
   );
 }

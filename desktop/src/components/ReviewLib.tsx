@@ -6,9 +6,10 @@ import CtxMenu, { type CtxItem } from "./CtxMenu";
 import Confirm from "./Confirm";
 import BookPicker from "./BookPicker";
 import SeriesPicker from "./SeriesPicker";
+import { ToolPanel } from "./ToolPanels";
 import RichEditor, { type RichHandle } from "./RichEditor";
 import ReviewFrontmatter, { frontmatterChanges } from "./ReviewFrontmatter";
-import type { ReviewFrontmatterField, ReviewIoSummary, ReviewRow } from "../../shared/types";
+import type { ReviewFileContent, ReviewFrontmatterField, ReviewIoSummary, ReviewRow } from "../../shared/types";
 import "./ReviewLib.css";
 
 interface Props {
@@ -49,6 +50,7 @@ const KIND_TAG: Record<string, string> = { series: "系列", draft: "草稿", or
 const bracket = (s: string) => (/^[《〈【]/.test(s || "") ? s : "《" + (s || "") + "》");
 
 type Snap = { md: string; version: string; fileName: string; frontmatter: ReviewFrontmatterField[] };
+type RenameDraft = { row: ReviewRow; file: ReviewFileContent; name: string; error: string };
 
 /** 编辑区的三种看法：所见即所得、源代码分栏、只读预览 */
 type EditView = "rich" | "source" | "preview";
@@ -88,6 +90,7 @@ export default function ReviewLib({
 
   const [ctx, setCtx] = useState<{ x: number; y: number; items: CtxItem[]; row: ReviewRow } | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const [rename, setRename] = useState<RenameDraft | null>(null);
   const [del, setDel] = useState<ReviewRow | null>(null);
   const [pick, setPick] = useState<ReviewRow | null>(null);
   const [pickSer, setPickSer] = useState<ReviewRow | null>(null);
@@ -96,6 +99,17 @@ export default function ReviewLib({
   const [toast, setToast] = useState("");
   const richRef = useRef<RichHandle | null>(null);
   const toastTimer = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!menu && !rename) return;
+    const close = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || busy) return;
+      setMenu(null);
+      setRename(null);
+    };
+    window.addEventListener("keydown", close);
+    return () => window.removeEventListener("keydown", close);
+  }, [menu, rename, busy]);
 
   /* 后一句提示要顶掉前一句，前一句的收尾定时器也得一并撤掉，
      否则它到点会把刚弹出来的新提示一起清掉 */
@@ -147,6 +161,7 @@ export default function ReviewLib({
   const undoRef = useRef<{ key: string; md: string } | null>(null);
   /** 显式保存/撤销期间不接收新的暂存写入 */
   const explicitRef = useRef<{ key: string; rev: number } | null>(null);
+  const fileActionRef = useRef(false);
   /** 显式操作已经自己处理过的 revision，忽略随后迟到的广播 */
   const ignoredRevRef = useRef<number | null>(null);
   const editRootRef = useRef<HTMLDivElement | null>(null);
@@ -412,7 +427,7 @@ export default function ReviewLib({
     async (md: string, label: "保存" | "撤销", frontmatter: ReviewFrontmatterField[] = []) => {
       const row = curRef.current;
       const base = snapRef.current;
-      if (!row || !base || !base.version || explicitRef.current) return;
+      if (!row || !base || !base.version || explicitRef.current) return false;
       const key = keyOf(row);
       const originalDraft = draftRef.current;
       const rev = ++revRef.current;
@@ -430,11 +445,11 @@ export default function ReviewLib({
           expectedVersion: base.version,
           editRevision: rev
         }, true);
-        if (activeKeyRef.current !== key) return;
+        if (activeKeyRef.current !== key) return false;
         if (!r.ok || !r.version) {
           setStat(r.msg || "保存失败");
           if (r.recoveryPath) sayRef.current("保存冲突，恢复文件：" + r.recoveryPath);
-          return;
+          return false;
         }
         const nextKind = r.kind || row.kind;
         const nextId = r.id ?? row.id;
@@ -442,7 +457,7 @@ export default function ReviewLib({
         const saved = label === "保存" && frontmatter.length && nextKey === key
           ? await api.readReview(nextKind, nextId).catch(() => null)
           : null;
-        if (activeKeyRef.current !== key) return;
+        if (activeKeyRef.current !== key) return false;
         const next: Snap = {
           md: saved?.md ?? md,
           version: saved?.version || r.version,
@@ -470,8 +485,10 @@ export default function ReviewLib({
         onRefreshDir?.();
         sayRef.current(label === "撤销" ? "已恢复到保存点" : "已保存");
         ok = true;
+        return true;
       } catch {
         if (activeKeyRef.current === key) setStat("保存失败");
+        return false;
       } finally {
         if (explicitRef.current?.rev === rev) explicitRef.current = null;
         setSaving(false);
@@ -530,6 +547,69 @@ export default function ReviewLib({
   const saveNow = () => {
     const base = snapRef.current;
     if (base) void explicitSave(draftRef.current, "保存", frontmatterChanges(base.frontmatter, fmDraft));
+  };
+
+  const afterSavingEdits = async (action: () => Promise<void>) => {
+    if (fileActionRef.current || explicitRef.current || busy) return;
+    fileActionRef.current = true;
+    try {
+      const base = snapRef.current;
+      const saved = editingRef.current
+        ? base && await explicitSave(draftRef.current, "保存", frontmatterChanges(base.frontmatter, fmDraft))
+        : await flushNow().then((r) => r?.ok && !r.recoveryPath);
+      if (!saved) {
+        say("书评还有内容未保存，请处理后再试");
+        return;
+      }
+      await action();
+    } catch (error) {
+      say(error instanceof Error ? error.message : "书评操作失败");
+    } finally {
+      fileActionRef.current = false;
+    }
+  };
+
+  const openRename = (row: ReviewRow) => afterSavingEdits(async () => {
+    const file = await api.readReview(row.kind, row.id);
+    if (!file?.version || !file.fileName) {
+      say("无法读取书评文件");
+      return;
+    }
+    setRename({ row, file, name: file.fileName.replace(/\.md$/i, ""), error: "" });
+  });
+
+  const submitRename = async (draft: RenameDraft) => {
+    if (fileActionRef.current || busy) return;
+    const name = draft.name.trim();
+    if (!name || !name.replace(/\.md$/i, "").trim()) {
+      setRename({ ...draft, error: "请输入书评文件名" });
+      return;
+    }
+    fileActionRef.current = true;
+    setBusy("更名中…");
+    try {
+      const result = await api.updateReview(draft.row.kind, draft.row.id, {
+        fileName: name,
+        expectedFileName: draft.file.fileName,
+        expectedVersion: draft.file.version
+      });
+      if (!result.ok) {
+        setRename({ ...draft, error: result.msg || "更名失败" });
+        return;
+      }
+      setRename(null);
+      const key = (result.kind || draft.row.kind) + ":" + (result.id ?? draft.row.id);
+      setSelKey(key);
+      if (key === activeKeyRef.current) void loadRow(draft.row, key, true);
+      onChanged();
+      onRefreshDir?.();
+      say("书评已更名");
+    } catch (error) {
+      setRename({ ...draft, error: error instanceof Error ? error.message : "更名失败" });
+    } finally {
+      fileActionRef.current = false;
+      setBusy("");
+    }
   };
 
   const doDelete = async (r: ReviewRow) => {
@@ -703,23 +783,28 @@ export default function ReviewLib({
   };
 
   const menuItems: CtxItem[] = [
+    { key: "renameAll", label: "批量更名", disabled: !!busy || saving },
+    { key: "del", label: "删除当前书评", danger: true, disabled: !cur || !!busy || saving },
+    ...(cur ? [
+      { key: "exportOne", label: "导出当前 Markdown" },
+      ...(cur.bookId ? [{ key: "goto", label: "在书库中查看" }] : []),
+      { key: "assoc", label: cur.kind === "series" ? "关联到单本书" : cur.bookId ? "绑定其他书籍" : "关联到书籍" },
+      { key: "assocSer", label: cur.kind === "series" ? "换绑到其他系列" : "关联到系列" }
+    ] : []),
     { key: "importFiles", label: "导入 Markdown 文件…" },
     { key: "importFolder", label: "导入整个文件夹…" },
-    { key: "export", label: "导出一份到别处…" },
-    { key: "s1", label: "", sep: true },
+    { key: "export", label: "导出书评文件夹…" },
     { key: "openDir", label: "打开书评文件夹" },
-    { key: "s2", label: "", sep: true },
     { key: "fillFront", label: "补齐书评标签…" },
     { key: "stripFront", label: "撤销标签" },
-    { key: "s3", label: "", sep: true },
-    { key: "rebuild", label: "重建书评索引" },
     { key: "diag", label: "存储自检" }
   ];
 
   const pickMenu = async (k: string) => {
-    if (k === "importFiles" || k === "importFolder" || k === "export") return runIo(k);
-    if (k === "rebuild") return doRefresh();
-    if (k === "fillFront") return doFillFront();
+    setMenu(null);
+    if (k === "renameAll") return afterSavingEdits(doRenameAll);
+    if (k === "importFiles" || k === "importFolder" || k === "export") return afterSavingEdits(() => runIo(k));
+    if (k === "fillFront") return afterSavingEdits(doFillFront);
     if (k === "stripFront") {
       setStripAsk(true);
       return;
@@ -729,85 +814,39 @@ export default function ReviewLib({
       return;
     }
     if (k === "diag") diag();
+    if (!cur) return;
+    if (k === "del") setDel(cur);
+    if (k === "exportOne") return afterSavingEdits(() => exportMd(cur));
+    if (k === "goto" && cur.bookId) return afterSavingEdits(async () => onGoto(cur.bookId as string));
+    if (k === "assoc") return afterSavingEdits(async () => setPick(cur));
+    if (k === "assocSer") return afterSavingEdits(async () => setPickSer(cur));
   };
 
   const openCtx = (e: React.MouseEvent, r: ReviewRow) => {
     e.preventDefault();
     e.stopPropagation();
-    selectKey(keyOf(r));
-    /* 正在编辑当前这篇时，右键顺带给排版命令，省得回顶部工具栏 */
-    const fmt: CtxItem[] =
-      editing && keyOf(r) === curKey
-        ? [
-            { key: "fmt-bold", label: "加粗" },
-            { key: "fmt-it", label: "斜体" },
-            { key: "fmt-h1", label: "一级标题" },
-            { key: "fmt-h2", label: "二级标题" },
-            { key: "fmt-h3", label: "三级标题" },
-            { key: "fmt-quote", label: "引用" },
-            { key: "fmt-ul", label: "无序列表" },
-            { key: "s0", label: "", sep: true }
-          ]
-        : [];
-    const bind: CtxItem[] =
-      r.kind === "series"
-        ? [
-            { key: "assoc", label: "关联到单本书" },
-            { key: "assocSer", label: "换绑到其他系列" }
-          ]
-        : [
-            { key: "assoc", label: r.kind === "orphan" ? "关联到书籍" : "绑定其他书籍" },
-            { key: "assocSer", label: "关联到系列" }
-          ];
+    const disabled = !!busy || saving || dirBad;
     const items: CtxItem[] = [
-      { key: "edit", label: "编辑书评" },
-      ...fmt,
-      ...(r.bookId ? [{ key: "goto", label: "在书库中查看" }] : []),
-      ...bind,
-      { key: "s1", label: "", sep: true },
-      { key: "export", label: "导出为 Markdown" },
-      { key: "copy", label: "复制全文" },
-      { key: "s2", label: "", sep: true },
-      { key: "del", label: "删除书评", danger: true }
+      { key: "rename", label: "更名", disabled },
+      { key: "copy", label: "拷贝" },
+      { key: "refresh", label: "刷新", disabled },
+      { key: "del", label: "删除", danger: true, disabled }
     ];
     setCtx({ x: e.clientX, y: e.clientY, items, row: r });
   };
 
-  const FMT: Record<string, [string, string?]> = {
-    "fmt-bold": ["bold"],
-    "fmt-it": ["italic"],
-    "fmt-h1": ["formatBlock", "h1"],
-    "fmt-h2": ["formatBlock", "h2"],
-    "fmt-h3": ["formatBlock", "h3"],
-    "fmt-quote": ["formatBlock", "blockquote"],
-    "fmt-ul": ["insertUnorderedList"]
-  };
-
-  const pickCtx = (k: string) => {
+  const pickCtx = async (k: string) => {
     const r = ctx?.row;
     if (!r) return;
-    if (FMT[k]) {
-      const [cmd, arg] = FMT[k];
-      /* 点菜单时编辑区已经失焦，编辑器自己存了选区，恢复后再执行 */
-      setTimeout(() => richRef.current?.run(cmd, arg), 0);
-      return;
-    }
-    if (k === "edit") enterEdit(r);
-    if (k === "goto" && r.bookId) onGoto(r.bookId);
-    if (k === "assoc") setPick(r);
-    if (k === "assocSer") setPickSer(r);
-    if (k === "export") exportMd(r);
+    if (k === "rename") return openRename(r);
+    if (k === "refresh") return afterSavingEdits(doRefresh);
     if (k === "copy") {
-      void (async () => {
-        const t =
-          keyOf(r) === curKey
-            ? editing
-              ? draftRef.current
-              : snapRef.current?.md || ""
-            : (await api.readReview(r.kind, r.id).catch(() => null))?.md || "";
-        copyText(t);
-        say("已复制正文");
-      })();
+      const text = keyOf(r) === curKey && editing
+        ? draftRef.current
+        : (await api.readReview(r.kind, r.id).catch(() => null))?.md;
+      if (text === undefined) return say("读不到这篇书评");
+      await copyText(text);
+      say("已复制正文");
     }
     if (k === "del") setDel(r);
   };
@@ -820,47 +859,22 @@ export default function ReviewLib({
       <aside className="rvs" style={{ width: asideW }}>
         <div className="rvs-h">
           <button className="mini" onClick={addNew} title="新建一篇空书评，写完再挂到书上">
-            新建
+            新增
           </button>
-          <button
-            className="mini"
-            title="导入导出与文件夹同步"
-            onClick={(e) => {
-              const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-              setMenu({ x: r.right - 200, y: r.bottom + 6 });
-            }}
-          >
-            更多 ▾
-          </button>
-          <select className="rvs-sel" aria-label="书评排序" value={sort} onChange={(e) => setSort(e.target.value as typeof sort)}>
-            <option value="time">最近改的</option>
-            <option value="title">书名</option>
-            <option value="len">字数</option>
-            <option value="grade">评价</option>
-          </select>
-        </div>
-        <div className="rvs-grades">
-          {GRADES.map(([k, icon, name]) => (
-            <button key={k} className={grade === k ? "on" : ""} onClick={() => setGrade(k)} title={name}>
-              {k === "all" ? "全部" : icon}
-            </button>
-          ))}
-        </div>
-        <div className="rvs-acts">
-          <button className="mini" onClick={doRefresh} disabled={!!busy} title="重新扫一遍书评文件夹，与库里对齐">
+          <button className="mini" onClick={() => void afterSavingEdits(doRefresh)} disabled={!!busy || saving} title="重新扫描书评文件夹">
             刷新
           </button>
           <button
             className="mini"
-            onClick={doRenameAll}
-            disabled={!!busy || saving}
-            title="按已关联的书目或系列重命名"
+            title="书评排序、筛选与文件管理"
+            aria-expanded={!!menu}
+            onClick={(e) => {
+              const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+              setMenu({ x: Math.max(8, r.left - 100), y: r.bottom + 6 });
+            }}
           >
-            重命名
+            更多 ▾
           </button>
-          <span className="rvs-cnt" title={dirInfo?.dir || "还没有打开书库"}>
-            {dirInfo?.files ?? 0} 个 md
-          </span>
         </div>
         <div className="rvs-list">
           {list.map((r) => (
@@ -913,7 +927,7 @@ export default function ReviewLib({
 
       <section className="rvm">
         {dirBad ? (
-          <div className="empty">书评文件夹不可用：{dirInfo?.dir || "未设置"}。请检查目录后点「重建书评索引」。</div>
+          <div className="empty">书评文件夹不可用：{dirInfo?.dir || "未设置"}。请检查目录后点「刷新」。</div>
         ) : cur ? (
           <>
             <div className="rvm-h">
@@ -1029,17 +1043,77 @@ export default function ReviewLib({
       </section>
 
       {ctx ? <CtxMenu x={ctx.x} y={ctx.y} items={ctx.items} onPick={pickCtx} onClose={() => setCtx(null)} /> : null}
-      {menu ? <CtxMenu x={menu.x} y={menu.y} items={menuItems} onPick={pickMenu} onClose={() => setMenu(null)} /> : null}
+      {menu ? (
+        <ToolPanel title="书评" width={330} pos={menu} onClose={() => setMenu(null)}>
+          <div className="rv-more-prefs">
+            <label>
+              排序
+              <select aria-label="书评排序" value={sort} onChange={(e) => {
+                if (cur) setSelKey(keyOf(cur));
+                setSort(e.target.value as typeof sort);
+              }}>
+                <option value="time">最近改的</option>
+                <option value="title">书名</option>
+                <option value="len">字数</option>
+                <option value="grade">评价</option>
+              </select>
+            </label>
+            <label>
+              评价
+              <select aria-label="书评评价筛选" value={grade} onChange={(e) => {
+                const next = e.target.value;
+                void afterSavingEdits(async () => setGrade(next));
+              }}>
+                {GRADES.map(([k, icon, name]) => <option key={k} value={k}>{k === "all" ? name : icon + " " + name}</option>)}
+              </select>
+            </label>
+            <span className="dim" title={dirInfo?.dir}>{dirInfo?.files ?? 0} 个 Markdown 文件</span>
+          </div>
+          <div className="rv-more-actions">
+            {menuItems.map((item) => (
+              <button
+                key={item.key}
+                className={"mini" + (item.danger ? " danger" : "")}
+                disabled={item.disabled || !!busy || saving}
+                onClick={() => void pickMenu(item.key)}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+        </ToolPanel>
+      ) : null}
+
+      {rename ? (
+        <>
+          <div className="mask on" onClick={() => { if (!busy) setRename(null); }} />
+          <form className="cadmin vp rv-rename" role="dialog" aria-modal="true" aria-label="更名书评" onSubmit={(event) => {
+            event.preventDefault();
+            void submitRename(rename);
+          }}>
+            <div className="cad-h"><h3>更名书评</h3></div>
+            <div className="vp-b">
+              <label className="vp-row">
+                <span className="vp-l">文件名</span>
+                <input className="vp-in" autoFocus disabled={!!busy} value={rename.name} onChange={(event) =>
+                  setRename({ ...rename, name: event.target.value, error: "" })
+                } />
+              </label>
+              {rename.error ? <div className="vp-err" role="alert">{rename.error}</div> : null}
+            </div>
+            <div className="cad-foot vp-foot">
+              <button type="button" className="mini" disabled={!!busy} onClick={() => setRename(null)}>取消</button>
+              <button type="submit" className="mini" disabled={!!busy}>更名</button>
+            </div>
+          </form>
+        </>
+      ) : null}
 
       {del ? (
         <Confirm
-          text={
-            del.kind === "orphan"
-              ? "删除这篇未匹配书评？源数据不动，只是从库里拿掉。"
-              : "删除《" + (del.title || "这篇") + "》的书评？源数据不动，只是从库里拿掉。"
-          }
+          text={"删除 Markdown 文件「" + fileNameOf(del) + "」？"}
           onOk={() => {
-            doDelete(del);
+            void afterSavingEdits(() => doDelete(del));
             setDel(null);
           }}
           onCancel={() => setDel(null)}
@@ -1060,7 +1134,7 @@ export default function ReviewLib({
           okText="撤掉"
           onOk={() => {
             setStripAsk(false);
-            doStripFront();
+            void afterSavingEdits(doStripFront);
           }}
           onCancel={() => setStripAsk(false)}
         />

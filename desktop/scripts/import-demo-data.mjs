@@ -170,10 +170,18 @@ function main() {
         stat.cats++;
       }
       const states = Array.isArray(b.physicalState) ? b.physicalState : [];
+      /* 迁移只处理升级前的旧库；脚本是迁移之后直写 books，得自己补电子书标签，
+         否则 ebook_state=有 的书在「拥有」里看不到电子书。有电子书时也不保留「无」 */
+      const ebookOwned = String(b.ebookState || "").trim() === "有";
       for (const s of states) {
         const n = String(s || "").trim();
         if (!n) continue;
+        if (ebookOwned && n === "无") continue;
         insBS.run(b.id, n === "有" ? "实体" : n);
+        stat.states++;
+      }
+      if (ebookOwned) {
+        insBS.run(b.id, "电子书");
         stat.states++;
       }
       const tags = Array.isArray(b.tags) ? b.tags : [];

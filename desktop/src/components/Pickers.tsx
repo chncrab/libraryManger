@@ -74,14 +74,17 @@ export function SinglePick({
   );
 }
 
-/* 多选下拉：点一项勾一项，勾完立刻提交。分类按大分类分组列出，大分类只当标题，不参与勾选 */
+/* 多选下拉：点一项勾一项。分类按大分类分组列出，大分类只当标题，不参与勾选；
+   字段自带的扁平选项（实体书这类）直接把每一项当可勾选条目 */
 export function MultiPick({
   all,
   picked,
   onCommit,
   emptyText = "未选择",
   autoOpen = false,
-  onDismiss
+  onDismiss,
+  flat = false,
+  staged = false
 }: {
   all: PickItem[];
   picked: string[];
@@ -89,24 +92,48 @@ export function MultiPick({
   emptyText?: string;
   autoOpen?: boolean;
   onDismiss?: () => void;
+  /** 列表本身都是可选项，不再按父子分组 */
+  flat?: boolean;
+  /** 先在本面板里攒着，点保存才一次提交；点面板外或再收起就当取消 */
+  staged?: boolean;
 }) {
   const { open, setOpen, box } = usePopover(autoOpen, onDismiss);
+  const [draft, setDraft] = useState(picked);
+  useEffect(() => {
+    if (!open) setDraft(picked);
+  }, [open, picked]);
 
+  const chosen = staged ? draft : picked;
   const roots = all.filter((x) => !x.parentId);
   const kidsOf = (id: number | string) => all.filter((x) => x.parentId === id);
   const toggle = (name: string) => {
+    if (staged) {
+      setDraft((cur) => (cur.includes(name) ? cur.filter((x) => x !== name) : [...cur, name]));
+      return;
+    }
     onCommit(picked.includes(name) ? picked.filter((x) => x !== name) : [...picked, name]);
+  };
+  const save = () => {
+    setOpen(false);
+    onCommit(draft);
   };
 
   /* 父分类没出现在列表里的子项，单独兜底一档，不然选不到 */
   const orphan = all.filter((x) => x.parentId && !all.some((p) => p.id === x.parentId));
 
+  /* 候选项用色块标出颜色，行本身留给 hover 和选中态，别被整片纯色盖住 */
+  const item = (x: PickItem) => (
+    <div key={x.id} data-pick-name={x.name} className={"mp-i" + (chosen.includes(x.name) ? " on" : "")} onClick={() => toggle(x.name)}>
+      <span className="mp-tag" style={categoryTagStyle(x.color)}>{x.name}</span>
+    </div>
+  );
+
   return (
     <div className="mp" ref={box}>
       <div className="mp-show" onClick={() => setOpen(!open)} title="点开选择">
-        {picked.length ? (
-          picked.map((p) => (
-            <span key={p} className="mp-tag" data-pick-name={p} style={categoryTagStyle(all.find((item) => item.name === p)?.color)}>
+        {chosen.length ? (
+          chosen.map((p) => (
+            <span key={p} className="mp-tag" data-pick-name={p} style={categoryTagStyle(all.find((x) => x.name === p)?.color)}>
               {p}
             </span>
           ))
@@ -117,22 +144,21 @@ export function MultiPick({
       </div>
       {open ? (
         <div className="mp-pop">
-          {roots.map((r) => (
-            <div key={r.id}>
-              <div className="mp-g">{r.name}</div>
-              {kidsOf(r.id).map((k) => (
-                <div key={k.id} data-pick-name={k.name} style={categoryTagStyle(k.color)} className={"mp-i" + (picked.includes(k.name) ? " on" : "")} onClick={() => toggle(k.name)}>
-                  {k.name}
+          {flat
+            ? all.map(item)
+            : roots.map((r) => (
+                <div key={r.id}>
+                  <div className="mp-g">{r.name}</div>
+                  {kidsOf(r.id).map(item)}
                 </div>
               ))}
+          {!flat ? orphan.map(item) : null}
+          {all.length === 0 ? <div className="dim">{flat ? "还没有选项" : "还没有分类"}</div> : null}
+          {staged ? (
+            <div style={{ display: "flex", justifyContent: "flex-end", padding: "4px 2px 0" }}>
+              <button type="button" className="mini xs" onClick={save}>保存</button>
             </div>
-          ))}
-          {orphan.map((k) => (
-            <div key={k.id} data-pick-name={k.name} style={categoryTagStyle(k.color)} className={"mp-i" + (picked.includes(k.name) ? " on" : "")} onClick={() => toggle(k.name)}>
-              {k.name}
-            </div>
-          ))}
-          {all.length === 0 ? <div className="dim">还没有分类</div> : null}
+          ) : null}
         </div>
       ) : null}
     </div>

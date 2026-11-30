@@ -1,17 +1,30 @@
 import type { SeriesInfo } from "../../shared/types";
+import ColumnResizeHandle, { useColumnWidths } from "./ColumnResizeHandle";
+
+const COLUMNS = [
+  { key: "label", label: "系列名", width: 320 },
+  { key: "original", label: "原名", width: 320 },
+  { key: "n", label: "册数", width: 84 },
+  { key: "read", label: "已读", width: 84 },
+  { key: "avg", label: "均分", width: 84 }
+];
 
 /** 系列表格：一行一个系列。册数、已读、均分与系列卡一致，点行开系列详情 */
 export default function SeriesTable({ list, onOpen }: { list: SeriesInfo[]; onOpen: (s: SeriesInfo) => void }) {
+  const { widthFor, resize } = useColumnWidths("seriesColumnWidths");
+  const columns = COLUMNS.map((c) => ({ ...c, width: widthFor(c.key, c.width) }));
   if (!list.length) return <div className="empty">没有符合条件的系列</div>;
   return (
-    <table className="table sertable">
+    <table className="table sertable resizable-table" style={{ width: columns.reduce((total, c) => total + c.width, 0) }}>
+      <colgroup>{columns.map((c) => <col key={c.key} style={{ width: c.width }} />)}</colgroup>
       <thead>
         <tr>
-          <th>系列名</th>
-          <th>原名</th>
-          <th className="sertable-num">册数</th>
-          <th className="sertable-num">已读</th>
-          <th className="sertable-num">均分</th>
+          {columns.map((c, index) => (
+            <th key={c.key} data-col={c.key} className={index >= 2 ? "sertable-num" : undefined}>
+              {c.label}
+              <ColumnResizeHandle label={c.label} width={c.width} onResize={(width, save) => resize(c.key, width, save)} />
+            </th>
+          ))}
         </tr>
       </thead>
       <tbody>

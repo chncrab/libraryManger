@@ -1,5 +1,20 @@
 /* 书评库局部样式：列表截断、左右分栏拖手、编辑区三种视图 */
 
+.rv-more-prefs, .rv-more-actions { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+.rv-more-prefs label { display: flex; flex-direction: column; gap: 3px; color: var(--fg2); }
+.rv-more-prefs select {
+  min-width: 0;
+  height: 26px;
+  padding: 0 6px;
+  background: var(--bg2);
+  color: var(--fg);
+  border: 1px solid var(--line2);
+  border-radius: 5px;
+}
+.rv-more-prefs > span { grid-column: 1 / -1; }
+.rv-more-actions { border-top: 1px solid var(--line); margin-top: 5px; padding-top: 8px; gap: 5px; }
+.rv-more-actions .mini { width: 100%; padding-inline: 6px; white-space: normal; }
+
 /* 左栏和正文之间的竖向拖手 */
 .rvlib-resizer {
   flex: none;

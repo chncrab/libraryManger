@@ -48,10 +48,10 @@ function toDef(r: RawField, opts: FieldOption[], filled: number): FieldDef {
 /** 字段清单，含已删除的。带选项与已填条目数 */
 export function listFields(db: DB, withDeleted = false): FieldDef[] {
   const rows = db
-    .prepare(`SELECT * FROM fields ${withDeleted ? "" : "WHERE deleted_at IS NULL"} ORDER BY ord, id`)
+    .prepare(`SELECT * FROM fields WHERE key <> 'ebook'${withDeleted ? "" : " AND deleted_at IS NULL"} ORDER BY ord, id`)
     .all() as RawField[];
   const opts = db
-    .prepare("SELECT id, field_id, name, ord FROM field_options WHERE deleted_at IS NULL ORDER BY ord, id")
+    .prepare("SELECT id, field_id, name, color, ord FROM field_options WHERE deleted_at IS NULL ORDER BY ord, id")
     .all() as any[];
   const filled = new Map<number, number>(
     (db.prepare("SELECT field_id, COUNT(DISTINCT book_id) AS n FROM book_field_values GROUP BY field_id").all() as any[]).map(
@@ -61,7 +61,7 @@ export function listFields(db: DB, withDeleted = false): FieldDef[] {
   return rows.map((r) =>
     toDef(
       r,
-      opts.filter((o) => o.field_id === r.id).map((o) => ({ id: o.id, name: o.name, color: "", ord: o.ord })),
+      opts.filter((o) => o.field_id === r.id).map((o) => ({ id: o.id, name: o.name, color: o.color, ord: o.ord })),
       filled.get(r.id) || 0
     )
   );
@@ -362,6 +362,7 @@ export function removeField(db: DB, id: number): FieldResult {
 export function restoreField(db: DB, id: number): FieldResult {
   const f = fieldById(db, id);
   if (!f) return { ok: false, msg: "字段不存在" };
+  if (f.key === "ebook") return { ok: false, msg: "电子书字段已合并到「拥有」" };
   db.prepare("UPDATE fields SET deleted_at = NULL WHERE id = ?").run(id);
   return { ok: true, id };
 }

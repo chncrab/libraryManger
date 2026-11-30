@@ -15,6 +15,7 @@ import {
   splitLegacyReviewLabel,
 } from "./reviewFiles";
 import { readReviewFrontmatter, patchReviewFrontmatter } from "./reviewFrontmatter";
+import { matchReviewFile } from "./reviewFileFormat";
 
 type AnyDb = any;
 type DiskReview = { raw: string; md: string; version: string };
@@ -490,9 +491,21 @@ export function updateFileReview(
   if (p.fileName !== undefined && p.fileName !== "") {
     let fn = ensureMd(sanitizeFile(p.fileName));
     if (kind === "draft" && !fn.startsWith("草稿-")) fn = `草稿-${fn}`;
+    if (kind === "orphan" && !fn.startsWith("未匹配-")) fn = `未匹配-${fn}`;
     finalName = fn;
   }
   const renaming = finalName !== row.fileName;
+  if (renaming && fs.existsSync(filePath(dir, finalName))) {
+    return recovery(recoveryDir, finalName, "目标文件名已存在", p.md);
+  }
+  if (renaming && kind === "orphan" && p.frontmatter === undefined) {
+    const fields = split.fields ?? {};
+    const after = matchReviewFile(db, finalName, fields);
+    const before = matchReviewFile(db, row.fileName, fields);
+    if (after.kind !== "orphan" && (after.kind !== before.kind || after.bookId !== before.bookId || after.seriesId !== before.seriesId || after.strength !== before.strength)) {
+      return { ok: false, msg: "新文件名会改变书评关联，请换一个名称" };
+    }
+  }
 
   const set: FrontPatch = {};
   const clear: string[] = [];

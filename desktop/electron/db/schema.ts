@@ -344,6 +344,38 @@ ALTER TABLE orphan_reviews ADD COLUMN file_hash TEXT NOT NULL DEFAULT '';
 /* v12 分类带一个颜色，空串表示不设色，由界面按层级取默认色 */
 const V12 = `ALTER TABLE categories ADD COLUMN color TEXT NOT NULL DEFAULT '';`;
 
+/* v13 实体书与电子书合并成一个多选「拥有」。
+   states 还是原来那个字段，id 与 key 都不动，只把标签改成「拥有」，并补一个
+   电子书选项；独立的 ebook 字段打删除标记，表格、详情与新高级筛选都不再列出它，
+   字段管理里只作为已删除项保留恢复入口。books.ebook_state 列照样保留，
+   旧读取与旧筛选条件继续可用。
+   旧电子书为「有」的书补一条 book_states=电子书，软删除的书也补，恢复后仍是
+   同一个拥有状态；这类书原有冲突的「无」清掉，两者不能并存。
+   旧值为「无」或空的不迁移成拥有「无」：电子书「无」只表示没有电子版，
+   不能据此断定实体、私印也没有，没点过电子书的书更应保持空白。 */
+const V13 = `
+UPDATE fields SET label = '拥有' WHERE key = 'states';
+
+UPDATE fields SET deleted_at = COALESCE(deleted_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+ WHERE key = 'ebook';
+
+INSERT INTO field_options (field_id, name, color, ord)
+SELECT f.id, '电子书', '#3B6591', 6
+  FROM fields f
+ WHERE f.key = 'states'
+   AND NOT EXISTS (SELECT 1 FROM field_options o WHERE o.field_id = f.id AND o.name = '电子书' AND o.deleted_at IS NULL);
+
+UPDATE field_options SET color = '#3B6591'
+ WHERE field_id = (SELECT id FROM fields WHERE key = 'states') AND name = '电子书' AND deleted_at IS NULL;
+
+INSERT OR IGNORE INTO book_states (book_id, state)
+SELECT id, '电子书' FROM books WHERE TRIM(ebook_state) = '有';
+
+DELETE FROM book_states
+ WHERE state = '无'
+   AND book_id IN (SELECT id FROM books WHERE TRIM(ebook_state) = '有');
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: "init", sql: V1 },
   { version: 2, name: "category_parent", sql: V2 },
@@ -357,5 +389,6 @@ export const MIGRATIONS: Migration[] = [
   { version: 9, name: "drop_cover_history", sql: V9 },
   { version: 10, name: "read_start", sql: V10 },
   { version: 11, name: "review_file_hash", sql: V11 },
-  { version: 12, name: "category_color", sql: V12 }
+  { version: 12, name: "category_color", sql: V12 },
+  { version: 13, name: "merge_ebook_into_states", sql: V13 }
 ];

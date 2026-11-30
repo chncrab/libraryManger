@@ -12,8 +12,8 @@ import { rebuildFts } from "../db/fts";
    这里再导出一次，外部一直是从 editService 拿的 */
 export { rebuildFts };
 
-/** 实体书的取值域，写库前要过滤，避免手打错字造出脏值 */
-export const STATE_VALUES = ["实体", "私印", "预定中", "购物车", "无"];
+/** 拥有状态的取值域，写库前要过滤，避免手打错字造出脏值 */
+export const STATE_VALUES = ["实体", "私印", "预定中", "购物车", "电子书", "无"];
 
 function now(): string {
   return new Date().toISOString();
@@ -88,7 +88,6 @@ export function updateBook(db: DB, id: string, p: BookPatch, coversDir = ""): Bo
   if (p.readDate !== undefined) put("read_date", String(p.readDate).trim());
   if (p.readStart !== undefined) put("read_start", String(p.readStart).trim());
   if (p.rating !== undefined) put("rating", p.rating == null || p.rating <= 0 ? null : p.rating);
-  if (p.ebookState !== undefined) put("ebook_state", String(p.ebookState).trim());
   if (p.note !== undefined) put("note", String(p.note));
   if (p.seriesIndex !== undefined) put("series_index", p.seriesIndex == null ? null : p.seriesIndex);
   if (p.seriesName !== undefined) {
@@ -118,11 +117,36 @@ export function updateBook(db: DB, id: string, p: BookPatch, coversDir = ""): Bo
       const ins = db.prepare("INSERT OR IGNORE INTO book_categories (book_id, category_id) VALUES (?, ?)");
       for (const n of names) ins.run(id, findOrCreateCategory(db, n));
     }
-    if (p.states) {
+    /* 拥有状态是电子书的唯一写入入口。电子书与实体、私印等可以并存，
+       但与「无」互斥，选中电子书时顺手清掉无 */
+    let ebookCol: string | null = null;
+    if (p.states !== undefined) {
       const names = [...new Set(p.states.filter((s) => STATE_VALUES.includes(s)))];
+      if (names.includes("电子书")) {
+        const i = names.indexOf("无");
+        if (i >= 0) names.splice(i, 1);
+      }
       db.prepare("DELETE FROM book_states WHERE book_id = ?").run(id);
       const ins = db.prepare("INSERT OR IGNORE INTO book_states (book_id, state) VALUES (?, ?)");
       for (const n of names) ins.run(id, n);
+      /* 旧列跟着拥有状态走：有电子书就是有；移除原有的电子书时记为「无」，
+         「无」和空白都不乱动，没点过电子书的书仍然保持空白 */
+      if (names.includes("电子书")) ebookCol = "有";
+      else if (cur.ebook_state.trim() === "有") ebookCol = "无";
+    } else if (p.ebookState !== undefined) {
+      const v = String(p.ebookState).trim();
+      if (v === "有") {
+        db.prepare("INSERT OR IGNORE INTO book_states (book_id, state) VALUES (?, '电子书')").run(id);
+        db.prepare("DELETE FROM book_states WHERE book_id = ? AND state = '无'").run(id);
+        ebookCol = "有";
+      } else {
+        /* 旧字段清空或设为「无」只撤掉电子书选项 */
+        db.prepare("DELETE FROM book_states WHERE book_id = ? AND state = '电子书'").run(id);
+      }
+      ebookCol = v;
+    }
+    if (ebookCol !== null) {
+      db.prepare("UPDATE books SET ebook_state = ?, updated_at = ? WHERE id = ?").run(ebookCol, now(), id);
     }
     /* 自定义字段走值表，传了哪个键就整组重写哪个 */
     if (p.custom) setCustom(db, id, p.custom);

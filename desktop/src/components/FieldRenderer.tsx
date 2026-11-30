@@ -1,7 +1,8 @@
-import { useRef, useState } from "react";
+import { useRef, useState, type CSSProperties } from "react";
 import type { BookPatch, BookRow, FieldDef } from "../../shared/types";
 import { MultiPick, SinglePick, type PickItem } from "./Pickers";
 import { categoryTagStyle } from "./CategoryTagDialog";
+import { stateColor, stateTagStyle } from "./stateColors";
 import { coverUrl } from "../api";
 
 /**
@@ -61,7 +62,7 @@ export function valuesOf(f: FieldDef, b: BookRow): string[] {
 /** 表格与详情里显示的那一行字 */
 export function valuesText(f: FieldDef, b: BookRow): string {
   const v = valuesOf(f, b);
-  if (!v.length) return f.patchKey === "readStart" || f.patchKey === "readDate" ? "-" : "";
+  if (!v.length) return "";
   if (f.type === "switch") return v[0] === "1" ? "✓" : "";
   if (f.type === "rating" || f.type === "number") {
     const n = Number(v[0]);
@@ -156,7 +157,7 @@ export function FieldEditor({ field, values, onCommit, autoOpen, onDismiss, pick
   if (field.type === "date") {
     const readingDate = field.patchKey === "readStart" || field.patchKey === "readDate";
     if (readingDate && !inCell && !one && !editingDate) {
-      return <button type="button" className="mini" aria-label={"填写" + field.label} onClick={() => setEditingDate(true)}>-</button>;
+      return <button type="button" className="mini" aria-label={"填写" + field.label} onClick={() => setEditingDate(true)}>—</button>;
     }
     const commitOnBlur = inCell || readingDate;
     const send = (v: string) => {
@@ -222,14 +223,25 @@ export function FieldEditor({ field, values, onCommit, autoOpen, onDismiss, pick
     );
   }
   if (field.type === "multiselect") {
-    const all: PickItem[] =
-      pickAll && pickAll.length ? pickAll : field.options.map((o) => ({ id: o.id, name: o.name, parentId: null }));
+    const isStates = field.patchKey === "states";
+    const grouped = field.patchKey === "categories";
+    /* 分类用整棵分类树，按父子分组；字段自带的选项是扁平列表，每一项都可勾选 */
+    const all: PickItem[] = grouped && pickAll && pickAll.length
+      ? pickAll
+      : field.options.map((o) => ({
+          id: o.id,
+          name: o.name,
+          parentId: null,
+          color: isStates ? stateColor(o.name, o.color) : o.color
+        }));
     return (
       <MultiPick
         all={all}
         picked={values}
         autoOpen={autoOpen}
         onDismiss={onDismiss}
+        flat={!grouped}
+        staged={isStates}
         onCommit={(names) => onCommit(names)}
       />
     );
@@ -352,13 +364,33 @@ export function FieldCell({
   }
 
   if (!editing) {
+    const tagStyle = (name: string) =>
+      field.patchKey === "states"
+        ? stateTagStyle(name, field.options.find((o) => o.name === name)?.color)
+        : categoryTagStyle(pickAll?.find((item) => item.name === name)?.color);
+    const tagged = field.patchKey === "categories" || field.patchKey === "states";
+    if (field.patchKey === "rating") {
+      const score = Number(values[0]);
+      if (Number.isFinite(score) && score > 0) {
+        return (
+          <span className="tc tc-rating" title={text}>
+            {text}
+            <span
+              className="tc-rating-ring"
+              aria-hidden="true"
+              style={{ "--rating-fill": `${Math.min(100, score * 10)}%` } as CSSProperties}
+            />
+          </span>
+        );
+      }
+    }
     return (
       <span
         className={"tc" + (values.length ? "" : " dim")}
         title={text || "点一下编辑"}
       >
-        {field.patchKey === "categories" && values.length ? values.map((name) => (
-          <span key={name} className="mp-tag" style={categoryTagStyle(pickAll?.find((item) => item.name === name)?.color)}>{name}</span>
+        {tagged && values.length ? values.map((name) => (
+          <span key={name} className="mp-tag" style={tagStyle(name)}>{name}</span>
         )) : text || "—"}
       </span>
     );
