@@ -59,6 +59,7 @@ const api: BooklibApi = {
   suggestBookField: (q, field, prefix, seriesMode) => ipcRenderer.invoke("books:fieldSuggestions", q, field, prefix, seriesMode),
   getBook: (id: string) => ipcRenderer.invoke("books:get", id),
   facets: (media?: string) => ipcRenderer.invoke("books:facets", media),
+  bookCountries: () => ipcRenderer.invoke("books:countries"),
   seriesAvg: (id: number) => ipcRenderer.invoke("series:avg", id),
   seriesList: (query?: string | SeriesQuery) => ipcRenderer.invoke("series:list", query),
   seriesBooks: (id: number) => ipcRenderer.invoke("series:books", id),

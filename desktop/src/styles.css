@@ -817,6 +817,29 @@ button {
 .mp-o.on { color: var(--acc2); }
 .mp-o.on::after { content: " ✓"; }
 
+/* 国籍下拉底部的新增行：已有选项之外还能直接输入 */
+.cp-add {
+  display: flex;
+  gap: 4px;
+  margin-top: 4px;
+  padding-top: 5px;
+  border-top: 1px solid var(--line);
+}
+.cp-add input {
+  flex: 1;
+  min-width: 0;
+  height: 22px;
+  padding: 0 6px;
+  background: var(--bg2);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  color: var(--fg);
+  font-size: 12px;
+  font-family: inherit;
+}
+.cp-add input:focus { outline: none; border-color: var(--acc); }
+.cp-add button { flex: none; }
+
 /* 弹层右上角的关闭，统一用叉号，不摆中文字 */
 .xbtn {
   width: 24px;

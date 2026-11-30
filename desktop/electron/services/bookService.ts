@@ -375,6 +375,18 @@ export function listBooks(db: DB, q: BookQuery): ListResult {
   return { total, rows };
 }
 
+/** 国籍下拉的候选：本库未删除书里出现过的非空国籍，去空白后去重，按名称排序 */
+export function bookCountries(db: DB): string[] {
+  const rows = db
+    .prepare(
+      `SELECT DISTINCT TRIM(b.country) AS name FROM books b
+        WHERE b.deleted_at IS NULL AND TRIM(COALESCE(b.country, '')) <> ''
+        ORDER BY name COLLATE NOCASE`
+    )
+    .all() as any[];
+  return rows.map((r) => String(r.name));
+}
+
 const SUGGEST_LIMIT = 10;
 
 /** 系列关键词同时匹配原名和译名。 */

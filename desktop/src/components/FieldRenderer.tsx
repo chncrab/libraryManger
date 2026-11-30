@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import type { BookPatch, BookRow, FieldDef } from "../../shared/types";
-import { MultiPick, SinglePick, type PickItem } from "./Pickers";
+import { MultiPick, SinglePick, CountryPick, type PickItem } from "./Pickers";
 import { categoryTagStyle } from "./CategoryTagDialog";
 import { stateColor, stateTagStyle } from "./stateColors";
 import { coverUrl } from "../api";
@@ -114,11 +114,6 @@ export function patchOf(f: FieldDef, values: string[]): BookPatch {
   }
 }
 
-function countryOptions(categories: PickItem[] = []): PickItem[] {
-  const region = categories.find((entry) => entry.parentId === null && entry.name === "地区");
-  return region ? categories.filter((entry) => entry.parentId === region.id) : [];
-}
-
 /** <input type=date> 只吃 yyyy-mm-dd，源数据里有 2020-05 这种，截前 10 位再补零 */
 function toDate(v: string): string {
   const m = String(v || "").match(/^(\d{4})-(\d{1,2})(?:-(\d{1,2}))?/);
@@ -225,13 +220,20 @@ export function FieldEditor({ field, values, onCommit, autoOpen, onDismiss, pick
     );
   }
   if (field.type === "select") {
-    const regions = field.patchKey === "country" ? countryOptions(pickAll) : null;
+    if (field.patchKey === "country") {
+      return (
+        <CountryPick
+          value={one || null}
+          autoOpen={autoOpen}
+          onDismiss={onDismiss}
+          onCommit={(v) => onCommit([v])}
+        />
+      );
+    }
     return (
       <SinglePick
-        options={regions ? ["", ...regions.map(({ name }) => name)] : optionsOf(field)}
+        options={optionsOf(field)}
         value={one || null}
-        optionStyle={regions ? (name) => categoryTagStyle(regions.find((entry) => entry.name === name)?.color) : undefined}
-        emptyOption={regions ? "清空" : undefined}
         autoOpen={autoOpen}
         onDismiss={onDismiss}
         onCommit={(v) => onCommit([v])}
@@ -372,12 +374,11 @@ export function FieldCell({
   }
 
   if (!editing) {
-    const tagChoices = field.patchKey === "country" ? countryOptions(pickAll) : pickAll;
     const tagStyle = (name: string) =>
       field.patchKey === "states"
         ? stateTagStyle(name, field.options.find((o) => o.name === name)?.color)
-        : categoryTagStyle(tagChoices?.find((item) => item.name === name)?.color);
-    const tagged = ["categories", "states", "country"].includes(field.patchKey);
+        : categoryTagStyle(pickAll?.find((item) => item.name === name)?.color);
+    const tagged = ["categories", "states"].includes(field.patchKey);
     if (field.patchKey === "rating") {
       const score = Number(values[0]);
       if (Number.isFinite(score) && score > 0) {

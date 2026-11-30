@@ -163,7 +163,7 @@ function Body({
       field={f}
       values={valuesOf(f, b)}
       bookId={b.id}
-      pickAll={f.patchKey === "categories" || f.patchKey === "country" ? cats : undefined}
+      pickAll={f.patchKey === "categories" ? cats : undefined}
       onCommit={(v) => put(f, v)}
     />
   );
