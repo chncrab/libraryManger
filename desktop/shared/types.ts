@@ -729,6 +729,8 @@ export interface BooklibApi {
   suggestBookField(q: BookQuery, field: BookSearchField, prefix: string, seriesMode: boolean): Promise<string[]>;
   getBook(id: string): Promise<{ book: BookRow; review: { md: string; grade: string; happenedAt: string } | null } | null>;
   facets(media?: string): Promise<Facets>;
+  /** 本库未删除书目里出现过的国籍，去空白去重，供国籍下拉使用 */
+  bookCountries(): Promise<string[]>;
   seriesAvg(id: number): Promise<SeriesAvg>;
   /** 传媒介字符串是旧调用；传 SeriesQuery 时按系列与成员条件筛 */
   seriesList(query?: string | SeriesQuery): Promise<SeriesInfo[]>;

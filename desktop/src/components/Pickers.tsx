@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState } from "react";
+import api from "../api";
 import { categoryTagStyle } from "./CategoryTagDialog";
 
 export interface PickItem {
@@ -35,8 +36,6 @@ export function SinglePick({
   onCommit,
   placeholder = "未选择",
   title,
-  optionStyle,
-  emptyOption,
   autoOpen = false,
   onDismiss
 }: {
@@ -45,8 +44,6 @@ export function SinglePick({
   onCommit: (v: string) => void;
   placeholder?: string;
   title?: string;
-  optionStyle?: (value: string) => CSSProperties | undefined;
-  emptyOption?: string;
   autoOpen?: boolean;
   onDismiss?: () => void;
 }) {
@@ -54,7 +51,7 @@ export function SinglePick({
   return (
     <div className="mp" ref={box}>
       <div className="mp-show" onClick={() => setOpen(!open)} title={title || "点开选择"}>
-        {value ? <span className="mp-one" style={optionStyle?.(value)}>{value}</span> : <span className="dim">{placeholder}</span>}
+        {value ? <span className="mp-one">{value}</span> : <span className="dim">{placeholder}</span>}
         <span className="mp-arrow">▾</span>
       </div>
       {open ? (
@@ -68,10 +65,121 @@ export function SinglePick({
                 if (o !== value) onCommit(o);
               }}
             >
-              <span style={optionStyle?.(o)}>{o || emptyOption}</span>
+              {o}
             </div>
           ))}
           {options.length === 0 ? <div className="dim">没有可选项</div> : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * 国籍单选。选项来自本库已用过的国籍，每次展开重新取一遍；
+ * 已选项之外还能直接输入一个新国家，提交后只改当前这本书。
+ */
+export function CountryPick({
+  value,
+  onCommit,
+  autoOpen = false,
+  onDismiss
+}: {
+  value: string | null;
+  onCommit: (v: string) => void;
+  autoOpen?: boolean;
+  onDismiss?: () => void;
+}) {
+  const { open, setOpen, box } = usePopover(autoOpen, onDismiss);
+  const [options, setOptions] = useState<string[]>([]);
+  const [draft, setDraft] = useState("");
+
+  useEffect(() => {
+    if (!open) {
+      setDraft("");
+      return;
+    }
+    let alive = true;
+    api
+      .bookCountries()
+      .then((list) => {
+        if (alive) setOptions(Array.isArray(list) ? list : []);
+      })
+      .catch(() => {
+        if (alive) setOptions([]);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [open]);
+
+  const close = (dismiss = false) => {
+    setDraft("");
+    setOpen(false);
+    if (dismiss) onDismiss?.();
+  };
+
+  const pick = (name: string) => {
+    close();
+    if (name !== (value || "")) onCommit(name);
+  };
+
+  const add = () => {
+    const name = draft.trim();
+    if (!name) return;
+    close();
+    if (name !== (value || "")) onCommit(name);
+  };
+
+  return (
+    <div className="mp" ref={box}>
+      <div className="mp-show" onClick={() => setOpen(!open)} title="点开选择或输入新国家">
+        {value ? <span className="mp-one">{value}</span> : <span className="dim">未选择</span>}
+        <span className="mp-arrow">▾</span>
+      </div>
+      {open ? (
+        <div className="mp-pop">
+          {value ? (
+            <div className="mp-o" role="option" aria-selected={false} onClick={() => pick("")}>
+              清空
+            </div>
+          ) : null}
+          <div role="listbox" aria-label="已有国籍">
+            {options.map((o) => (
+              <div
+                key={o}
+                className={"mp-o" + (o === value ? " on" : "")}
+                role="option"
+                aria-selected={o === value}
+                onClick={() => pick(o)}
+              >
+                {o}
+              </div>
+            ))}
+          </div>
+          {options.length === 0 ? <div className="dim">还没有国籍</div> : null}
+          <div className="cp-add">
+            <input
+              className="cp-input"
+              aria-label="输入新国籍"
+              placeholder="输入新国家"
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  add();
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  close(true);
+                }
+              }}
+            />
+            <button type="button" className="mini xs" onClick={add} disabled={!draft.trim()}>
+              添加
+            </button>
+          </div>
         </div>
       ) : null}
     </div>

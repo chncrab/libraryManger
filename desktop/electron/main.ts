@@ -4,7 +4,7 @@ import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 import { openDb, closeDb } from "./db";
 import type { DB } from "./db";
-import { listBooks, getBook, facets, seriesAvg, suggestBookField } from "./services/bookService";
+import { listBooks, getBook, facets, seriesAvg, suggestBookField, bookCountries } from "./services/bookService";
 import { updateBook, deleteBook, restoreBook, copyBook, copyBooks, setRead, setRating, newBookOptions, createBooks } from "./services/editService";
 import { categoryTree, createCategory, renameCategory, setCategoryColor, setCategoryParent, removeCategory, moveCategory, saveCategoryDraft } from "./services/categoryService";
 import { listReviews, counts } from "./services/reviewService";
@@ -976,6 +976,7 @@ function registerIpc(): void {
     return { book, review };
   });
   ipcMain.handle("books:facets", (_e, media?: string) => facets(D(), media || ""));
+  ipcMain.handle("books:countries", () => bookCountries(D()));
   ipcMain.handle("series:avg", (_e, id: number) => seriesAvg(D(), id));
   ipcMain.handle("series:list", (_e, query?: string | SeriesQuery) => listSeries(D(), query || ""));
   ipcMain.handle("series:books", (_e, id: number) => seriesBooks(D(), id));
