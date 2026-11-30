@@ -123,7 +123,7 @@ export interface BookRow {
   seriesId: number | null;
   /** 所属系列显示用的名字，译名优先，没有译名才是原名 */
   seriesName: string;
-  /** 所属系列的原名，与 seriesName 相同就不必另说 */
+  /** 单册原名，有覆盖用覆盖，没有覆盖才用系列原名 */
   seriesOriginal: string;
   seriesIndex: number | null;
   country: string;
@@ -131,6 +131,8 @@ export interface BookRow {
   publishDate: string;
   publishYear: number | null;
   isRead: boolean;
+  /** 是否正在阅读。与 isRead 互斥，勾一个会清掉另一个 */
+  isReading: boolean;
   /** 读完那天。空串表示没填 */
   readDate: string;
   /** 开始读那天。空串表示没填，读取的地方按当天读完处理 */
@@ -432,6 +434,8 @@ export interface SeriesInfo {
 export interface SeriesPatch {
   name?: string;
   zhName?: string;
+  /** 从哪本书发起改名。校验它在系列里，并清掉这一册的单册原名覆盖 */
+  sourceBookId?: string;
 }
 
 export interface SeriesResult {
@@ -574,12 +578,15 @@ export interface BookPatch {
   country?: string;
   publishDate?: string;
   isRead?: boolean;
+  isReading?: boolean;
   readDate?: string;
   readStart?: string;
   rating?: number | null;
   ebookState?: string;
   note?: string;
   seriesName?: string;
+  /** 单册原名覆盖。空串、null、与系列原名相同都清除；不改系列本身 */
+  seriesOriginal?: string | null;
   seriesIndex?: number | null;
   coverFile?: string;
   authors?: string[];
@@ -746,9 +753,10 @@ export interface BooklibApi {
   newBookOptions(): Promise<NewBookOptions>;
   createBooks(input: NewBookInput): Promise<NewBookResult>;
   categoryTree(): Promise<CatNode[]>;
+  saveCategoryDraft(input: import("./categoryDraft").CategoryDraftInput): Promise<import("./categoryDraft").CategoryDraftResult>;
   createCategory(name: string, parentId: number | null, color?: string): Promise<CatResult>;
   setCategoryColor(id: number, color: string): Promise<CatResult>;
-  onCategoryRenamed(cb: (before: string, after: string) => void): () => void;
+  onCategoriesChanged(cb: (changes: NonNullable<import("./categoryDraft").CategoryDraftResult["changes"]>) => void): () => void;
   renameCategory(id: number, name: string, color?: string): Promise<CatResult>;
   setCategoryParent(id: number, parentId: number | null): Promise<CatResult>;
   removeCategory(id: number): Promise<CatResult>;

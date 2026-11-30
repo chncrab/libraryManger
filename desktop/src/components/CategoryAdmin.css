@@ -1,0 +1,9 @@
+.category-admin .cad-foot { justify-content: flex-end; }
+.category-admin .cad-r { cursor: grab; }
+.category-admin .cad-r.cad-drop { outline: 1px solid var(--acc); }
+.category-admin .cad-r .cad-in { flex: 1; min-width: 0; }
+.category-admin .cad-n { padding: 2px 6px; border-radius: 4px; }
+.category-admin .cad-acts { opacity: 1; }
+.category-admin .cad-add-first { margin: 2px 0 3px 30px; }
+.category-admin .cad-color { display: flex; align-items: center; gap: 4px; flex: none; }
+.category-admin .cad-color input { width: 28px; height: 22px; padding: 0; }

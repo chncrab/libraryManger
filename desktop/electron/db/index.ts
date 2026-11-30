@@ -40,18 +40,20 @@ function migrate(conn: DB): void {
   const done = new Set<number>(
     conn.prepare("SELECT version FROM schema_migrations").all().map((r: any) => r.version)
   );
-  for (const m of MIGRATIONS) {
-    if (done.has(m.version)) continue;
-    const run = conn.transaction(() => {
+  const pending = MIGRATIONS.filter((m) => !done.has(m.version));
+  const run = conn.transaction(() => {
+    for (const m of pending) {
       conn.exec(m.sql);
       conn
         .prepare("INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)")
         .run(m.version, m.name, new Date().toISOString());
-    });
-    run();
+    }
+    /* 用最终表结构执行索引补算，兼容跨多个版本升级。 */
+    for (const m of pending) m.after?.(conn);
+  });
+  if (pending.length) run();
+  for (const m of pending) {
     console.log(`[db] 已执行迁移 ${m.version} ${m.name}`);
-    /* 迁移里换了索引的列，建完得按新列整库重灌一次 */
-    if (m.after) m.after(conn);
   }
   /* 新索引表建出来是空的，补一遍，否则搜索会一本都搜不到 */
   ensureFts(conn);

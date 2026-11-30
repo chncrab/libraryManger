@@ -1,4 +1,4 @@
-import { useRef, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import type { BookPatch, BookRow, FieldDef } from "../../shared/types";
 import { MultiPick, SinglePick, type PickItem } from "./Pickers";
 import { categoryTagStyle } from "./CategoryTagDialog";
@@ -34,6 +34,8 @@ function builtinValues(f: FieldDef, b: BookRow): string[] {
       return one(b.publishDate);
     case "isRead":
       return b.isRead ? ["1"] : [];
+    case "isReading":
+      return b.isReading ? ["1"] : [];
     case "readDate":
       return one(b.readDate);
     case "readStart":
@@ -93,6 +95,8 @@ export function patchOf(f: FieldDef, values: string[]): BookPatch {
       return { rating: one.trim() === "" ? null : Number(one) };
     case "isRead":
       return { isRead: list.length > 0 };
+    case "isReading":
+      return { isReading: list.length > 0 };
     case "authors":
       return {
         authors: list
@@ -110,10 +114,10 @@ export function patchOf(f: FieldDef, values: string[]): BookPatch {
   }
 }
 
-const today = (): string => {
-  const d = new Date();
-  return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
-};
+function countryOptions(categories: PickItem[] = []): PickItem[] {
+  const region = categories.find((entry) => entry.parentId === null && entry.name === "地区");
+  return region ? categories.filter((entry) => entry.parentId === region.id) : [];
+}
 
 /** <input type=date> 只吃 yyyy-mm-dd，源数据里有 2020-05 这种，截前 10 位再补零 */
 function toDate(v: string): string {
@@ -142,11 +146,12 @@ interface EditProps {
  * 文本框一类用失焦提交，日期用选择即提交，开关点一下即提交。
  */
 export function FieldEditor({ field, values, onCommit, autoOpen, onDismiss, pickAll, bookId, inCell }: EditProps) {
-  const one = values[0] ?? "";
+  const one = field.patchKey === "authors" ? values.join("、") : values[0] ?? "";
   const [draft, setDraft] = useState(one);
   const [editingDate, setEditingDate] = useState(false);
   /* 日期是一次提交一次，记下上次交出去的值，失焦时不再重复提交同一个 */
   const lastDay = useRef(field.type === "date" ? toDate(one) : "");
+  useEffect(() => setDraft(one), [one]);
 
   if (field.type === "longtext") {
     return (
@@ -220,10 +225,13 @@ export function FieldEditor({ field, values, onCommit, autoOpen, onDismiss, pick
     );
   }
   if (field.type === "select") {
+    const regions = field.patchKey === "country" ? countryOptions(pickAll) : null;
     return (
       <SinglePick
-        options={optionsOf(field)}
+        options={regions ? ["", ...regions.map(({ name }) => name)] : optionsOf(field)}
         value={one || null}
+        optionStyle={regions ? (name) => categoryTagStyle(regions.find((entry) => entry.name === name)?.color) : undefined}
+        emptyOption={regions ? "清空" : undefined}
         autoOpen={autoOpen}
         onDismiss={onDismiss}
         onCommit={(v) => onCommit([v])}
@@ -356,15 +364,7 @@ export function FieldCell({
       <span
         className={"tc tick" + (values.length ? " on" : "")}
         title={values.length ? "点一下改成否" : "点一下改成是"}
-        onClick={() => {
-          const p = patchOf(field, values.length ? [] : ["1"]);
-          /* 已读顺手补阅读日期，和详情页一个口径 */
-          if (field.patchKey === "isRead" && !values.length && !row.readDate) {
-            onPatch(row.id, { ...p, readDate: today() });
-            return;
-          }
-          onPatch(row.id, p);
-        }}
+        onClick={() => onPatch(row.id, patchOf(field, values.length ? [] : ["1"]))}
       >
         {values.length ? "✓" : ""}
       </span>
@@ -372,11 +372,12 @@ export function FieldCell({
   }
 
   if (!editing) {
+    const tagChoices = field.patchKey === "country" ? countryOptions(pickAll) : pickAll;
     const tagStyle = (name: string) =>
       field.patchKey === "states"
         ? stateTagStyle(name, field.options.find((o) => o.name === name)?.color)
-        : categoryTagStyle(pickAll?.find((item) => item.name === name)?.color);
-    const tagged = field.patchKey === "categories" || field.patchKey === "states";
+        : categoryTagStyle(tagChoices?.find((item) => item.name === name)?.color);
+    const tagged = ["categories", "states", "country"].includes(field.patchKey);
     if (field.patchKey === "rating") {
       const score = Number(values[0]);
       if (Number.isFinite(score) && score > 0) {

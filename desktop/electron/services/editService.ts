@@ -19,6 +19,13 @@ function now(): string {
   return new Date().toISOString();
 }
 
+/** 今天，按本地日历写 yyyy-mm-dd。补日期不能走 UTC，晚上八点后会写成明天 */
+function localDay(): string {
+  const d = new Date();
+  const p = (n: number) => String(n).padStart(2, "0");
+  return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate());
+}
+
 /** 找一个系列，没有就按媒介建一个。系列名空串表示脱离系列 */
 /**
  * 系列按名字认，没有才新建。
@@ -84,19 +91,58 @@ export function updateBook(db: DB, id: string, p: BookPatch, coversDir = ""): Bo
     const m = d.match(/^(\d{4})/);
     put("publish_year", m ? Number(m[1]) : null);
   }
-  if (p.isRead !== undefined) put("is_read", p.isRead ? 1 : 0);
+  /* 已读与正在阅读互斥。两盏灯都亮时以已读为准；勾上时只补缺的日期，
+     取消勾选只落开关，日期留着。明确传入的日期永远优先，传空串就是清空 */
+  let readFlag: number | undefined;
+  let readingFlag: number | undefined;
+  if (p.isRead !== undefined) readFlag = p.isRead ? 1 : 0;
+  if (p.isReading !== undefined) readingFlag = p.isReading ? 1 : 0;
+  if (p.isRead === true) readingFlag = 0;
+  else if (p.isReading === true) readFlag = 0;
+  if (readFlag !== undefined) put("is_read", readFlag);
+  if (readingFlag !== undefined) put("is_reading", readingFlag);
+  if (p.isRead === true && p.readDate === undefined && !String(cur.read_date || "").trim()) {
+    put("read_date", localDay());
+  }
+  if (p.isReading === true && p.isRead !== true && p.readStart === undefined && !String(cur.read_start || "").trim()) {
+    put("read_start", localDay());
+  }
   if (p.readDate !== undefined) put("read_date", String(p.readDate).trim());
   if (p.readStart !== undefined) put("read_start", String(p.readStart).trim());
   if (p.rating !== undefined) put("rating", p.rating == null || p.rating <= 0 ? null : p.rating);
   if (p.note !== undefined) put("note", String(p.note));
   if (p.seriesIndex !== undefined) put("series_index", p.seriesIndex == null ? null : p.seriesIndex);
+  let nextSeriesId: number | null | undefined;
   if (p.seriesName !== undefined) {
     const media = p.mediaType || cur.media_type;
-    put("series_id", resolveSeries(db, String(p.seriesName), media));
+    nextSeriesId = resolveSeries(db, String(p.seriesName), media);
+    put("series_id", nextSeriesId);
   } else if (p.mediaType !== undefined && p.mediaType !== cur.media_type && cur.series_id) {
     /* 换媒介时系列也要跟着换到新媒介那一条，否则系列视图里小说漫画串了 */
     const s = db.prepare("SELECT name FROM series WHERE id = ?").get(cur.series_id) as any;
-    put("series_id", s ? resolveSeries(db, s.name, p.mediaType) : null);
+    nextSeriesId = s ? resolveSeries(db, s.name, p.mediaType) : null;
+    put("series_id", nextSeriesId);
+  }
+
+  /* 单册原名覆盖只写 books 这一列，不碰 series 表，也不影响作者、分类这些关联。
+     换系列或脱离系列一律清掉；留在原系列时，空串与系列原名都表示清除，
+     提交的仍是当前显示值就保留旧覆盖，免得界面原样交回时把覆盖抹掉 */
+  if (nextSeriesId !== undefined && nextSeriesId !== cur.series_id) {
+    put("series_original_override", null);
+  } else if (p.seriesOriginal !== undefined) {
+    const sid = nextSeriesId !== undefined ? nextSeriesId : cur.series_id;
+    if (!sid) {
+      put("series_original_override", null);
+    } else {
+      const shared = String((db.prepare("SELECT name FROM series WHERE id = ?").get(sid) as any)?.name || "");
+      const submitted = String(p.seriesOriginal == null ? "" : p.seriesOriginal).trim();
+      const current = String(cur.series_original_override || "").trim() || shared;
+      if (submitted && submitted !== shared && submitted !== current) {
+        put("series_original_override", submitted);
+      } else if (submitted !== current) {
+        put("series_original_override", null);
+      }
+    }
   }
   if (p.coverFile !== undefined) put("cover_file", String(p.coverFile));
 
@@ -157,9 +203,19 @@ export function updateBook(db: DB, id: string, p: BookPatch, coversDir = ""): Bo
   return getBook(db, id);
 }
 
-/** 只标已读或改评分时走这条，省掉全量重写 */
+/** 只标已读或改评分时走这条，省掉全量重写。日期补缺的规矩与 updateBook 一致 */
 export function setRead(db: DB, id: string, read: boolean): boolean {
-  db.prepare("UPDATE books SET is_read = ?, updated_at = ? WHERE id = ?").run(read ? 1 : 0, now(), id);
+  if (read) {
+    db.prepare(
+      `UPDATE books
+          SET is_read = 1, is_reading = 0,
+              read_date = CASE WHEN TRIM(COALESCE(read_date, '')) = '' THEN ? ELSE read_date END,
+              updated_at = ?
+        WHERE id = ?`
+    ).run(localDay(), now(), id);
+  } else {
+    db.prepare("UPDATE books SET is_read = 0, updated_at = ? WHERE id = ?").run(now(), id);
+  }
   return true;
 }
 
@@ -199,13 +255,14 @@ export function copyBook(db: DB, id: string, coversDir = ""): BookRow | null {
   const run = db.transaction(() => {
     db.prepare(
       `INSERT INTO books (id, title, subtitle, original_title, original_subtitle, media_type, series_id, series_index,
-         country, is_mystery, publish_date, publish_year, is_read, read_start, read_date, rating, ebook_state, note, cover_file,
-         source, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         series_original_override, country, is_mystery, publish_date, publish_year, is_read, is_reading, read_start, read_date,
+         rating, ebook_state, note, cover_file, source, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       nid, nextCopyTitle(db, src.title), src.subtitle, src.original_title, src.original_subtitle, src.media_type,
-      src.series_id, src.series_index, src.country, src.is_mystery, src.publish_date, src.publish_year,
-      src.is_read, src.read_start, src.read_date, src.rating, src.ebook_state, src.note, src.cover_file, "local", now(), now()
+      src.series_id, src.series_index, src.series_original_override, src.country, src.is_mystery, src.publish_date, src.publish_year,
+      src.is_read, src.is_reading, src.read_start, src.read_date, src.rating, src.ebook_state, src.note, src.cover_file,
+      "local", now(), now()
     );
     db.prepare("INSERT OR IGNORE INTO book_authors (book_id, author_id, role, ord) SELECT ?, author_id, role, ord FROM book_authors WHERE book_id = ?").run(nid, id);
     db.prepare("INSERT OR IGNORE INTO book_categories (book_id, category_id) SELECT ?, category_id FROM book_categories WHERE book_id = ?").run(nid, id);

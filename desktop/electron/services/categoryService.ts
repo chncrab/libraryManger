@@ -1,5 +1,6 @@
 import type { DB } from "../db";
 import type { CatNode, CatResult } from "../../shared/types";
+import type { CategoryDraftInput, CategoryDraftResult, CategoryDraftRow } from "../../shared/categoryDraft";
 
 /** 分类树：一次查全量，带每个分类被多少本在架书引用。前端自己按 parentId 分组 */
 export function categoryTree(db: DB): CatNode[] {
@@ -165,4 +166,181 @@ export function moveCategory(db: DB, id: number, dir: -1 | 1): CatResult {
   });
   run();
   return { ok: true, id };
+}
+
+/* ---- 分类管理整树保存 ---- */
+
+type DraftRow = CategoryDraftRow & { ord: number };
+
+function sameDraftRow(a: CategoryDraftRow, b: CategoryDraftRow): boolean {
+  return a.id === b.id && a.name === b.name && a.parentId === b.parentId && a.color === b.color;
+}
+
+/** 祖先链的层数，删除时让子类先走，父类后面才能过外键 */
+function depthIn(records: Map<number, CategoryDraftRow>, id: number): number {
+  let depth = 0;
+  const seen = new Set<number>();
+  let cur = records.get(id);
+  while (cur && cur.parentId !== null && !seen.has(cur.id)) {
+    seen.add(cur.id);
+    depth++;
+    cur = records.get(cur.parentId);
+  }
+  return depth;
+}
+
+function tempName(id: number, used: Set<string>): string {
+  let name = "";
+  do {
+    name = "__cat_tmp_" + id + "_" + Math.random().toString(36).slice(2, 10);
+  } while (used.has(name));
+  used.add(name);
+  return name;
+}
+
+/**
+ * 保存分类管理的整树草稿。
+ * expected 必须与库里的当前树完全一致，否则视为期间被别处改过，整次拒绝；
+ * rows 里的正 ID 是保留项，负 ID 是新建项，没出现在 rows 里的现有分类即删除。
+ */
+export function saveCategoryDraft(db: DB, input: CategoryDraftInput): CategoryDraftResult {
+  if (!input || !Array.isArray(input.expected) || !Array.isArray(input.rows)) {
+    return { ok: false, msg: "分类草稿格式不对" };
+  }
+
+  const current: CategoryDraftRow[] = categoryTree(db).map(({ id, name, parentId, color }) => ({ id, name, parentId, color: color ?? "" }));
+  const curMap = new Map(current.map((r) => [r.id, r]));
+
+  /* 快照同时核对字段和顺序，避免覆盖另一份草稿刚保存的调序。 */
+  if (input.expected.length !== current.length ||
+      !current.every((row, index) => input.expected[index] && sameDraftRow(input.expected[index], row))) {
+    return { ok: false, msg: "分类已经被改动，请刷新后再保存" };
+  }
+
+  const rows: DraftRow[] = [];
+  const rowIds = new Set<number>();
+  const rowNames = new Set<string>();
+  for (const raw of input.rows) {
+    if (!raw || typeof raw !== "object") return { ok: false, msg: "分类草稿格式不对" };
+    const id = Number(raw.id);
+    if (!Number.isInteger(id) || id === 0) return { ok: false, msg: "分类行 ID 不合法" };
+    if (rowIds.has(id)) return { ok: false, msg: "分类行 ID 重复" };
+    rowIds.add(id);
+    const name = typeof raw.name === "string" ? raw.name.trim() : "";
+    if (!name) return { ok: false, msg: "分类名字不能为空" };
+    if (rowNames.has(name)) return { ok: false, msg: "分类名字重复：「" + name + "」" };
+    rowNames.add(name);
+    const parentId = raw.parentId == null ? null : Number(raw.parentId);
+    if (parentId !== null && (!Number.isInteger(parentId) || parentId === 0)) {
+      return { ok: false, msg: "上级分类不合法" };
+    }
+    const color = checkColor(typeof raw.color === "string" ? raw.color : "");
+    if (color === null) return { ok: false, msg: "颜色格式应为 #RRGGBB" };
+    rows.push({ id, name, parentId, color, ord: 0 });
+  }
+
+  /* 正 ID 必须是库里已有的分类，负 ID 才是新建 */
+  for (const r of rows) {
+    if (r.id > 0 && !curMap.has(r.id)) return { ok: false, msg: "有分类已经不存在，请刷新后再保存" };
+  }
+
+  const byId = new Map<number, DraftRow>();
+  for (const r of rows) byId.set(r.id, r);
+  for (const r of rows) {
+    if (r.parentId === null) continue;
+    if (r.parentId === r.id) return { ok: false, msg: "不能挂到自己下面" };
+    const parent = byId.get(r.parentId);
+    if (!parent) return { ok: false, msg: "上级分类不在草稿里" };
+    if (parent.parentId !== null) return { ok: false, msg: "分类只做两级，小标签下面不能再挂" };
+  }
+
+  /* ord 按 rows 里的出现顺序，在每个父级下各自重新编号 */
+  const counters = new Map<number | null, number>();
+  for (const r of rows) {
+    const ord = (counters.get(r.parentId) ?? 0) + 1;
+    counters.set(r.parentId, ord);
+    r.ord = ord;
+  }
+
+  const deleted = current.filter((c) => !rowIds.has(c.id));
+  for (const c of deleted) {
+    const used = Number(
+      (
+        db
+          .prepare(
+            "SELECT COUNT(*) AS n FROM book_categories bc JOIN books b ON b.id = bc.book_id WHERE bc.category_id = ? AND b.deleted_at IS NULL"
+          )
+          .get(c.id) as any
+      ).n
+    );
+    if (used > 0) return { ok: false, msg: "「" + c.name + "」还有 " + used + " 本书在用，先去书里摘掉" };
+  }
+
+  const changes: NonNullable<CategoryDraftResult["changes"]> = [];
+  for (const r of rows) {
+    if (r.id <= 0) continue;
+    const old = curMap.get(r.id)!;
+    if (old.name !== r.name) changes.push({ before: old.name, after: r.name });
+  }
+  for (const c of deleted) changes.push({ before: c.name, after: null });
+
+  /* 名字有唯一约束，交换或改名先全部换成临时名，最后再落到目标名 */
+  const usedNames = new Set<string>([...current.map((c) => c.name), ...rows.map((r) => r.name)]);
+  const renamed = rows
+    .filter((r) => r.id > 0 && curMap.get(r.id)!.name !== r.name)
+    .map((r) => ({ id: r.id, temp: tempName(r.id, usedNames) }));
+
+  const deletedOrder = [...deleted].sort((a, b) => depthIn(curMap, b.id) - depthIn(curMap, a.id));
+
+  try {
+    const run = db.transaction(() => {
+      const setName = db.prepare("UPDATE categories SET name = ? WHERE id = ?");
+      for (const r of renamed) setName.run(r.temp, r.id);
+
+      /* 保留项先摘父级：这样删掉被移空的大类、或连同子类一起删的大类时，
+         外键不会被还挂着的小类挡住，最终父级下面再按 rows 挂回去 */
+      const detach = db.prepare("UPDATE categories SET parent_id = NULL, tier = 0 WHERE id = ?");
+      for (const r of rows) if (r.id > 0) detach.run(r.id);
+
+      const delBooks = db.prepare("DELETE FROM book_categories WHERE category_id = ?");
+      const delCat = db.prepare("DELETE FROM categories WHERE id = ?");
+      for (const c of deletedOrder) {
+        delBooks.run(c.id);
+        delCat.run(c.id);
+      }
+
+      const insert = db.prepare("INSERT INTO categories (name, tier, ord, parent_id, color) VALUES (?, ?, ?, ?, ?)");
+      const newIds = new Map<number, number>();
+      for (const r of rows) {
+        if (r.id >= 0 || r.parentId !== null) continue;
+        const info = insert.run(r.name, 0, r.ord, null, r.color);
+        newIds.set(r.id, Number(info.lastInsertRowid));
+      }
+      for (const r of rows) {
+        if (r.id >= 0 || r.parentId === null) continue;
+        const parentId = r.parentId < 0 ? newIds.get(r.parentId) : r.parentId;
+        if (parentId === undefined) throw new Error("新建分类的上级没有落库");
+        insert.run(r.name, 1, r.ord, parentId, r.color);
+      }
+
+      const update = db.prepare(
+        "UPDATE categories SET name = ?, parent_id = ?, tier = ?, ord = ?, color = ? WHERE id = ?"
+      );
+      for (const r of rows) {
+        if (r.id <= 0) continue;
+        let parentId: number | null = null;
+        if (r.parentId !== null) {
+          const mapped = r.parentId < 0 ? newIds.get(r.parentId) : r.parentId;
+          if (mapped === undefined) throw new Error("新建分类的上级没有落库");
+          parentId = mapped;
+        }
+        update.run(r.name, parentId, r.parentId === null ? 0 : 1, r.ord, r.color, r.id);
+      }
+
+      return changes;
+    });
+    return { ok: true, changes: run() };
+  } catch (e) {
+    return { ok: false, msg: e instanceof Error ? e.message : String(e) };
+  }
 }

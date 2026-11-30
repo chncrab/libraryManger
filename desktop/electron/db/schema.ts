@@ -376,6 +376,28 @@ DELETE FROM book_states
    AND book_id IN (SELECT id FROM books WHERE TRIM(ebook_state) = '有');
 `;
 
+/* v14 阅读状态拆成「已读」与「正在阅读」两盏灯，系列原名支持单册覆盖。
+   is_reading 是独立的一列，与 is_read 互斥，勾一个由服务层清掉另一个；
+   旧库升级只加列、挪字段序号，已有的开始与结束日期原样保留。
+   作者改用文本、国籍改用单选，控件按字段定义走，服务层不另写分支。
+   新字段紧挨已读，read 及其后的字段序号整体后移一位。 */
+const V14 = `
+ALTER TABLE books ADD COLUMN series_original_override TEXT;
+ALTER TABLE books ADD COLUMN is_reading INTEGER NOT NULL DEFAULT 0;
+
+UPDATE fields SET type = 'text' WHERE key = 'authors';
+UPDATE fields SET type = 'select' WHERE key = 'country';
+
+INSERT OR IGNORE INTO fields (key, label, type, builtin, col, patch_key, width, ord, in_table, searchable, filterable)
+SELECT 'reading', '正在阅读', 'switch', 1, 'is_reading', 'isReading', 60, ord, 1, 0, 0
+  FROM fields WHERE key = 'read';
+UPDATE fields SET ord = ord + 1
+ WHERE key <> 'reading'
+   AND (ord > (SELECT ord FROM fields WHERE key = 'reading')
+        OR (ord = (SELECT ord FROM fields WHERE key = 'reading')
+            AND id >= (SELECT id FROM fields WHERE key = 'read')));
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: "init", sql: V1 },
   { version: 2, name: "category_parent", sql: V2 },
@@ -390,5 +412,6 @@ export const MIGRATIONS: Migration[] = [
   { version: 10, name: "read_start", sql: V10 },
   { version: 11, name: "review_file_hash", sql: V11 },
   { version: 12, name: "category_color", sql: V12 },
-  { version: 13, name: "merge_ebook_into_states", sql: V13 }
+  { version: 13, name: "merge_ebook_into_states", sql: V13 },
+  { version: 14, name: "reading_and_series_original_override", sql: V14 }
 ];

@@ -251,21 +251,28 @@ export default function App({ startupError, onStartupReady }: { startupError: st
   useEffect(() => api.onReviewsChanged(() => setTick((t) => t + 1)), []);
   useEffect(() => {
     let active = true;
-    const off = api.onCategoryRenamed((before, after) => {
+    const off = api.onCategoriesChanged((changes) => {
+      const names = new Map(changes.map(({ before, after }) => [before, after]));
       setTemps((prev) => Object.fromEntries(Object.entries(prev).map(([id, state]) => [
         id,
         {
           ...state,
           filter: {
             ...state.filter,
-            categories: state.filter.categories.map((name) => name === before ? after : name)
+            categories: state.filter.categories.flatMap((name) => {
+              const next = names.get(name);
+              return next === null ? [] : [next ?? name];
+            })
           },
           adv: state.adv.group ? {
             ...state.adv,
             group: {
               ...state.adv.group,
-              rules: state.adv.group.rules.map((rule) =>
-                rule.key === "categories" && rule.value === before ? { ...rule, value: after } : rule)
+              rules: state.adv.group.rules.flatMap((rule) => {
+                if (rule.key !== "categories" || typeof rule.value !== "string") return [rule];
+                const next = names.get(rule.value);
+                return next === null ? [] : [{ ...rule, value: next ?? rule.value }];
+              })
             }
           } : state.adv
         }

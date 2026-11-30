@@ -1,8 +1,9 @@
 /**
- * 开发模式：编译主进程 → 起 Vite → 起 Electron，改渲染代码热更新，改主进程代码重跑本脚本。
+ * 开发模式：编译主进程与 Vite 并行起，二者都就绪后再起 Electron，改渲染代码热更新，改主进程代码重跑本脚本。
  * 数据库指向 desktop/data/library.db，不碰 %APPDATA%，方便反复导入。
  */
 import { spawn, spawnSync } from "node:child_process";
+import { createRequire } from "node:module";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -113,15 +114,32 @@ async function startVite() {
   throw new Error("未能启动 Vite：端口持续被占用");
 }
 
-const tsc = spawnSync("npx", ["tsc", "-p", "tsconfig.electron.json"], {
-  cwd: projectRoot,
-  stdio: "inherit",
-  shell: true
-});
-if (tsc.status !== 0) {
-  console.error("主进程编译失败");
-  process.exit(tsc.status || 1);
+/* 直接用本地 TypeScript 的 Node 入口编译，避免 npx 解析与额外 shell 的同步等待。
+   编译与 Vite 并行，但只在两者都成功后启动 Electron */
+const require = createRequire(import.meta.url);
+const tscEntry = require.resolve("typescript/lib/tsc.js");
+
+function startTsc() {
+  const child = spawn(process.execPath, [tscEntry, "-p", "tsconfig.electron.json"], {
+    cwd: projectRoot,
+    stdio: "inherit"
+  });
+  const done = new Promise((resolve, reject) => {
+    child.once("error", reject);
+    child.once("close", (code) => resolve(code ?? 1));
+  });
+  /* 失败分支可能先于 await 发生，先挂一个空 catch 避免 unhandled rejection */
+  done.catch(() => {});
+  return { child, done };
 }
+
+function stopChild(child) {
+  if (child && child.exitCode === null && child.signalCode === null) {
+    child.kill();
+  }
+}
+
+const tscRun = startTsc();
 
 let server;
 let url;
@@ -129,9 +147,27 @@ try {
   server = await startVite();
   url = resolveUrl(server);
 } catch (err) {
+  /* Vite 起不来就收掉仍在编译的 tsc，不能把资源留在后台 */
+  stopChild(tscRun.child);
+  await tscRun.done.catch(() => 1);
   console.error("Vite 启动失败，未启动 Electron");
   console.error(err);
   process.exit(1);
+}
+
+let tscCode;
+try {
+  tscCode = await tscRun.done;
+} catch (err) {
+  await closeQuietly(server);
+  console.error("主进程编译失败");
+  console.error(err);
+  process.exit(1);
+}
+if (tscCode !== 0) {
+  await closeQuietly(server);
+  console.error("主进程编译失败");
+  process.exit(tscCode || 1);
 }
 
 console.log("Vite", url);

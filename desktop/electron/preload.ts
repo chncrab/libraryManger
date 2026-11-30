@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from "electron";
+import type { CategoryDraftResult } from "../shared/categoryDraft";
 import type {
   BooklibApi,
   BookPatch,
@@ -77,12 +78,13 @@ const api: BooklibApi = {
   newBookOptions: () => ipcRenderer.invoke("books:newOptions"),
   createBooks: (p) => ipcRenderer.invoke("books:create", p),
   categoryTree: () => ipcRenderer.invoke("cats:tree"),
+  saveCategoryDraft: (input) => ipcRenderer.invoke("cats:saveDraft", input),
   createCategory: (name, parentId, color) => ipcRenderer.invoke("cats:create", name, parentId, color),
   setCategoryColor: (id, color) => ipcRenderer.invoke("cats:color", id, color),
-  onCategoryRenamed: (callback) => {
-    const fn = (_event: Electron.IpcRendererEvent, before: string, after: string) => callback(before, after);
-    ipcRenderer.on("cats:renamed", fn);
-    return () => ipcRenderer.removeListener("cats:renamed", fn);
+  onCategoriesChanged: (callback) => {
+    const fn = (_event: unknown, changes: NonNullable<CategoryDraftResult["changes"]>) => callback(changes);
+    ipcRenderer.on("cats:changed", fn);
+    return () => ipcRenderer.removeListener("cats:changed", fn);
   },
   renameCategory: (id: number, name: string, color?: string) => ipcRenderer.invoke("cats:rename", id, name, color),
   setCategoryParent: (id: number, parentId: number | null) => ipcRenderer.invoke("cats:parent", id, parentId),
