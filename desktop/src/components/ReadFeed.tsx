@@ -27,6 +27,7 @@ import type { ReadEntry } from "../../shared/types";
 import { ratingText } from "./GridView";
 import ReadNav, { type ReadNavHandle } from "./ReadNav";
 import type { ReadTimelineHandle } from "./readTypes";
+import "./ReadFeedZoom.css";
 
 /**
  * 竖排：左边一条日期尺，右边当前月份按日列书。
@@ -73,6 +74,15 @@ const ReadFeed = forwardRef<ReadTimelineHandle, Props>(function ReadFeed(
   const previewTimer = useRef(0);
   const focusRef = useRef(focusDay);
   const zoomRef = useRef(Math.min(Z_MAX, Math.max(Z_MIN, initialZoom || 1)));
+  /* 右栏书行独立的 100%–500% 缩放，和日期尺刻度互不相干 */
+  const rowZoomRef = useRef(1);
+  const rowAnchor = useRef<{
+    el: Element | null;
+    offset: number;
+    contentY: number;
+    py: number;
+    z0: number;
+  } | null>(null);
   const onFocusRef = useRef(onFocus);
   const onZoomRef = useRef(onZoom);
   onFocusRef.current = onFocus;
@@ -91,6 +101,7 @@ const ReadFeed = forwardRef<ReadTimelineHandle, Props>(function ReadFeed(
   const [focus, setFocus] = useState(focusDay);
   const [month, setMonth] = useState(() => clampMonth(monthKeyOf(focusDay), loMonth, hiMonth));
   const [zoom, setZoom] = useState(zoomRef.current);
+  const [rowZoom, setRowZoom] = useState(1);
   const [win, setWin] = useState({ a: first, b: first, h: 0 });
   const [preview, setPreview] = useState<number | null>(null);
   const wantGroup = useRef<number | null>(null);
@@ -304,12 +315,11 @@ const ReadFeed = forwardRef<ReadTimelineHandle, Props>(function ReadFeed(
   }, [zoom, x0, first, last, sc]);
 
   /**
-   * Ctrl / Cmd + 滚轮共用的缩放：只改日期尺刻度密度，锚点全部落在日期尺几何上。
-   * 日期尺内的滚轮锚定光标下那一天；右侧书目区锚定日期尺可见中心（稳定态下
-   * 就是已提交的焦点日），所以缩完不会顺手翻月。即使已到 1 倍或 5 倍，也照样
-   * 吞掉这次滚轮，别让浏览器去缩放整页。
+   * 日期尺的 Ctrl / Cmd + 滚轮缩放：只改刻度密度，锚点落在日期尺几何上。
+   * 光标下那一天缩完留在原处。即使已到 1 倍或 5 倍，也照样吞掉这次滚轮，
+   * 别让浏览器去缩放整页。
    */
-  const zoomWheel = useCallback((ev: WheelEvent, anchor: "cursor" | "ruler"): boolean => {
+  const zoomWheel = useCallback((ev: WheelEvent): boolean => {
     if (!ev.ctrlKey && !ev.metaKey) return false;
     if (ev.cancelable) ev.preventDefault();
     const el = rulerRef.current;
@@ -322,7 +332,7 @@ const ReadFeed = forwardRef<ReadTimelineHandle, Props>(function ReadFeed(
       Math.max(Z_MIN, Math.round(z0 * Math.exp(-ev.deltaY * unit * 0.002) * 40) / 40)
     );
     if (Math.abs(z - z0) < 0.001 || !el) return true;
-    const py = anchor === "cursor" ? ev.clientY - el.getBoundingClientRect().top : el.clientHeight / 2;
+    const py = ev.clientY - el.getBoundingClientRect().top;
     const wx = g.x0 + (el.scrollTop + py) / z0;
     skipScroll.current = performance.now() + 120;
     window.clearTimeout(previewTimer.current);
@@ -335,12 +345,61 @@ const ReadFeed = forwardRef<ReadTimelineHandle, Props>(function ReadFeed(
     return true;
   }, []);
 
+  /**
+   * 右栏书行的 Ctrl / Cmd + 滚轮：封面、文字、行距一起按 100%–500% 缩放，
+   * 不动日期尺刻度，也不回调 onZoom。先在鼠标下记下所在行，等 CSS 变量提交后
+   * 在布局阶段把这一行调回原来的视口位置；到上下限仍吞掉滚轮，挡住整页缩放。
+   */
+  const zoomRows = useCallback((ev: WheelEvent): boolean => {
+    if (!ev.ctrlKey && !ev.metaKey) return false;
+    if (ev.cancelable) ev.preventDefault();
+    const box = booksRef.current;
+    if (!box) return true;
+    const z0 = rowZoomRef.current;
+    const unit = ev.deltaMode === 1 ? 16 : ev.deltaMode === 2 ? Math.max(1, box.clientHeight) : 1;
+    const z = Math.min(
+      Z_MAX,
+      Math.max(Z_MIN, z0 * Math.exp(-ev.deltaY * unit * 0.002))
+    );
+    if (z === z0) return true;
+    const boxTop = box.getBoundingClientRect().top;
+    const py = ev.clientY - boxTop;
+    const target = ev.target as HTMLElement | null;
+    const row = target?.closest?.(".rd-vbook, .rd-vgroup-h, .rd-vgroup") ?? null;
+    rowAnchor.current = {
+      el: row,
+      offset: row ? row.getBoundingClientRect().top - boxTop : 0,
+      contentY: box.scrollTop + py,
+      py,
+      z0
+    };
+    rowZoomRef.current = z;
+    setRowZoom(z);
+    return true;
+  }, []);
+
+  /* 等 --rd-bz 落到 DOM、行高重排完成后，再把鼠标下的那一行放回原处 */
+  useLayoutEffect(() => {
+    const a = rowAnchor.current;
+    const box = booksRef.current;
+    if (!a || !box) return;
+    rowAnchor.current = null;
+    if (a.el && a.el.isConnected) {
+      const delta = a.el.getBoundingClientRect().top - box.getBoundingClientRect().top - a.offset;
+      if (Math.abs(delta) >= 0.5) box.scrollTop = Math.max(0, box.scrollTop + delta);
+      return;
+    }
+    /* 指在空白处：按内容坐标等比换算，保持视口里的大致位置 */
+    const r = rowZoom / a.z0;
+    box.scrollTop = Math.max(0, a.contentY * r - a.py);
+  }, [rowZoom]);
+
   /* Ctrl + 滚轮只改刻度密度，并让光标下的那一天留在原处 */
   useEffect(() => {
     const el = rulerRef.current;
     if (!el) return;
     const onWheel = (ev: WheelEvent) => {
-      zoomWheel(ev, "cursor");
+      zoomWheel(ev);
     };
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);
@@ -368,7 +427,7 @@ const ReadFeed = forwardRef<ReadTimelineHandle, Props>(function ReadFeed(
     if (!el) return;
     const g = flipRef.current;
     const onWheel = (ev: WheelEvent) => {
-      if (zoomWheel(ev, "ruler")) return;
+      if (zoomRows(ev)) return;
       if (ev.deltaY === 0 || Math.abs(ev.deltaY) < Math.abs(ev.deltaX)) return;
       const now = performance.now();
       const gap = now - g.last;
@@ -545,7 +604,11 @@ const ReadFeed = forwardRef<ReadTimelineHandle, Props>(function ReadFeed(
           </div>
         </header>
 
-        <div className="rd-vbooks" ref={booksRef}>
+        <div
+          className="rd-vbooks rd-vzoom"
+          ref={booksRef}
+          style={{ "--rd-bz": rowZoom } as React.CSSProperties}
+        >
           {groups.length ? (
             groups.map((g) => (
               <div className="rd-vgroup" key={g.key} data-day={dayStr(g.day)}>

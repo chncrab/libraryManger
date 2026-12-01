@@ -751,7 +751,8 @@ button.rd-cal-hover-card:focus-visible {
   height: 5px;
   background: var(--line2);
 }
-.rd-htk span {
+.rd-htk span,
+.rd-htk-hit {
   position: absolute;
   bottom: -17px;
   left: 2px;
@@ -761,10 +762,38 @@ button.rd-cal-hover-card:focus-visible {
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
+/* 有书的年、月：刻度上的字就是放大入口，别另挂一个数字泡泡 */
+.rd-htk-hit {
+  z-index: 5;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  font-weight: 600;
+  cursor: pointer;
+  appearance: none;
+}
+.rd-htk-hit:hover { color: var(--acc2); }
+.rd-htk-hit:focus-visible { outline: 1px solid var(--acc2); outline-offset: 1px; color: var(--fg); }
 .rd-htk.year::before { height: 9px; background: var(--fg3); opacity: 0.5; }
-.rd-htk.year span { color: var(--fg2); font-weight: 600; font-size: 10.5px; }
+/* 年份单独一行压在月份下面，字号略大一点，两排互不遮挡 */
+.rd-htk.year span,
+.rd-htk.year .rd-htk-hit {
+  bottom: -32px;
+  color: var(--fg2);
+  font-weight: 700;
+  font-size: 11.5px;
+  line-height: 1.15;
+  letter-spacing: 0.01em;
+}
 .rd-htk.month::before { height: 7px; background: var(--fg2); }
-.rd-htk.month span { color: var(--fg); font-weight: 600; font-size: 10.5px; }
+.rd-htk.month span,
+.rd-htk.month .rd-htk-hit {
+  color: var(--fg);
+  font-weight: 600;
+  font-size: 10.5px;
+  line-height: 1.2;
+}
 .rd-htk.day { z-index: 4; }
 .rd-htk.day::before { height: 3px; opacity: 0.55; }
 
@@ -772,7 +801,8 @@ button.rd-cal-hover-card:focus-visible {
    同一层的兄弟节点按书 id 做键，日期合并或拆开时只挪位置，图片不会重载闪一下。 */
 .rd-hcover,
 .rd-hcover-more,
-.rd-hagg {
+.rd-hspan,
+.rd-htk-hit {
   box-sizing: border-box;
   font: inherit;
   margin: 0;
@@ -862,8 +892,6 @@ button.rd-cal-hover-card:focus-visible {
   .rd-hcover,
   .rd-hcover-more { opacity: 0; }
 }
-.rd-hcover.is-leaving,
-.rd-hcover-more.is-leaving { opacity: 0; pointer-events: none; }
 .rd-hcover-more:hover,
 .rd-hcover-more:focus-visible { border-color: var(--acc2); }
 .rd-hcover-range {
@@ -877,45 +905,42 @@ button.rd-cal-hover-card:focus-visible {
   z-index: 5;
 }
 
-/* 读完标记。拉远时按年/月，近时按天；同一天 26 本只有一个数 */
-.rd-hagg {
+/* 轴上的阅读带：一段连续在读的日子画成一条，宽窄就是真实天数。每段各按自己的
+   本数亮着，越压越亮；相邻段用直角相接，不同亮度之间不留圆角暗缝 */
+.rd-hspan {
   position: absolute;
-  bottom: 42px;
+  bottom: 39px;
   left: calc(var(--wx) * var(--k) * 1px);
-  transform: translateX(-50%);
-  display: flex;
-  align-items: center;
-  gap: 3px;
-  padding: 1px 5px 1px 2px;
-  border: 1px solid color-mix(in srgb, var(--acc2) 45%, var(--line2));
-  border-radius: 10px;
-  background: var(--bg2);
-  color: var(--fg2);
+  width: calc(var(--ww) * var(--k) * 1px);
+  height: 5px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
   cursor: pointer;
-  z-index: 6;
-  white-space: nowrap;
+  z-index: 5;
 }
-.rd-hagg b {
-  min-width: 15px;
-  height: 15px;
-  padding: 0 3px;
-  border-radius: 8px;
-  background: var(--acc);
-  color: #1a1712;
-  font-size: 9px;
-  line-height: 15px;
-  text-align: center;
-  font-weight: 700;
+/* 命中区只往上下长一截，横向仍按真实宽度：不把细段装成一个大框 */
+.rd-hspan::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -12px;
+  bottom: -4px;
 }
-.rd-hagg span { font-size: 9.5px; color: var(--fg3); }
-.rd-hagg.year b,
-.rd-hagg.month b { background: color-mix(in srgb, var(--acc2) 75%, var(--bg4)); }
-.rd-hagg.day { padding: 0; border: 0; background: transparent; }
-.rd-hagg.day b { min-width: 13px; height: 15px; padding: 0 1px; }
-.rd-hagg.day:hover b,
-.rd-hagg.day:focus-visible b { outline: 1px solid var(--fg2); }
-.rd-hagg:hover,
-.rd-hagg:focus-visible { border-color: var(--acc2); color: var(--fg); outline: none; }
+.rd-hspan-bar {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--acc2);
+  pointer-events: none;
+}
+.rd-hspan:hover .rd-hspan-bar {
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--acc2) 60%, transparent);
+}
+.rd-hspan:focus-visible { outline: none; }
+.rd-hspan:focus-visible .rd-hspan-bar { outline: 1.5px solid var(--fg); outline-offset: 1px; }
 .rd-hfoot {
   flex: none;
   height: 18px;

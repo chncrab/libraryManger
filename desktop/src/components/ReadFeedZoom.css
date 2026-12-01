@@ -1,0 +1,54 @@
+/* v0.2.11a 竖排右栏书行的独立缩放，唯一驱动量是 ReadFeed 挂上的 --rd-bz。
+   1 倍时封面正好 34 × 48，5 倍时 170 × 240；文字、行距、封面一起线性放大。
+   日期尺不读这个变量，仍由组件里的 zoom 状态单独控制。 */
+
+.rd-vbooks.rd-vzoom {
+  /* 兜底值：没有内联变量时保持原样 */
+  --rd-bz: 1;
+  /* 行内水平留白不跟着无限放大，免得窄栏里把文字挤没；纵向留白照常缩放 */
+  padding:
+    calc(8px * var(--rd-bz))
+    clamp(10px, calc(14px * var(--rd-bz)), 26px)
+    calc(22px * var(--rd-bz));
+  overflow-x: clip;
+  overflow-anchor: none;
+}
+
+.rd-vzoom .rd-vgroup { margin-top: calc(10px * var(--rd-bz)); }
+
+.rd-vzoom .rd-vbook {
+  gap: calc(10px * var(--rd-bz));
+  padding: calc(7px * var(--rd-bz)) calc(4px * var(--rd-bz));
+}
+
+/* 封面尺寸是硬指标：100% = 34 × 48，500% = 170 × 240，不加边框和额外内衬 */
+.rd-vzoom .rd-vcov {
+  width: calc(34px * var(--rd-bz));
+  height: calc(48px * var(--rd-bz));
+  border-radius: calc(3px * var(--rd-bz));
+}
+
+.rd-vzoom .rd-vtxt {
+  flex: 1 1 auto;
+  gap: calc(1px * var(--rd-bz));
+}
+
+.rd-vzoom .rd-vt { font-size: calc(12.5px * var(--rd-bz)); }
+.rd-vzoom .rd-va { font-size: calc(10.5px * var(--rd-bz)); }
+
+.rd-vzoom .rd-vm {
+  font-size: calc(9.5px * var(--rd-bz));
+  /* 日期区间在放大后允许折行，避免撑出横向滚动条 */
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 980px) {
+  .rd-vbooks.rd-vzoom {
+    padding:
+      calc(6px * var(--rd-bz))
+      clamp(10px, calc(10px * var(--rd-bz)), 26px)
+      calc(18px * var(--rd-bz));
+  }
+  .rd-vzoom .rd-vt { font-size: calc(12px * var(--rd-bz)); }
+}

@@ -169,9 +169,9 @@ async function smoke() {
         await call("Input.dispatchMouseEvent", { type, ...point, button: type === "mouseMoved" ? "none" : "left", clickCount: 1 });
       }
     };
-    const booksWheel = async (deltaY) => {
+    const booksWheel = async (deltaY, ctrl = false) => {
       const point = await evaluate("(() => { const r = document.querySelector('.rd-vbooks').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()");
-      await call("Input.dispatchMouseEvent", { type: "mouseWheel", ...point, deltaX: 0, deltaY });
+      await call("Input.dispatchMouseEvent", { type: "mouseWheel", ...point, deltaX: 0, deltaY, modifiers: ctrl ? 2 : 0 });
     };
     const resize = (width, height) => call("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
     const year = (value) => run((y) => {
@@ -516,6 +516,18 @@ async function smoke() {
       check("26 本归为同一日", await evaluate("document.querySelectorAll('.rd-vgroup[data-day=\"2025-03-20\"] .rd-vbook').length") === 26);
       check("竖排标出只填开始日期", await evaluate("document.querySelector('.rd-vbooks').textContent.includes('仅有开始日期')"));
       check("竖排有原年度导航条", await query(".rd-vwrap .rd-nav"));
+      const coverSize = () => run(() => {
+        const cover = document.querySelector('.rd-vbook[data-id="dense-1"] .rd-vcov').getBoundingClientRect();
+        return [cover.width, cover.height].join("×");
+      });
+      const rulerHeight = () => evaluate("document.querySelector('.rd-vruler-track').style.height");
+      const startRuler = await rulerHeight();
+      check("竖排书目默认尺寸", (await coverSize()) === "34×48");
+      await booksWheel(-1200, true);
+      await until("只放大右侧书目到 500%", async () => (await coverSize()) === "170×240");
+      check("书目缩放保留日期尺和当前日", (await rulerHeight()) === startRuler && (await timelineDay()) === "2025-03-20");
+      await booksWheel(1200, true);
+      await until("书目恢复默认尺寸", async () => (await coverSize()) === "34×48");
       await click('.rd-vbook[data-id="dense-1"]');
       await until("竖排书目打开详情", () => query(".drawer.on [data-field-key=title] input[value='同日测试书 1']"));
       await click(".drawer.on .xbtn");
@@ -544,6 +556,74 @@ async function smoke() {
         return covers.length >= 2 && covers.some((el) => el.getBoundingClientRect().width >= 90);
       }, denseCovers));
       await until("真实封面图片可用", () => run((sel) => [...document.querySelectorAll(sel + " img")].some((img) => img.naturalWidth > 0), denseCovers));
+      await call("Input.dispatchMouseEvent", { type: "mouseMoved", x: 4, y: 4, button: "none" });
+      const zoomPoint = await until("能从右缘缩放叠放封面", () => run((sel) => {
+        const layer = document.querySelector(".rd-hcoverscroll").getBoundingClientRect();
+        const covers = [...document.querySelectorAll(sel)]
+          .map((el) => ({ el, rect: el.getBoundingClientRect() }))
+          .sort((a, b) => b.rect.right - a.rect.right);
+        for (const { el, rect } of covers) {
+          const x = Math.min(layer.right - 4, rect.right - 3);
+          const y = (rect.top + rect.bottom) / 2;
+          if (el.contains(document.elementFromPoint(x, y))) return { id: el.dataset.id, x, y };
+        }
+        return null;
+      }, denseCovers));
+      const axisScale = () => evaluate("Number(document.querySelector('.rd-hstage').style.getPropertyValue('--k'))");
+      const wheelAxisTo = async (k, point = zoomPoint) => {
+        const current = await axisScale();
+        await call("Input.dispatchMouseEvent", {
+          type: "mouseWheel", x: point.x, y: point.y, deltaX: 0,
+          deltaY: -Math.log(k / current) / 0.0015, modifiers: 0
+        });
+        await until("普通滚轮将横排缩放至 " + k, async () => Math.abs((await axisScale()) - k) < 0.02);
+        await wait(160);
+      };
+      for (const k of [1.8, 3.4, 5.5, 7]) {
+        await wheelAxisTo(k);
+        check("滚轮放大仍保留正在查看的封面 " + k, await run((id) => {
+          const el = [...document.querySelectorAll(".rd-hcover[data-id]")].find((cover) => cover.dataset.id === id);
+          const layer = document.querySelector(".rd-hcoverscroll").getBoundingClientRect();
+          if (!el) return false;
+          const rect = el.getBoundingClientRect();
+          return rect.right > layer.left + 1 && rect.left < layer.right - 1 &&
+            rect.bottom > layer.top + 1 && rect.top < layer.bottom - 1 && rect.width === 108;
+        }, zoomPoint.id));
+      }
+      await wheelAxisTo(1);
+      await locate("横排", "2025-03-20");
+      await call("Input.dispatchMouseEvent", { type: "mouseMoved", x: 4, y: 4, button: "none" });
+      const { FIXED_MONTH_W } = require("../dist-electron/shared/readScale.js");
+      for (const width of [1260, 900]) {
+        await resize(width, 780);
+        await locate("横排", "2025-03-20");
+        const overview = await run(() => {
+          const stage = document.querySelector(".rd-hstage");
+          const r = stage.getBoundingClientRect();
+          return { x: r.left + r.width / 2, y: r.top + 100, width: stage.clientWidth };
+        });
+        const visibleDense = () => run((selector) => {
+          const layer = document.querySelector(".rd-hcoverscroll").getBoundingClientRect();
+          return Array.from(document.querySelectorAll(selector)).some((el) => {
+            const r = el.getBoundingClientRect();
+            return r.right > layer.left + 1 && r.left < layer.right - 1 &&
+              r.bottom > layer.top && r.top < layer.bottom &&
+              r.width === 108 && Number(getComputedStyle(el).opacity) > 0.9;
+          });
+        }, denseCovers);
+        for (const months of [12, 24, 36]) {
+          await wheelAxisTo(overview.width / (months * FIXED_MONTH_W), overview);
+          check(width + " 像素窗口显示 " + months + " 个月时仍有封面", await visibleDense());
+        }
+        await wheelAxisTo(0.08, overview);
+        check(width + " 像素窗口拉至最远时仍有封面", await visibleDense());
+        await mouseClick(".rd-hcover-more");
+        await until("远景书堆仍能打开完整书目", () => evaluate("[...document.querySelectorAll('.rd-hpanel-row')].some(el => el.textContent.includes('同日测试书 26'))"));
+        await click('[aria-label="关闭书目"]');
+        await wheelAxisTo(1, overview);
+      }
+      await resize(1260, 780);
+      await locate("横排", "2025-03-20");
       await call("Input.dispatchMouseEvent", { type: "mouseMoved", x: 4, y: 4, button: "none" });
       const overlap = await until("每叠封面有可悬停的露边", () => run((sel) => {
         const cards = [...document.querySelectorAll(sel)].map((el) => ({ el, r: el.getBoundingClientRect() }));
@@ -576,14 +656,43 @@ async function smoke() {
       await until("叠放的数量按钮可打开未露出的书目", () => evaluate("[...document.querySelectorAll('.rd-hpanel-row')].some(el => el.textContent.includes('同日测试书 26'))"));
       await click('[aria-label="关闭书目"]');
       await click('[aria-label="放大"]');
-      await mouseClick('.rd-hagg.month[data-day="2025-03-01"]');
-      await until("横排按日展示", () => query('.rd-hagg.day[data-day="2025-03-20"]'));
-      await mouseClick('.rd-hagg.day[data-day="2025-03-20"]');
+      await mouseClick('.rd-htk-hit.month[data-day="2025-03-01"]');
+      const readMark = (date) => '.rd-hspan[data-day="' + date + '"]';
+      await until("横排阅读区间", () => query(readMark("2025-03-20")));
+      const marks = await run((selectors) => selectors.map((sel) => {
+        const mark = document.querySelector(sel);
+        if (!mark) return null;
+        return {
+          width: mark.getBoundingClientRect().width,
+          brightness: Number(getComputedStyle(mark.querySelector(".rd-hspan-bar")).opacity),
+          text: mark.textContent.trim()
+        };
+      }), ["2025-03-03","2025-03-09","2025-03-11","2025-03-20"].map(readMark));
+      check("完整阅读区间与单日按真实天数显示", marks.every(Boolean) && Math.abs(marks[0].width / marks[1].width - 6) < 0.1);
+      check("重叠越多高亮越明显，标记没有数字气泡", marks[0].brightness < marks[1].brightness &&
+        marks[1].brightness < marks[2].brightness && marks[2].brightness < marks[3].brightness && marks.every((m) => !m.text));
+      await mouseClick(readMark("2025-03-11"));
+      await until("点击重叠区间打开当日书目", async () => {
+        const names = await run(() => [...document.querySelectorAll(".rd-hpanel-t")].map((el) => el.textContent));
+        return ["区间甲","区间乙","区间丙","只有开始日期"].every((name) => names.includes(name)) && names.length === 4;
+      });
+      await click('[aria-label="关闭书目"]');
+      await mouseClick(readMark("2025-03-20"));
       await until("真实鼠标打开读完书目", () => query(".rd-hpanel-row"));
       check("横排聚合仍可展开 26 本", await evaluate("document.querySelectorAll('.rd-hpanel-row').length") === 26);
       await click('[aria-label="关闭书目"]');
       await button("在日历中显示");
       await until("时间线反查日历", async () => await selectedDay() === "2025-03-20");
+      await locate("横排", "2025-01-01");
+      await until("年份显示在一月下方且字号更大", () => run(() => {
+        const year = [...document.querySelectorAll(".rd-htk.year")].find((t) => t.textContent.trim() === "2025")?.firstElementChild;
+        if (!year) return false;
+        const y = year.getBoundingClientRect();
+        const jan = [...document.querySelectorAll(".rd-htk.month")].find((t) =>
+          t.textContent.trim() === "1月" && Math.abs(t.getBoundingClientRect().left - y.left) < 8)?.firstElementChild;
+        return jan && y.left >= 0 && y.left < innerWidth && y.top >= jan.getBoundingClientRect().bottom &&
+          parseFloat(getComputedStyle(year).fontSize) > parseFloat(getComputedStyle(jan).fontSize);
+      }));
       await locate("横排", "2025-03-20");
       await run(() => {
         const endYear = document.querySelectorAll('.rd-year-in')[1];
@@ -593,7 +702,7 @@ async function smoke() {
         endYear.blur();
       });
       await until("年份区间缩短时焦点停在边界", async () => await timelineDay() === "2024-12-31");
-      check("年份范围以外的书目标记隐藏", !(await query('.rd-hagg.day[data-day="2025-03-20"]')));
+      check("年份范围以外的阅读区间隐藏", !(await query(readMark("2025-03-20"))));
     }
 
     check("渲染进程无异常", exceptions.length === 0);
