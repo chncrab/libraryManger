@@ -7,11 +7,36 @@
 }
 .shelf-zoom > .card,
 .shelf-zoom > .scard { min-width: 0; }
-.shelf-cover { position: relative; }
+.shelf-cover {
+  position: relative;
+  border-radius: var(--r-sm);
+}
+.shelf-cover::before {
+  content: "";
+  position: absolute;
+  inset: 1px auto 1px 1px;
+  width: 10%;
+  border-radius: var(--r-sm) 0 0 var(--r-sm);
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.16), rgba(0, 0, 0, 0.14) 45%, transparent);
+  pointer-events: none;
+  z-index: 1;
+}
+.shelf-cover:has(.cov.empty)::before { display: none; }
+.shelf-cover::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: var(--r-sm);
+  box-shadow: var(--shadow-2);
+  opacity: 0;
+  transition: opacity var(--dur-base) var(--ease-out);
+  pointer-events: none;
+}
+.card:hover .shelf-cover::after { opacity: 1; }
 .shelf-read,
 .shelf-reading {
   position: absolute;
-  z-index: 1;
+  z-index: 2;
   pointer-events: none;
 }
 .shelf-read {

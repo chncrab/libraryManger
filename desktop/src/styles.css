@@ -297,18 +297,25 @@ button {
 .scroll { flex: 1; overflow-y: auto; overflow-x: auto; padding: 14px; }
 
 /* 书架 */
+@keyframes uiFadeIn { from { opacity: 0; } }
 .grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(126px, 1fr));
   gap: 14px 12px;
+  animation: uiFadeIn var(--dur-base) var(--ease-out);
 }
-.card { cursor: pointer; }
+.card {
+  cursor: pointer;
+  transition: transform var(--dur-base) var(--ease-out);
+}
+.card:hover { transform: translateY(-3px); }
 .card .cov {
   width: 100%;
   aspect-ratio: 3 / 4.2;
   border-radius: var(--r-sm);
   background: var(--bg3);
   border: 1px solid var(--line);
+  box-shadow: var(--shadow-1);
   object-fit: cover;
   display: block;
 }
@@ -319,6 +326,7 @@ button {
   color: var(--fg3);
   font-size: 11px;
   border-style: dashed;
+  box-shadow: none;
 }
 .card .t {
   margin-top: 6px;
@@ -331,22 +339,32 @@ button {
   -webkit-box-orient: vertical;
 }
 .card .s { color: var(--fg3); font-size: 10.5px; margin-top: 2px; }
-.card.on .cov { outline: 2px solid var(--acc); }
+.card.on .cov {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--acc), 0 0 0 5px var(--acc-soft), var(--shadow-1);
+}
 .card .grade { float: right; color: var(--acc2); font-size: 11px; font-variant-numeric: tabular-nums; }
 
 /* 表格 */
 /* 列多，窗口窄时横向滚动，各列不被挤成一条缝 */
-.table { width: 100%; min-width: 1500px; border-collapse: collapse; font-size: 12px; }
+.table {
+  width: 100%;
+  min-width: 1500px;
+  border-collapse: collapse;
+  font-size: 12px;
+  animation: uiFadeIn var(--dur-base) var(--ease-out);
+}
 .table.resizable-table { min-width: 0; table-layout: fixed; }
 .table th {
   position: sticky;
   top: -14px;
-  background: var(--bg2);
+  background: var(--bg3);
   color: var(--fg3);
   font-weight: normal;
   text-align: left;
   padding: 7px 9px;
   border-bottom: 1px solid var(--line2);
+  box-shadow: 0 1px 0 var(--line2), 0 3px 6px -3px rgba(0, 0, 0, 0.28);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -376,8 +394,11 @@ button {
   text-overflow: ellipsis;
   max-width: 320px;
   font-variant-numeric: tabular-nums;
+  transition: background-color var(--dur-fast) var(--ease-out);
 }
-.table tr.on td { background: var(--bg3); }
+.table tr.on td { background: var(--acc-soft); }
+.table tr.on td:first-child { box-shadow: inset 3px 0 0 var(--acc); }
+.table tr.on td.active-cell:first-child { box-shadow: inset 3px 0 0 var(--acc), inset 0 0 0 1px var(--blue); }
 .table tr:hover td { background: var(--bg2); }
 .table td.active-cell { box-shadow: inset 0 0 0 1px var(--blue); }
 .table td.title { color: var(--fg); }
@@ -1090,16 +1111,23 @@ button {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
   gap: 18px 14px;
+  animation: uiFadeIn var(--dur-base) var(--ease-out);
 }
-.scard { cursor: pointer; }
+.scard {
+  cursor: pointer;
+  transition: transform var(--dur-base) var(--ease-out);
+}
+.scard:hover { transform: translateY(-3px); }
 .scov {
   width: 100%;
   aspect-ratio: 3 / 4;
   object-fit: cover;
   border-radius: 6px;
   border: 1px solid var(--line);
+  box-shadow: var(--shadow-1);
   display: block;
   background: var(--bg3);
+  transition: box-shadow var(--dur-base) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
 }
 .scov.empty {
   display: flex;
@@ -1107,8 +1135,9 @@ button {
   justify-content: center;
   color: var(--fg3);
   font-size: 11px;
+  box-shadow: none;
 }
-.scard:hover .scov { border-color: var(--acc); }
+.scard:hover .scov { border-color: var(--acc); box-shadow: var(--shadow-2); }
 .st {
   margin-top: 6px;
   font-family: var(--font-serif);
@@ -2576,3 +2605,15 @@ select.vp-in { flex: 0 1 180px; }
 .sertable tbody tr:focus-visible { outline: 1px solid var(--acc); outline-offset: -1px; }
 .sertable-num { text-align: right; }
 .sertable td.sertable-num { color: var(--fg2); font-variant-numeric: tabular-nums; }
+
+@media (prefers-reduced-motion: reduce) {
+  .card:hover, .scard:hover, .vt-plus:hover { transform: none; }
+  .toolbar .chip, .grid, .sgrid, .table { animation: none; }
+}
+[data-reduce-motion] .card:hover,
+[data-reduce-motion] .scard:hover,
+[data-reduce-motion] .vt-plus:hover { transform: none; }
+[data-reduce-motion] .toolbar .chip,
+[data-reduce-motion] .grid,
+[data-reduce-motion] .sgrid,
+[data-reduce-motion] .table { animation: none; }

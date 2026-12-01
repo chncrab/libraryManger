@@ -453,6 +453,36 @@ async function main() {
         });
         if (!ok) warns.push(`WARN ${s}: 找不到 .card`);
       });
+      await snap(theme, 1440, "13-hover", async (s) => {
+        await clickTab("小说", s);
+        await wait(450);
+        const pt = await run(() => {
+          const c = document.querySelectorAll(".card")[1];
+          if (!c) return null;
+          const r = c.getBoundingClientRect();
+          return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+        });
+        if (!pt) {
+          warns.push(`WARN ${s}: 找不到第 2 张 .card`);
+        } else {
+          await call("Input.dispatchMouseEvent", { type: "mouseMoved", x: pt.x, y: pt.y });
+        }
+      });
+      await snap(theme, 1440, "14-table-sel", async (s) => {
+        await call("Input.dispatchMouseEvent", { type: "mouseMoved", x: 5, y: 880 });
+        await clickTab("表格", s);
+        await wait(450);
+        const ok = await run(() => {
+          const sc = document.querySelector(".scroll");
+          if (sc) sc.scrollTop = 48;
+          const td = document.querySelectorAll(".table tbody tr")[2]?.querySelector("td.iconcell");
+          if (!td) return false;
+          td.click();
+          return true;
+        });
+        if (!ok) warns.push(`WARN ${s}: 找不到第 3 行表格选中格`);
+      });
+      await call("Input.dispatchMouseEvent", { type: "mouseMoved", x: 5, y: 880 });
       await snap(theme, 1440, "06-more", async (s) => {
         const ok = await run(() => {
           const b = [...document.querySelectorAll(".topbar .mini")].find((x) => x.textContent.includes("更多"));
