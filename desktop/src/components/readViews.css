@@ -484,12 +484,12 @@
   padding: 11px 12px 12px;
   border: 1px solid var(--line2);
   border-radius: 10px;
-  background: color-mix(in srgb, var(--bg2) 96%, transparent);
+  background: color-mix(in srgb, var(--surface-raised) 96%, transparent);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.04);
   overflow: hidden;
   pointer-events: none;
   will-change: transform;
-  animation: rdCalHoverIn 0.12s ease-out;
+  animation: rdCalHoverIn var(--dur-fast) var(--ease-out);
 }
 .rd-cal-hover[data-pinned="true"] {
   pointer-events: auto;
@@ -963,7 +963,7 @@ button.rd-cal-hover-card:focus-visible {
   max-height: calc(100% - 90px);
   display: flex;
   flex-direction: column;
-  background: var(--bg2);
+  background: var(--surface-raised);
   border: 1px solid var(--line2);
   border-radius: 8px;
   box-shadow: 0 14px 36px rgba(0, 0, 0, 0.5);
