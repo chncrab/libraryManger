@@ -3,29 +3,28 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState
 } from "react";
 import { coverUrl } from "../api";
 import {
-  bucketAt,
   dayLabel,
   dayNum,
   dayParts,
   dayStr,
   finishBuckets,
+  finishDay,
   monthFirstOfKey,
   monthKeyOf,
   navMarks,
   readBounds,
   ticks,
   type NavRange,
-  type ReadBucket,
   type Scale,
   type YearBand
 } from "../../shared/readScale";
+import { buildReadingSpans } from "./readAxisSpans";
 import type { ReadEntry } from "../../shared/types";
 import ReadTip, { type TipAnchor } from "./ReadTip";
 import ReadNav, { type ReadNavHandle } from "./ReadNav";
@@ -39,8 +38,7 @@ import {
   flattenCoverItems,
   layoutCoverPiles,
   nextCoverScale,
-  pileWorldWidth,
-  type CoverItem
+  pileWorldWidth
 } from "./readAxisCovers";
 
 interface Props {
@@ -61,7 +59,22 @@ const K_MAX = 7;
 const EASE_MS = 90;
 /** 封面带在视口外多留一点才卸载，避免边缘来回抖动 */
 const COVER_MARGIN = 160;
-const COVER_FADE_MS = 180;
+
+/** 底轴上的一段：世界坐标 + 同时压着的本数，d0/d1 是这段盖住的日子（含两端） */
+interface ReadSeg {
+  a: number;
+  b: number;
+  n: number;
+  d0: number;
+  d1: number;
+  /** 原始起点，做 React key；a/b 是裁到视野后的世界坐标 */
+  start: number;
+}
+
+/** 重叠越多越亮，单调不减、封顶；只改浓淡，不写数字 */
+function segStrength(n: number): number {
+  return 0.32 + 0.64 * (1 - Math.exp(-(Math.max(1, n) - 1) / 2.6));
+}
 
 const ReadAxis = forwardRef<ReadTimelineHandle, Props>(function ReadAxis(
   { list, sc, bands, navRange, focusDay, today, initialZoom, onFocus, onZoom, onPick },
@@ -78,6 +91,17 @@ const ReadAxis = forwardRef<ReadTimelineHandle, Props>(function ReadAxis(
 
   const marks = useMemo(() => navMarks(list, sc, navRange), [list, sc, navRange]);
   const days = useMemo(() => finishBuckets(list, "day"), [list]);
+  /** 年/月桶只用来给标尺上的字找「这一段有没有书」，戴着书的年、月才好点 */
+  const monthKeys = useMemo(
+    () => new Set(finishBuckets(list, "month").map((b) => b.day)),
+    [list]
+  );
+  const yearKeys = useMemo(
+    () => new Set(finishBuckets(list, "year").map((b) => b.day)),
+    [list]
+  );
+  /** 全量阅读段（按天计数），只随书目变；下面再裁到年份区间与视野 */
+  const spans = useMemo(() => buildReadingSpans(list), [list]);
 
   const [view, setView] = useState({ x0: 0, x1: 0, k: initialZoom });
   const viewRef = useRef(view);
@@ -85,13 +109,8 @@ const ReadAxis = forwardRef<ReadTimelineHandle, Props>(function ReadAxis(
   const [coverScale, setCoverScale] = useState(1);
   const coverScaleRef = useRef(coverScale);
   coverScaleRef.current = coverScale;
-  /** 封面是否显示的回差状态，只在跨过阈值时翻转 */
-  const coversOnRef = useRef(sc.monthW * (initialZoom || 1) >= 96);
-  const lastCoverItems = useRef<CoverItem[]>([]);
-  const [coverFadeDone, setCoverFadeDone] = useState(false);
   const [hover, setHover] = useState<{ e: ReadEntry; anchor: TipAnchor } | null>(null);
   const [panel, setPanel] = useState<{ title: string; day: number; entries: ReadEntry[] } | null>(null);
-  const bucketRef = useRef(bucketAt(sc.monthW * (initialZoom || 1)));
 
   const camRef = useRef({ k: initialZoom, off: 0 });
   const tgtRef = useRef({ k: initialZoom, off: 0 });
@@ -109,6 +128,14 @@ const ReadAxis = forwardRef<ReadTimelineHandle, Props>(function ReadAxis(
   const focusReport = useRef(focusDay);
   /** 程序定位钉住的日期：镜头绘制时不许用视口中点把它冲掉 */
   const pinRef = useRef<number | null>(focusDay);
+  /** 普通滚轮放大时钉住的封面日期与屏幕 X；连续滚轮沿用，反向或平移时释放 */
+  const wheelAnchorRef = useRef<{
+    day: number;
+    cx: number;
+    pointerX: number;
+    pointerY: number;
+    at: number;
+  } | null>(null);
   /** 只有用户平移/拖导航条之后，才把视口中点回写给工具栏 */
   const needReport = useRef(false);
 
@@ -230,6 +257,7 @@ const ReadAxis = forwardRef<ReadTimelineHandle, Props>(function ReadAxis(
   const jumpTo = useCallback(
     (off: number) => {
       const o = clampOff(off);
+      wheelAnchorRef.current = null;
       zoomRef.current = null;
       tgtRef.current.off = o;
       camRef.current.off = o;
@@ -268,6 +296,7 @@ const ReadAxis = forwardRef<ReadTimelineHandle, Props>(function ReadAxis(
       if (!host) return;
       const x = sc.xOf(day) * k;
       const off = clampOff(x - host.clientWidth / 2, k);
+      wheelAnchorRef.current = null;
       zoomRef.current = null;
       tgtRef.current = { k, off };
       pinFocus(day);
@@ -324,17 +353,30 @@ const ReadAxis = forwardRef<ReadTimelineHandle, Props>(function ReadAxis(
     []
   );
 
-  const zoomAt = (factor: number, cx?: number, pin = false) => {
+  const zoomAt = (factor: number, cx?: number, pin = false, anchorDay?: number) => {
     const host = hostRef.current;
     if (!host) return;
     const t = tgtRef.current;
     const k2 = Math.min(K_MAX, Math.max(K_MIN, t.k * factor));
     if (Math.abs(k2 - t.k) < 1e-5) return;
     const c = cx ?? host.clientWidth / 2;
-    const wx = (c + camRef.current.off) / camRef.current.k;
-    zoomRef.current = { wx, cx: c };
+    /* 普通滚轮落在封面上时，把封面日期本身钉在屏幕 X 上。封面是固定屏宽、
+       按日期居中摆的，若仍按指针下的世界坐标缩放，日期会随倍数越走越远 */
+    const cam = camRef.current;
+    const wx = anchorDay != null ? sc.xOf(anchorDay) : (c + cam.off) / cam.k;
+    const off = clampOff(wx * k2 - c, k2);
+    const zoomChange = k2 - cam.k;
+    if (anchorDay == null) {
+      zoomRef.current = { wx, cx: c };
+    } else if (Math.abs(zoomChange) > 1e-5) {
+      // 同时经过当前与目标镜头，日期夹进窗口时也不会在第一帧跳过去。
+      const pivot = (off - cam.off) / zoomChange;
+      zoomRef.current = { wx: pivot, cx: pivot * cam.k - cam.off };
+    } else {
+      zoomRef.current = null;
+    }
     t.k = k2;
-    t.off = clampOff(wx * k2 - c, k2);
+    t.off = off;
     /* 缩放按钮是程序定位：只改尺度，焦点日仍是原来那天 */
     if (pin) pinFocus(focusReport.current);
     onZoomRef.current(k2);
@@ -347,6 +389,7 @@ const ReadAxis = forwardRef<ReadTimelineHandle, Props>(function ReadAxis(
       if (!host) return;
       const k = tgtRef.current.k;
       const off = clampOff(sc.xOf(day) * k - host.clientWidth / 2, k);
+      wheelAnchorRef.current = null;
       zoomRef.current = null;
       tgtRef.current = { k, off };
       pinFocus(day);
@@ -360,6 +403,7 @@ const ReadAxis = forwardRef<ReadTimelineHandle, Props>(function ReadAxis(
     () => ({
       seekDay,
       zoomBy(factor: number) {
+        wheelAnchorRef.current = null;
         zoomAt(factor, undefined, true);
       }
     }),
@@ -370,11 +414,51 @@ const ReadAxis = forwardRef<ReadTimelineHandle, Props>(function ReadAxis(
     const wrap = wrapRef.current;
     const host = hostRef.current;
     if (!wrap || !host) return;
+    const coverSelector = ".rd-hcover[data-read-day], .rd-hcover-more[data-read-day]";
+
+    /* 指针下的封面按钮：用真实读完日（只有开始日时 finishDay 会退回开始日） */
+    const coverDayUnder = (ev: WheelEvent): number | null => {
+      const el = (ev.target as HTMLElement | null)?.closest?.<HTMLElement>(coverSelector);
+      if (!el) return null;
+      const d = Number(el.dataset.readDay);
+      return Number.isFinite(d) ? d : null;
+    };
+
+    /* 指针在空白处时：如果当前可见封面按指针缩放后都会离开视口，
+       就退到离指针最近的可见封面日期，避免放大把封面整批甩到屏外 */
+    const blankZoomFallbackDay = (factor: number, c: number, vw: number): number | null => {
+      const hostRect = host.getBoundingClientRect();
+      const layerRect = coverScrollRef.current?.getBoundingClientRect() ?? hostRect;
+      const cam = camRef.current;
+      const visible: { day: number; cx: number }[] = [];
+      host.querySelectorAll<HTMLElement>(coverSelector).forEach((el) => {
+        const r = el.getBoundingClientRect();
+        if (r.right <= layerRect.left || r.left >= layerRect.right || r.bottom <= layerRect.top || r.top >= layerRect.bottom) return;
+        const day = Number(el.dataset.readDay);
+        if (!Number.isFinite(day)) return;
+        visible.push({ day, cx: r.left - hostRect.left + r.width / 2 });
+      });
+      if (!visible.length) return null;
+      const k2 = Math.min(K_MAX, Math.max(K_MIN, tgtRef.current.k * factor));
+      const wx = (c + cam.off) / cam.k;
+      const off = clampOff(wx * k2 - c, k2);
+      /* 投影日期，而非把叠放时的固定像素间距也乘上时间线倍率。 */
+      const anyLeft = visible.some((v) => {
+        const x = sc.xOf(v.day) * k2 - off;
+        return x >= 0 && x < vw;
+      });
+      if (anyLeft) return null;
+      let best = visible[0];
+      for (const v of visible) if (Math.abs(v.cx - c) < Math.abs(best.cx - c)) best = v;
+      return best.day;
+    };
+
     const onWheel = (ev: WheelEvent) => {
       const inPanel = !!(ev.target as HTMLElement | null)?.closest?.(".rd-hpanel");
       /* Ctrl/Meta+滚轮只改封面大小，镜头、焦点和日期都不动 */
       if (ev.ctrlKey || ev.metaKey) {
         ev.preventDefault();
+        wheelAnchorRef.current = null;
         if (inPanel) return;
         const unit = ev.deltaMode === 1 ? 16 : ev.deltaMode === 2 ? host.clientHeight : 1;
         const next = nextCoverScale(coverScaleRef.current, ev.deltaY * unit);
@@ -393,12 +477,14 @@ const ReadAxis = forwardRef<ReadTimelineHandle, Props>(function ReadAxis(
         const d = (12 * sc.monthW) / 120;
         pinRef.current = null;
         needReport.current = true;
+        wheelAnchorRef.current = null;
         jumpTo(t.off + (ev.deltaY + ev.deltaX) * d);
         return;
       }
       if (Math.abs(ev.deltaX) > Math.abs(ev.deltaY) * 1.2) {
         pinRef.current = null;
         needReport.current = true;
+        wheelAnchorRef.current = null;
         jumpTo(t.off + ev.deltaX);
         return;
       }
@@ -406,11 +492,41 @@ const ReadAxis = forwardRef<ReadTimelineHandle, Props>(function ReadAxis(
       /* 滚轮缩放是用户改视口：缩放落定后按新的中点回写焦点 */
       pinRef.current = null;
       needReport.current = true;
-      zoomAt(Math.exp(-ev.deltaY * 0.0015), c);
+      const factor = Math.exp(-ev.deltaY * 0.0015);
+      /* 只有放大才按封面日期锚定；缩小仍按指针世界坐标，保持聚合行为 */
+      if (factor > 1) {
+        const vw = host.clientWidth;
+        const now = performance.now();
+        let anchor = wheelAnchorRef.current;
+        if (anchor && (now - anchor.at > 700 || Math.hypot(c - anchor.pointerX, ev.clientY - anchor.pointerY) > 12)) {
+          anchor = null;
+        }
+        if (!anchor) {
+          const inStage = host.contains(ev.target as Node | null);
+          const day = coverDayUnder(ev) ?? (inStage ? blankZoomFallbackDay(factor, c, vw) : null);
+          if (day != null) {
+            /* 先取日期当前的屏幕 X，尽量不瞬移；贴边时夹到可用内缩位置 */
+            const inset = Math.min(vw / 3, Math.max(24, (COVER_WIDTH * coverScaleRef.current) / 2 + 16));
+            const at = sc.xOf(day) * camRef.current.k - camRef.current.off;
+            const cx = Math.min(vw - inset, Math.max(inset, at));
+            anchor = { day, cx, pointerX: c, pointerY: ev.clientY, at: now };
+          }
+        } else {
+          anchor.at = now;
+        }
+        wheelAnchorRef.current = anchor;
+        if (anchor) {
+          zoomAt(factor, anchor.cx, false, anchor.day);
+          return;
+        }
+      } else {
+        wheelAnchorRef.current = null;
+      }
+      zoomAt(factor, c);
     };
     wrap.addEventListener("wheel", onWheel, { passive: false });
     return () => wrap.removeEventListener("wheel", onWheel);
-  }, [jumpTo, sc.monthW]);
+  }, [clampOff, jumpTo, sc]);
 
   const dragRef = useRef<{
     x0: number;
@@ -442,6 +558,7 @@ const ReadAxis = forwardRef<ReadTimelineHandle, Props>(function ReadAxis(
       return;
     }
     stopGlide();
+    wheelAnchorRef.current = null;
     setHover(null);
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     dragRef.current = {
@@ -471,14 +588,39 @@ const ReadAxis = forwardRef<ReadTimelineHandle, Props>(function ReadAxis(
     setPanel({ title: title || `${dayStr(day)} · ${entries.length} 本`, day, entries });
   };
 
-  const zoomBucket = (b: ReadBucket<ReadEntry>) => {
-    const kind = bucketRef.current;
-    const p = dayParts(b.day);
+  /** 段里挑一天：点哪儿算哪天，键盘单击（detail 为 0）时取中点，最后夹在段里 */
+  const segDay = (seg: ReadSeg, ev?: { clientX: number; detail?: number }) => {
+    let d = Math.round((seg.d0 + seg.d1) / 2);
+    const host = hostRef.current;
+    if (ev && ev.detail !== 0 && host) {
+      const c = camRef.current;
+      d = sc.dayAt((ev.clientX - host.getBoundingClientRect().left + c.off) / c.k);
+    }
+    return Math.min(seg.d1, Math.max(seg.d0, d));
+  };
+
+  /** 那天的书目：起止盖住这一天的都算，重叠几本开几本 */
+  const entriesIn = (day: number) =>
+    list.filter((e) => {
+      const r = readBounds(e);
+      return r.a <= day && r.b >= day;
+    });
+
+  const openSeg = (seg: ReadSeg, ev?: { clientX: number; detail?: number }) => {
+    const day = segDay(seg, ev);
+    const entries = entriesIn(day);
+    if (!entries.length) return;
+    reportFocus(day);
+    pinFocus(day);
+    openDay(entries, day);
+  };
+
+  /** 标尺上的年、月字既是刻度也是入口：点到哪一段就放大到那一段 */
+  const zoomPeriod = (day: number, kind: "month" | "year") => {
+    const p = dayParts(day);
     const end =
-      kind === "year"
-        ? dayNum(`${p.y + 1}-01-01`)
-        : monthFirstOfKey(monthKeyOf(b.day) + 1);
-    const a = sc.xOf(b.day);
+      kind === "year" ? dayNum(`${p.y + 1}-01-01`) : monthFirstOfKey(monthKeyOf(day) + 1);
+    const a = sc.xOf(day);
     const z = sc.xOf(end);
     const host = hostRef.current;
     if (!host || z <= a) return;
@@ -486,6 +628,7 @@ const ReadAxis = forwardRef<ReadTimelineHandle, Props>(function ReadAxis(
     const midpoint = (a + z) / 2;
     const center = host.clientWidth / 2;
     const off = clampOff(midpoint * k - center, k);
+    wheelAnchorRef.current = null;
     zoomRef.current = { wx: midpoint, cx: center };
     tgtRef.current = { k, off };
     const at = sc.dayAt(midpoint);
@@ -520,68 +663,65 @@ const ReadAxis = forwardRef<ReadTimelineHandle, Props>(function ReadAxis(
     jumpTo(x * tgtRef.current.k - host.clientWidth / 2);
   };
 
-  const bucketKind = bucketAt(sc.monthW * (view.k || initialZoom || 1));
-  bucketRef.current = bucketKind;
-  const buckets = useMemo(() => {
-    if (bucketKind === "day") return days.map((b) => ({ ...b, kind: "day" as const }));
-    if (bucketKind === "month") return finishBuckets(list, "month").map((b) => ({ ...b, kind: "month" as const }));
-    return finishBuckets(list, "year").map((b) => ({ ...b, kind: "year" as const }));
-  }, [list, days, bucketKind]);
-
   const tk = useMemo(() => {
     if (!view.x1) return [];
     const lo = Math.max(0, navRange.a);
     const hi = Math.min(sc.width, Math.max(lo + 1, navRange.b));
-    return ticks(sc, sc.dayAt(view.x0), sc.dayAt(view.x1), view.k || 1).filter(
-      (t) => t.x >= lo && t.x < hi
-    );
-  }, [sc, view, navRange.a, navRange.b]);
+    return ticks(sc, sc.dayAt(view.x0), sc.dayAt(view.x1), view.k || 1)
+      .filter((t) => t.x >= lo && t.x < hi)
+      .map((t) => {
+        /* 年/月刻度的字本身就是入口：那一段有书才给点，没书的年月光是刻度 */
+        let hit: { day: number; kind: "month" | "year"; label: string } | null = null;
+        if (t.label && (t.kind === "month" || t.kind === "year")) {
+          const d = sc.dayAt(t.x + 0.5);
+          const p = dayParts(d);
+          if (t.kind === "month") {
+            const day = monthFirstOfKey(monthKeyOf(d));
+            if (monthKeys.has(day)) hit = { day, kind: "month", label: `${p.y}-${String(p.m).padStart(2, "0")}` };
+          } else {
+            const day = dayNum(`${p.y}-01-01`);
+            if (yearKeys.has(day)) hit = { day, kind: "year", label: String(p.y) };
+          }
+        }
+        return { ...t, hit };
+      });
+  }, [sc, view, navRange.a, navRange.b, monthKeys, yearKeys]);
 
   const { a: firstX, b: lastX } = boundsRef.current;
   const viewZoom = view.k || initialZoom || 1;
   const metrics = coverMetrics(viewZoom, coverScale);
-  /* 封面显隐留一段回差：月宽接近阈值时不会因为一点点缩放反复整批挂上又卸掉 */
-  const monthPx = sc.monthW * viewZoom;
-  const coversOn = monthPx >= (coversOnRef.current ? 78 : 96);
-  coversOnRef.current = coversOn;
   const piles = useMemo(
-    () => (coversOn ? layoutCoverPiles(days, sc, viewZoom, coverScale, firstX, lastX) : []),
-    [coversOn, days, sc, viewZoom, coverScale, firstX, lastX]
+    () => layoutCoverPiles(days, sc, viewZoom, coverScale, firstX, lastX),
+    [days, sc, viewZoom, coverScale, firstX, lastX]
   );
   const shownPiles = view.x1 ? piles.filter((pile) => {
     const margin = (COVER_WIDTH * coverScale + COVER_MARGIN) / viewZoom;
     return pile.left - margin < view.x1 && pile.left + pileWorldWidth(pile, metrics) + margin > view.x0;
   }) : [];
   const coverItems = flattenCoverItems(shownPiles, metrics);
-  const displayedCovers = coversOn ? coverItems : coverFadeDone ? [] : lastCoverItems.current;
 
-  useLayoutEffect(() => {
-    if (coversOn) lastCoverItems.current = coverItems;
-  }, [coverItems, coversOn]);
-
-  useEffect(() => {
-    if (coversOn) {
-      setCoverFadeDone(false);
-      return;
+  /* 底轴上的阅读带：每段按天计数直接裁到年份区间与视野，段的本数与起点都不动。
+     相邻的段各点各的，越压越亮；不再把相邻段并成一条长带，免得丢掉日期与层数 */
+  const segs = useMemo(() => {
+    if (!view.x1 || !spans.length) return [];
+    const k = view.k || initialZoom || 1;
+    const pad = 160 / k;
+    const va = Math.max(firstX, view.x0 - pad);
+    const vb = Math.min(lastX, view.x1 + pad);
+    if (!(vb > va)) return [];
+    const out: ReadSeg[] = [];
+    for (const s of spans) {
+      const a = Math.max(va, sc.xOf(s.start));
+      const b = Math.min(vb, sc.xOf(s.end));
+      if (b - a <= 0) continue;
+      /* 日期仍按原始起止夹住：视野切进来的半天不能算成前一天或后一天 */
+      const d0 = Math.max(s.start, sc.dayAt(a + 0.01));
+      const d1 = Math.min(s.end - 1, Math.max(d0, sc.dayAt(b - 0.01)));
+      if (d0 > s.end - 1) continue;
+      out.push({ a, b, n: s.count, d0, d1, start: s.start });
     }
-    setHover(null);
-    const duration = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : COVER_FADE_MS;
-    const timer = window.setTimeout(() => {
-      lastCoverItems.current = [];
-      setCoverFadeDone(true);
-    }, duration);
-    return () => window.clearTimeout(timer);
-  }, [coversOn]);
-
-  const shownBuckets = useMemo(() => {
-    if (!view.x1) return [];
-    const lo = Math.max(0, navRange.a);
-    const hi = Math.min(sc.width, Math.max(lo + 1, navRange.b));
-    return buckets.filter((b) => {
-      const x = sc.xOf(b.day);
-      return x >= lo && x <= hi && x > view.x0 - 120 && x < view.x1 + 120;
-    });
-  }, [buckets, sc, view.x0, view.x1, navRange.a, navRange.b]);
+    return out;
+  }, [spans, sc, view.x0, view.x1, view.k, firstX, lastX, initialZoom]);
 
   const focusX = Math.min(lastX, Math.max(firstX, sc.xOf(focusDay)));
   const hoveredBounds = hover && readBounds(hover.e);
@@ -633,16 +773,15 @@ const ReadAxis = forwardRef<ReadTimelineHandle, Props>(function ReadAxis(
       >
         <div className="rd-hcoverscroll" ref={coverScrollRef}>
           <div className="rd-hcovers">
-            {displayedCovers.map((item) =>
+            {coverItems.map((item) =>
               item.kind === "cover" ? (
                 <button
                   key={item.key}
                   type="button"
-                  className={"rd-hcover" + (coversOn ? "" : " is-leaving")}
+                  className="rd-hcover"
                   style={{ ["--wx" as never]: item.wx }}
-                  data-id={coversOn ? item.entry.id : undefined}
-                  aria-hidden={!coversOn || undefined}
-                  disabled={!coversOn}
+                  data-id={item.entry.id}
+                  data-read-day={finishDay(item.entry)}
                   aria-label={item.entry.title}
                   onMouseEnter={enter(item.entry)}
                   onMouseLeave={() => setHover(null)}
@@ -659,10 +798,9 @@ const ReadAxis = forwardRef<ReadTimelineHandle, Props>(function ReadAxis(
                 <button
                   key={item.key}
                   type="button"
-                  className={"rd-hcover-more" + (coversOn ? "" : " is-leaving")}
+                  className="rd-hcover-more"
                   style={{ ["--wx" as never]: item.wx }}
-                  aria-hidden={!coversOn || undefined}
-                  disabled={!coversOn}
+                  data-read-day={item.pile.day}
                   aria-label={`查看这组的 ${item.pile.entries.length} 本书`}
                   onClick={() => openDay(item.pile.entries, item.pile.day, `${item.pile.entries.length} 本书`)}
                 >
@@ -689,7 +827,21 @@ const ReadAxis = forwardRef<ReadTimelineHandle, Props>(function ReadAxis(
               className={"rd-htk " + t.kind}
               style={{ ["--wx" as never]: t.x, ["--ww" as never]: t.w }}
             >
-              {t.label ? <span>{t.label}</span> : null}
+              {t.hit ? (
+                <button
+                  type="button"
+                  className={"rd-htk-hit " + t.kind}
+                  data-kind={t.kind}
+                  data-day={dayStr(t.hit.day)}
+                  aria-label={`${t.hit.label}，放大到这一段`}
+                  title={`${t.hit.label} · 放大`}
+                  onClick={() => zoomPeriod(t.hit!.day, t.hit!.kind)}
+                >
+                  {t.label}
+                </button>
+              ) : t.label ? (
+                <span className="rd-htk-label">{t.label}</span>
+              ) : null}
             </div>
           ))}
 
@@ -697,38 +849,22 @@ const ReadAxis = forwardRef<ReadTimelineHandle, Props>(function ReadAxis(
             <span className="rd-hcover-range" style={{ ["--wx" as never]: hoverStart, ["--ww" as never]: hoverEnd - hoverStart }} aria-hidden="true" />
           ) : null}
 
-          {shownBuckets.map((b) => {
-            const x = sc.xOf(b.day);
-            const label =
-              b.kind === "year"
-                ? String(dayParts(b.day).y)
-                : b.kind === "month"
-                  ? `${dayParts(b.day).y}-${String(dayParts(b.day).m).padStart(2, "0")}`
-                  : dayLabel(b.day);
+          {segs.map((s) => {
+            const one = s.d0 === s.d1;
+            const label = one ? dayStr(s.d0) : `${dayStr(s.d0)} 至 ${dayStr(s.d1)}`;
             return (
               <button
-                key={"agg-" + b.kind + "-" + b.key}
+                key={"seg-" + s.start}
                 type="button"
-                className={"rd-hagg " + b.kind}
-                data-kind={b.kind}
-                data-key={b.kind + ":" + b.key}
-                data-day={dayStr(b.day)}
-                data-n={b.n}
-                style={{ ["--wx" as never]: x }}
-                aria-label={`${b.kind === "day" ? dayStr(b.day) : label}，${b.n} 本，${b.kind === "day" ? "打开当天书目" : "放大到这一段"}`}
-                title={`${b.kind === "day" ? dayStr(b.day) : label} · ${b.n} 本`}
-                onClick={() => {
-                  if (b.kind === "day") {
-                    reportFocus(b.day);
-                    pinFocus(b.day);
-                    openDay(b.entries, b.day);
-                  } else {
-                    zoomBucket(b);
-                  }
-                }}
+                className={"rd-hspan" + (one ? " day" : "")}
+                data-kind={one ? "day" : "span"}
+                data-day={dayStr(s.d0)}
+                style={{ ["--wx" as never]: s.a, ["--ww" as never]: s.b - s.a }}
+                aria-label={`${label}，打开书目`}
+                title={label}
+                onClick={(ev) => openSeg(s, ev)}
               >
-                <b>{b.kind === "day" && b.n > 99 ? "99+" : b.n}</b>
-                {b.kind !== "day" ? <span>{label}</span> : null}
+                <span className="rd-hspan-bar" style={{ opacity: segStrength(s.n) }} />
               </button>
             );
           })}
