@@ -516,6 +516,16 @@ async function main() {
         const ok = await run(() => { const r = document.querySelector(".rvi"); if (!r) return false; r.click(); return true; });
         if (!ok) warns.push(`WARN ${s}: 找不到 .rvi 书评列表项`);
       });
+      await snap(theme, 1440, "15-review-edit", async (s) => {
+        const ok = await run(() => {
+          const b = [...document.querySelectorAll(".rvm-h .mini")].find((x) => x.textContent.trim() === "编辑");
+          if (!b) return false;
+          b.click();
+          return true;
+        });
+        if (!ok) warns.push(`WARN ${s}: 找不到书评「编辑」按钮`);
+        else await wait(700);
+      });
       await snap(theme, 1440, "10-read-cal", async (s) => {
         await clickSeg("阅读记录", s);
         await wait(600);
