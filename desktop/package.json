@@ -20,6 +20,7 @@
     "smoke:series": "node scripts/smoke-series.mjs",
     "smoke:read": "node scripts/smoke-read.mjs",
     "smoke:views": "node scripts/smoke-views.mjs",
+    "shots": "node scripts/ui-shots.mjs",
     "test:scale": "node scripts/test-scale.mjs",
     "dist": "npm run build && node scripts/clean-dist-log.mjs && node node_modules/electron-builder/cli.js --win nsis zip",
     "dist:dir": "npm run build && node scripts/clean-dist-log.mjs && node node_modules/electron-builder/cli.js --dir"
