@@ -23,13 +23,14 @@
   height: 22px;
   width: 122px;
   border: 1px solid var(--line2);
-  border-radius: 4px;
-  background: var(--bg2);
+  border-radius: var(--r-md);
+  background: var(--surface-sunken);
   color: var(--fg);
   font-size: 11px;
   padding: 0 5px;
+  transition: border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-base) var(--ease-out);
 }
-.rd-goto:focus { outline: none; border-color: var(--acc); }
+.rd-goto:focus { outline: none; border-color: var(--acc); box-shadow: 0 0 0 3px var(--acc-soft); }
 .rd-to-cal { flex: none; width: 97px; }
 .rd-calscroll { padding: 0; overflow: auto; }
 /* 月历按容器实际高度铺满，外层滚动留给全年视图 */
