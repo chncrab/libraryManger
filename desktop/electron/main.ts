@@ -480,8 +480,8 @@ function saveWinState(w: BrowserWindow): void {
 function windowTitleBar(theme: "light" | "dark"): Electron.TitleBarOverlayOptions {
   return {
     height: 36,
-    color: theme === "light" ? "#f3f0e9" : "#181613",
-    symbolColor: theme === "light" ? "#29251f" : "#eae6df"
+    color: theme === "light" ? "#ede5d5" : "#241f1a",
+    symbolColor: theme === "light" ? "#2b2620" : "#e8dcc6"
   };
 }
 
@@ -496,7 +496,7 @@ function createWindow(): void {
     minWidth: 1040,
     minHeight: 640,
     show: false,
-    backgroundColor: "#14100c",
+    backgroundColor: "#1d1915",
     title: "藏书库",
     autoHideMenuBar: true,
     ...(process.platform === "win32"

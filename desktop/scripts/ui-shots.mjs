@@ -1,5 +1,6 @@
 /*
  * 界面批量截图脚本：生成独立的合成书库并启动 Electron 生产包，按深浅主题与标准/窄窗口截取各主要界面。
+ * 临时书库建在系统临时目录，避开 OneDrive 同步锁。
  * 用法（先在 desktop/ 下跑 npm run build）：
  *   node scripts/ui-shots.mjs <label>
  * 输出目录：<仓库根>/plan/_shots/<label>/
@@ -8,6 +9,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -264,8 +266,8 @@ async function main() {
   } catch {}
   assert(!inUse, "调试端口已被占用 " + port);
 
-  const dataDir = fs.realpathSync(root);
-  const work = fs.mkdtempSync(path.join(dataDir, ".ui-shots-"));
+  const tmpRoot = fs.realpathSync(os.tmpdir());
+  const work = fs.mkdtempSync(path.join(tmpRoot, "booklib-ui-shots-"));
   const library = path.join(work, "library");
   const env = { ...process.env, BOOKLIB_ROOT: library };
   delete env.NODE_OPTIONS;
@@ -552,7 +554,7 @@ async function main() {
     }
     try {
       const cleanup = fs.realpathSync(work);
-      if (path.dirname(cleanup) === dataDir && path.basename(cleanup).startsWith(".ui-shots-")) {
+      if (path.dirname(cleanup) === tmpRoot && path.basename(cleanup).startsWith("booklib-ui-shots-")) {
         fs.rmSync(cleanup, { recursive: true, maxRetries: 5, retryDelay: 200 });
       }
     } catch (e) {
