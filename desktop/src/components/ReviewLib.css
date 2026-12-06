@@ -6,10 +6,10 @@
   min-width: 0;
   height: 26px;
   padding: 0 6px;
-  background: var(--bg2);
+  background: var(--surface-sunken);
   color: var(--fg);
   border: 1px solid var(--line2);
-  border-radius: 5px;
+  border-radius: var(--r-md);
 }
 .rv-more-actions { border-top: 1px solid var(--line); margin-top: 5px; padding-top: 8px; gap: 5px; }
 .rv-more-actions .mini { width: 100%; padding-inline: 8px; text-align: left; white-space: normal; }

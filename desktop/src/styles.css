@@ -843,7 +843,7 @@ button {
 
 /* 空库引导：程序不带书目，头一次打开就该把导入入口摆在眼前 */
 .emptyguide { max-width: 520px; margin: 92px auto 0; text-align: center; padding: 0 20px; }
-.emptyguide .eg-t { font-size: 15px; color: var(--fg); letter-spacing: 0.5px; }
+.emptyguide .eg-t { font-family: var(--font-serif); font-size: 15px; color: var(--fg); letter-spacing: 0.5px; }
 .emptyguide .eg-d { margin-top: 12px; font-size: 12.5px; line-height: 1.85; color: var(--fg2); }
 .emptyguide .eg-acts { margin-top: 22px; display: flex; gap: 10px; justify-content: center; }
 .emptyguide .eg-acts .mini { height: 30px; padding: 0 16px; font-size: 13px; }
@@ -1400,6 +1400,7 @@ button {
 }
 .gate-in { width: 560px; max-width: calc(100% - 48px); padding: 36px 0; }
 .gate-brand {
+  font-family: var(--font-serif);
   font-size: 26px;
   letter-spacing: 6px;
   color: var(--fg);

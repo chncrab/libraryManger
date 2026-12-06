@@ -104,12 +104,16 @@ async function boot() {
       root.inert = false;
       if (!screen) return;
       screen.setAttribute("aria-hidden", "true");
-      if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      if (
+        document.documentElement.hasAttribute("data-reduce-motion") ||
+        (document.documentElement.dataset.motionPref !== "0" &&
+          window.matchMedia("(prefers-reduced-motion: reduce)").matches)
+      ) {
         screen.remove();
         return;
       }
       screen.classList.add("is-complete");
-      window.setTimeout(() => screen.remove(), 250);
+      window.setTimeout(() => screen.remove(), 300);
     };
 
     appModule.value.mountApp({ startupError, onStartupReady: finishStartup });
