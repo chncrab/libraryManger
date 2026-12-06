@@ -463,6 +463,8 @@ button {
 }
 .tc:hover { background: var(--bg4); color: var(--fg); }
 .tc.dim { color: var(--fg3); }
+.tc .mp-tag { min-height: 18px; line-height: 1.25; vertical-align: middle; }
+.tc .mp-tag + .mp-tag { margin-left: 4px; }
 .tc-rating { display: flex; align-items: center; gap: 5px; }
 .tc-rating-ring {
   flex: none;
@@ -580,9 +582,9 @@ button {
 .mini:disabled:hover { background: var(--ctrl-bg); border-color: var(--ctrl-border); color: var(--fg2); box-shadow: none; }
 .kv { margin-top: 12px; border-top: 1px solid var(--line); }
 /* 只认直接子层，否则会漏进多选下拉和双层行里，把里面的 div 也变成带下划线的行 */
-.kv > div { display: flex; gap: 10px; padding: 5px 0; border-bottom: 1px solid var(--line); font-size: 12px; }
-/* 62 装得下四个字，阅读开始时间这种六个字的会折成两行，按六个字留宽 */
-.kv > div > span:first-child { width: 76px; flex: none; color: var(--fg3); }
+.kv > div { display: flex; align-items: center; gap: 10px; padding: 5px 0; border-bottom: 1px solid var(--line); font-size: 12.5px; }
+/* 62 装得下四个字，阅读开始时间这种六个字的在 12.5px 下容易折行，留到 82px 单行对齐 */
+.kv > div > span:first-child { width: 82px; flex: none; color: var(--fg3); line-height: 1.4; }
 .kv > div > span:last-child { color: var(--fg2); word-break: break-all; }
 .review { margin-top: 8px; white-space: pre-wrap; line-height: 1.7; color: var(--fg2); font-size: 12.5px; }
 
@@ -700,20 +702,22 @@ button {
   width: 100%;
   box-sizing: border-box;
   font: inherit;
-  font-size: 14px;
-  padding: 4px 6px;
+  font-size: 13px;
+  padding: 4px 8px;
   border: 1px solid var(--line);
   border-radius: var(--r-md);
   background: var(--surface-sunken);
   color: var(--fg);
   transition: border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-base) var(--ease-out);
 }
+.rvm-fm-row input,
+.rvm-fm-row select { height: 28px; padding: 0 8px; }
 .rvm-fm-row input:focus,
 .rvm-fm-row select:focus,
 .rvm-fm-row textarea:focus { outline: none; border-color: var(--acc); box-shadow: 0 0 0 3px var(--acc-soft); }
 .rvm-fm-row textarea { resize: vertical; min-height: 44px; white-space: pre; }
 .rvm-fm-del { flex: none; }
-.rvm-fm-add { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 11px; color: var(--fg3); }
+.rvm-fm-add { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12px; color: var(--fg3); }
 .rvm-g { flex: none; font-size: 12px; }
 .rvm-gs { display: flex; gap: 3px; flex: none; }
 .gbtn {
@@ -994,7 +998,7 @@ button {
 .dlab { color: var(--fg3); font-size: 10.5px; }
 .dtop input {
   width: 100%;
-  height: 26px;
+  height: 28px;
   padding: 0 8px;
   background: var(--surface-sunken);
   border: 1px solid var(--line);
@@ -1012,11 +1016,13 @@ button {
   border-radius: var(--r-md);
   color: var(--fg);
   font-size: 12.5px;
-  padding: 4px 7px;
+  line-height: 1.4;
+  padding: 4px 8px;
   font-family: inherit;
   transition: border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-base) var(--ease-out);
 }
-.ctl textarea { resize: vertical; line-height: 1.6; }
+.ctl input:not([type="checkbox"]), .ctl select { height: 28px; padding: 0 8px; }
+.ctl textarea { resize: vertical; line-height: 1.6; padding: 6px 8px; }
 .ctl input:focus, .ctl select:focus, .ctl textarea:focus { outline: none; border-color: var(--acc); box-shadow: 0 0 0 3px var(--acc-soft); }
 .ctl input[type="date"] { color-scheme: dark; }
 .ctl .num { width: 72px; flex: none; }
@@ -1028,36 +1034,44 @@ button {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  height: 28px;
   color: var(--fg2);
-  font-size: 12px;
+  font-size: 12.5px;
   flex: none;
   white-space: nowrap;
 }
-.ctl .chk input { width: auto; margin: 0; padding: 0; }
+.ctl .chk input { width: auto; height: auto; margin: 0; padding: 0; }
 
 /* 多选下拉 */
 .mp { position: relative; }
 .mp-show {
-  min-height: 26px;
-  padding: 4px 22px 4px 7px;
+  min-height: 28px;
+  padding: 3px 24px 3px 8px;
   background: var(--surface-sunken);
   border: 1px solid var(--line);
   border-radius: var(--r-md);
   cursor: pointer;
   display: flex;
+  align-items: center;
   flex-wrap: wrap;
   gap: 4px;
+  font-size: 12.5px;
+  line-height: 1.35;
   position: relative;
   transition: border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-base) var(--ease-out);
 }
 .mp-show:focus, .mp-show:focus-visible { outline: none; border-color: var(--acc); box-shadow: 0 0 0 3px var(--acc-soft); }
-.mp-arrow { position: absolute; right: 7px; top: 5px; color: var(--fg3); font-size: 10px; }
-.mp-one { font-size: 12.5px; color: var(--fg); }
+.mp-arrow { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); color: var(--fg3); font-size: 10px; line-height: 1; pointer-events: none; }
+.mp-one { font-size: 12.5px; color: var(--fg); line-height: 1.35; }
 .mp-tag {
   background: var(--bg4);
   border-radius: 4px;
-  padding: 0 6px;
+  display: inline-flex;
+  align-items: center;
+  min-height: 20px;
+  padding: 1px 6px;
   font-size: 11.5px;
+  line-height: 1.3;
   color: var(--acc2);
 }
 .mp-pop {
@@ -1171,29 +1185,29 @@ button {
 .cad-n { flex: 1; min-width: 0; font-size: 12.5px; color: var(--fg2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cad-r:not(.sub) .cad-n { color: var(--fg); font-weight: 600; font-size: 13px; }
 .cad-r.sub .cad-n { color: var(--fg3); font-weight: 400; }
-.cad-num { width: 42px; text-align: right; color: var(--fg3); font-size: 11px; flex: none; }
+.cad-num { width: 42px; text-align: right; color: var(--fg3); font-size: 11.5px; flex: none; }
 .cad-acts { display: flex; gap: 4px; flex: none; opacity: 0.5; transition: opacity 0.12s; }
 .cad-r:hover .cad-acts { opacity: 1; }
 .cad-acts .mini { height: 24px; padding: 0 9px; font-size: 11.5px; }
 .cad-par {
   width: 96px;
-  height: 20px;
+  height: 24px;
   flex: none;
-  padding: 0 4px;
+  padding: 0 6px;
   background: var(--surface-sunken);
   border: 1px solid var(--line);
   border-radius: var(--r-md);
-  color: var(--fg3);
-  font-size: 10.5px;
+  color: var(--fg2);
+  font-size: 11.5px;
   transition: border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-base) var(--ease-out);
 }
-.cad-par:hover { color: var(--fg2); border-color: var(--line2); }
+.cad-par:hover { color: var(--fg); border-color: var(--line2); }
 .cad-par:focus { outline: none; border-color: var(--acc); box-shadow: 0 0 0 3px var(--acc-soft); }
-.cad-add { display: flex; gap: 6px; padding: 4px 6px 6px 26px; }
+.cad-add { display: flex; align-items: center; gap: 6px; padding: 4px 6px 6px 26px; }
 .cad-in {
   flex: 1;
   min-width: 0;
-  height: 25px;
+  height: 26px;
   padding: 0 8px;
   background: var(--surface-sunken);
   border: 1px solid var(--line2);
@@ -1203,7 +1217,18 @@ button {
   transition: border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-base) var(--ease-out);
 }
 .cad-in:focus { outline: none; border-color: var(--acc); box-shadow: 0 0 0 3px var(--acc-soft); }
-.cad-foot { display: flex; gap: 8px; padding: 11px 14px; border-top: 1px solid var(--line); }
+.cad-foot { display: flex; align-items: center; gap: 8px; padding: 11px 14px; border-top: 1px solid var(--line); }
+.cad-foot .cad-in,
+.cad-foot select {
+  height: 28px;
+  padding: 0 8px;
+  background: var(--surface-sunken);
+  border: 1px solid var(--ctrl-border);
+  border-radius: var(--ctrl-r);
+  color: var(--fg);
+  font-size: 12px;
+}
+.cad-foot select:focus { outline: none; border-color: var(--acc); box-shadow: 0 0 0 3px var(--acc-soft); }
 .cad-msg { margin: 4px 6px 8px; padding: 6px 9px; border-radius: 5px; background: color-mix(in srgb, var(--red) 14%, transparent); color: var(--red); font-size: 11.5px; }
 
 /* ---------- 浅色主题 ---------- */
@@ -1532,7 +1557,7 @@ button {
 .dhead-field input { width: 100%; }
 
 /* 长文本字段的编辑框 */
-.fr-ta { width: 100%; resize: vertical; font: inherit; font-size: 12px; line-height: 1.6; }
+.fr-ta { width: 100%; resize: vertical; font: inherit; font-size: 12.5px; line-height: 1.6; }
 
 /* 图片字段：缩略图加换图清图 */
 .fr-img { display: inline-flex; align-items: center; gap: 6px; }
@@ -1542,8 +1567,8 @@ button {
 
 /* 字段管理：勾选项与选项列表 */
 .cad-r.off { opacity: 0.45; }
-.cad-chk { display: inline-flex; align-items: center; gap: 2px; flex: none; color: var(--fg3); font-size: 10.5px; cursor: pointer; }
-.cad-chk input { width: auto; }
+.cad-chk { display: inline-flex; align-items: center; gap: 3px; flex: none; color: var(--fg3); font-size: 11.5px; cursor: pointer; }
+.cad-chk input { width: auto; margin: 0; }
 .cad-opts { display: flex; flex-wrap: wrap; gap: 5px; width: 100%; margin-top: 5px; }
 .cad-opt { display: inline-flex; align-items: center; gap: 2px; }
 .cad-opt-in {
@@ -1798,7 +1823,7 @@ button {
   font-size: 12.5px;
   padding: 0 2px;
 }
-.rd-scope { flex: none; font-size: 11.5px; color: var(--fg3); padding: 0 2px; }
+.rd-scope { flex: none; font-size: 12px; color: var(--fg3); padding: 0 2px; }
 /* 顶栏的「显示区间」：两个四位年份框，右边一对上下箭头各调一年，中间一根短横线。
    高度压到跟切换按钮一样，一排东西看着齐 */
 .rd-range { flex: none; display: flex; align-items: center; gap: 4px; }
@@ -1846,7 +1871,7 @@ button {
 .rd-year-step:hover:not(:disabled) { color: var(--acc2); background: var(--bg4); }
 .rd-year-step:disabled { opacity: 0.25; cursor: default; }
 .rd-dash { color: var(--fg3); }
-.rd-range-name { flex: none; font-size: 11.5px; color: var(--fg3); padding: 0 2px; }
+.rd-range-name { flex: none; font-size: 12px; color: var(--fg3); padding: 0 2px; }
 .rd-bar .seg { height: 28px; }
 .rd-bar .seg button { height: 22px; padding: 0 11px; font-size: 12px; }
 .rd-axscroll { padding: 0; overflow: hidden; }
@@ -2725,8 +2750,17 @@ button {
 .vp-form { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .vp-b { flex: 1; overflow-y: auto; padding: 12px 16px 8px; }
 .vp-row { display: flex; gap: 10px; align-items: flex-start; margin-bottom: 10px; }
-.vp-l { width: 82px; flex: none; padding-top: 6px; color: var(--fg3); font-size: 12px; }
-.vp-c { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.vp-l { width: 82px; flex: none; min-height: 28px; display: flex; align-items: center; color: var(--fg3); font-size: 12.5px; line-height: 1.4; }
+.vp-c { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-height: 28px; }
+.vp-row input[type="color"] {
+  width: 42px;
+  height: 28px;
+  padding: 2px;
+  border: 1px solid var(--ctrl-border);
+  border-radius: var(--ctrl-r);
+  background: var(--surface-sunken);
+  cursor: pointer;
+}
 .vp-in {
   flex: 1 1 220px;
   min-width: 0;
@@ -2765,7 +2799,7 @@ select.vp-in { flex: 0 1 180px; }
 .vp-err { margin: 4px 0 4px 92px; font-size: 12px; color: var(--red); }
 .vp-foot { justify-content: flex-end; }
 @media (max-width: 620px) {
-  .vp-l { width: 100%; padding-top: 0; }
+  .vp-l { width: 100%; min-height: 0; }
   .vp-note, .vp-err { margin-left: 0; }
 }
 

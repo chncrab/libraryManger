@@ -1027,7 +1027,6 @@ export default function App({ startupError, onStartupReady }: { startupError: st
   type Chip = { key: string; label: string; clear: () => void; preset?: boolean; category?: string };
   const chips: Chip[] = [];
   const preset = currentView.filter;
-  if (preset.media) chips.push({ key: "p-media", label: "预设媒介 " + preset.media, preset: true, clear: editCurrentView });
   for (const kw of preset.keywords)
     chips.push({ key: "p-kw-" + kw, label: "预设关键词 " + kw, preset: true, clear: editCurrentView });
   for (const c of preset.categories) chips.push({ key: "p-cat-" + c, label: "预设分类 " + c, preset: true, clear: editCurrentView });

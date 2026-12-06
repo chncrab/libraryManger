@@ -143,10 +143,18 @@ interface EditProps {
 export function FieldEditor({ field, values, onCommit, autoOpen, onDismiss, pickAll, bookId, inCell }: EditProps) {
   const one = field.patchKey === "authors" ? values.join("、") : values[0] ?? "";
   const [draft, setDraft] = useState(one);
-  const [editingDate, setEditingDate] = useState(false);
+  const dateRef = useRef<HTMLInputElement>(null);
   /* 日期是一次提交一次，记下上次交出去的值，失焦时不再重复提交同一个 */
   const lastDay = useRef(field.type === "date" ? toDate(one) : "");
   useEffect(() => setDraft(one), [one]);
+  useEffect(() => {
+    if (field.type !== "date") return;
+    const next = toDate(one);
+    lastDay.current = next;
+    if (dateRef.current && document.activeElement !== dateRef.current) {
+      dateRef.current.value = next;
+    }
+  }, [field.type, one]);
 
   if (field.type === "longtext") {
     return (
@@ -162,9 +170,6 @@ export function FieldEditor({ field, values, onCommit, autoOpen, onDismiss, pick
   }
   if (field.type === "date") {
     const readingDate = field.patchKey === "readStart" || field.patchKey === "readDate";
-    if (readingDate && !inCell && !one && !editingDate) {
-      return <button type="button" className="mini" aria-label={"填写" + field.label} onClick={() => setEditingDate(true)}>—</button>;
-    }
     const commitOnBlur = inCell || readingDate;
     const send = (v: string) => {
       lastDay.current = v;
@@ -172,8 +177,9 @@ export function FieldEditor({ field, values, onCommit, autoOpen, onDismiss, pick
     };
     return (
       <input
+        ref={dateRef}
         type="date"
-        autoFocus={autoOpen || editingDate}
+        autoFocus={autoOpen}
         defaultValue={toDate(one)}
         onChange={commitOnBlur ? undefined : (e) => send(e.target.value)}
         onKeyDown={(e) => {
@@ -181,7 +187,6 @@ export function FieldEditor({ field, values, onCommit, autoOpen, onDismiss, pick
         }}
         onBlur={(e) => {
           if (e.target.value !== lastDay.current) send(e.target.value);
-          setEditingDate(false);
           onDismiss?.();
         }}
       />

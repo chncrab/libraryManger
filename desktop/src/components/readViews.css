@@ -7,7 +7,7 @@
   gap: 6px 10px;
 }
 .rd-left, .rd-right { display: flex; align-items: center; gap: 6px 10px; min-height: 28px; }
-.rd-left { flex-wrap: wrap; min-width: 0; }
+.rd-left { flex-wrap: wrap; min-width: 0; font-size: 12px; }
 .rd-left > span { white-space: nowrap; }
 .rd-right { justify-self: end; white-space: nowrap; }
 
