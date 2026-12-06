@@ -22,7 +22,7 @@ interface GridProps {
 }
 
 export default function GridView({ rows, selected, onSelect, onCtx }: GridProps) {
-  const gridRef = useShelfZoom(126);
+  const gridRef = useShelfZoom(126, "shelfZoom.book");
   return (
     <div className="grid shelf-zoom" ref={gridRef}>
       {rows.map((b) => (

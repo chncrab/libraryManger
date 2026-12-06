@@ -867,7 +867,7 @@ button.rd-cal-hover-card:focus-visible {
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 4;
   font-family: var(--font-serif);
-  font-size: calc(13px * var(--rd-hcover-scale));
+  font-size: calc(var(--rd-title-size, 13px) * var(--rd-hcover-scale));
   font-weight: 600;
   line-height: 1.4;
   overflow: hidden;
@@ -881,7 +881,12 @@ button.rd-cal-hover-card:focus-visible {
   background: rgba(15, 14, 12, 0.8);
   color: white;
   font-family: var(--font-sans);
-  font-size: calc(11px * var(--rd-hcover-scale));
+  font-size: calc(var(--rd-title-size, 11px) * var(--rd-hcover-scale));
+}
+.rd-hcover-face .rd-hcover-name.single {
+  display: block;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .rd-hcover-more {
   position: absolute;

@@ -24,6 +24,7 @@ import {
   type YearBand
 } from "../../shared/readScale";
 import type { ReadEntry } from "../../shared/types";
+import { loadJson, saveJson } from "../store";
 import { ratingText } from "./GridView";
 import ReadNav, { type ReadNavHandle } from "./ReadNav";
 import type { ReadTimelineHandle } from "./readTypes";
@@ -55,7 +56,13 @@ interface Props {
 /* 1 倍就是初始刻度，也是最小刻度：再往外缩只会把日期压得更挤 */
 const Z_MIN = 1;
 const Z_MAX = 5;
+const ROW_ZOOM_KEY = "readFeedRowZoom";
 const WEEK = ["日", "一", "二", "三", "四", "五", "六"];
+
+function readRowZoom(): number {
+  const saved = loadJson<unknown>(ROW_ZOOM_KEY, 1);
+  return typeof saved === "number" && Number.isFinite(saved) ? Math.min(Z_MAX, Math.max(Z_MIN, saved)) : 1;
+}
 
 function clampMonth(key: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, key));
@@ -75,7 +82,9 @@ const ReadFeed = forwardRef<ReadTimelineHandle, Props>(function ReadFeed(
   const focusRef = useRef(focusDay);
   const zoomRef = useRef(Math.min(Z_MAX, Math.max(Z_MIN, initialZoom || 1)));
   /* 右栏书行独立的 100%–500% 缩放，和日期尺刻度互不相干 */
-  const rowZoomRef = useRef(1);
+  const [rowZoom, setRowZoom] = useState(readRowZoom);
+  const rowZoomRef = useRef(rowZoom);
+  rowZoomRef.current = rowZoom;
   const rowAnchor = useRef<{
     el: Element | null;
     offset: number;
@@ -101,7 +110,6 @@ const ReadFeed = forwardRef<ReadTimelineHandle, Props>(function ReadFeed(
   const [focus, setFocus] = useState(focusDay);
   const [month, setMonth] = useState(() => clampMonth(monthKeyOf(focusDay), loMonth, hiMonth));
   const [zoom, setZoom] = useState(zoomRef.current);
-  const [rowZoom, setRowZoom] = useState(1);
   const [win, setWin] = useState({ a: first, b: first, h: 0 });
   const [preview, setPreview] = useState<number | null>(null);
   const wantGroup = useRef<number | null>(null);
@@ -374,6 +382,7 @@ const ReadFeed = forwardRef<ReadTimelineHandle, Props>(function ReadFeed(
       z0
     };
     rowZoomRef.current = z;
+    saveJson(ROW_ZOOM_KEY, z);
     setRowZoom(z);
     return true;
   }, []);

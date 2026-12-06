@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties }
 import api from "../api";
 import { mdToHtml } from "../markdown";
 import { copyText } from "../clip";
+import { loadJson, saveJson } from "../store";
 import CtxMenu, { type CtxItem } from "./CtxMenu";
 import Confirm from "./Confirm";
 import ReviewAssociationDialog, { type ReviewAssociationTarget } from "./ReviewAssociationDialog";
@@ -104,9 +105,17 @@ export default function ReviewLib({
   const [hits, setHits] = useState<Set<string> | null>(null);
   const [loading, setLoading] = useState(false);
   const [editorEpoch, setEditorEpoch] = useState(0);
-  const [asideW, setAsideW] = useState(290);
+  const [asideW, setAsideW] = useState(() => {
+    const v = loadJson<unknown>("reviewAsideW", 290);
+    return typeof v === "number" && Number.isFinite(v) ? Math.max(210, Math.min(560, Math.round(v))) : 290;
+  });
   const [dragging, setDragging] = useState(false);
-  const [zoom, setZoom] = useState(1);
+  const [zoom, setZoom] = useState(() => {
+    const v = loadJson<unknown>("reviewZoom", 1);
+    return typeof v === "number" && Number.isFinite(v)
+      ? Math.max(0.8, Math.min(2.4, Math.round(v * 10) / 10))
+      : 1;
+  });
 
   const [ctx, setCtx] = useState<{ x: number; y: number; items: CtxItem[]; row: ReviewRow } | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
@@ -195,11 +204,19 @@ export default function ReviewLib({
       if (!e.target.closest(".rve, .rvm-body, .rv-src-ta, .rv-src-prev")) return;
       e.preventDefault();
       const dir = e.deltaY > 0 ? -1 : 1;
-      setZoom((value) => Math.max(0.8, Math.min(2.4, Math.round(value * 10 + dir) / 10)));
+      setZoom((value) => {
+        const next = Math.max(0.8, Math.min(2.4, Math.round(value * 10 + dir) / 10));
+        saveJson("reviewZoom", next);
+        return next;
+      });
     };
     root.addEventListener("wheel", onWheel, { passive: false });
     return () => root.removeEventListener("wheel", onWheel);
   }, [curKey, dirBad]);
+
+  useEffect(() => {
+    saveJson("reviewAsideW", asideW);
+  }, [asideW]);
 
   const flushNow = useCallback(async () => {
     try {

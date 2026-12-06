@@ -5,7 +5,7 @@ import "./ShelfZoom.css";
 
 /** 系列集合视图：一格是一个系列，像影音库的剧集合集 */
 export default function SeriesGrid({ list, onOpen }: { list: SeriesInfo[]; onOpen: (s: SeriesInfo) => void }) {
-  const gridRef = useShelfZoom(150);
+  const gridRef = useShelfZoom(150, "shelfZoom.series");
   if (!list.length) return <div className="empty" ref={gridRef}>没有系列</div>;
   return (
     <div className="sgrid shelf-zoom" ref={gridRef}>

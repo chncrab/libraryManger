@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react'
+import { loadJson, saveJson } from '../store'
 
 const MIN_SCALE = 1
 const MAX_SCALE = 3
@@ -9,6 +10,13 @@ const MIN_SHIFT_PX = 0.5
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value))
+}
+
+function readStoredScale(storageKey: string): number {
+  const saved = loadJson<unknown>(storageKey, MIN_SCALE)
+  return typeof saved === 'number' && Number.isFinite(saved)
+    ? clamp(saved, MIN_SCALE, MAX_SCALE)
+    : MIN_SCALE
 }
 
 function normalizeWheelDelta(event: WheelEvent): number {
@@ -26,7 +34,7 @@ function toElements(children: HTMLCollection): HTMLElement[] {
   return Array.from(children).filter((child): child is HTMLElement => child instanceof HTMLElement)
 }
 
-export function useShelfZoom(baseWidth: number) {
+export function useShelfZoom(baseWidth: number, storageKey = 'shelfZoom') {
   const shelfRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
@@ -34,7 +42,11 @@ export function useShelfZoom(baseWidth: number) {
     if (!shelf || !(baseWidth > 0)) return
 
     const target = (shelf.closest('.scroll') as HTMLElement | null) ?? shelf
-    let scale = 1
+    let scale = readStoredScale(storageKey)
+    if (scale !== MIN_SCALE) {
+      const width = clamp(baseWidth * scale, baseWidth * MIN_SCALE, baseWidth * MAX_SCALE)
+      shelf.style.setProperty('--shelf-track', `${width}px`)
+    }
     const tracked = new Set<Animation>()
 
     const cancelAnimations = () => {
@@ -94,6 +106,7 @@ export function useShelfZoom(baseWidth: number) {
       if (nextScale === scale) return
 
       scale = nextScale
+      saveJson(storageKey, nextScale)
       applyScale(nextScale)
     }
 
@@ -103,7 +116,7 @@ export function useShelfZoom(baseWidth: number) {
       target.removeEventListener('wheel', onWheel)
       cancelAnimations()
     }
-  }, [baseWidth])
+  }, [baseWidth, storageKey])
 
   return shelfRef
 }

@@ -8,6 +8,7 @@ import {
   useState
 } from "react";
 import { coverUrl } from "../api";
+import { loadJson, saveJson } from "../store";
 import {
   dayLabel,
   dayNum,
@@ -34,12 +35,21 @@ import {
   COVER_HEIGHT,
   COVER_WIDTH,
   MAX_COVERS,
+  clampCoverScale,
   coverMetrics,
   flattenCoverItems,
   layoutCoverPiles,
   nextCoverScale,
   pileWorldWidth
 } from "./readAxisCovers";
+import { fitAxisCoverTitle } from "./readAxisTitle";
+
+const COVER_SCALE_KEY = "readAxisCoverScale";
+
+function readCoverScale(): number {
+  const saved = loadJson<unknown>(COVER_SCALE_KEY, 1);
+  return typeof saved === "number" && Number.isFinite(saved) ? clampCoverScale(saved) : 1;
+}
 
 interface Props {
   list: ReadEntry[];
@@ -106,7 +116,7 @@ const ReadAxis = forwardRef<ReadTimelineHandle, Props>(function ReadAxis(
   const [view, setView] = useState({ x0: 0, x1: 0, k: initialZoom });
   const viewRef = useRef(view);
   /** 封面大小：100%–500%，只受 Ctrl+滚轮影响，和镜头缩放分开 */
-  const [coverScale, setCoverScale] = useState(1);
+  const [coverScale, setCoverScale] = useState(readCoverScale);
   const coverScaleRef = useRef(coverScale);
   coverScaleRef.current = coverScale;
   const [hover, setHover] = useState<{ e: ReadEntry; anchor: TipAnchor } | null>(null);
@@ -464,6 +474,7 @@ const ReadAxis = forwardRef<ReadTimelineHandle, Props>(function ReadAxis(
         const next = nextCoverScale(coverScaleRef.current, ev.deltaY * unit);
         if (next !== coverScaleRef.current) {
           coverScaleRef.current = next;
+          saveJson(COVER_SCALE_KEY, next);
           setCoverScale(next);
         }
         return;
@@ -773,8 +784,24 @@ const ReadAxis = forwardRef<ReadTimelineHandle, Props>(function ReadAxis(
       >
         <div className="rd-hcoverscroll" ref={coverScrollRef}>
           <div className="rd-hcovers">
-            {coverItems.map((item) =>
-              item.kind === "cover" ? (
+            {coverItems.map((item) => {
+              if (item.kind !== "cover") {
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    className="rd-hcover-more"
+                    style={{ ["--wx" as never]: item.wx }}
+                    data-read-day={item.pile.day}
+                    aria-label={`查看这组的 ${item.pile.entries.length} 本书`}
+                    onClick={() => openDay(item.pile.entries, item.pile.day, `${item.pile.entries.length} 本书`)}
+                  >
+                    +{item.pile.entries.length - MAX_COVERS}
+                  </button>
+                );
+              }
+              const titleLayout = fitAxisCoverTitle(item.entry.title, !!item.entry.cover);
+              return (
                 <button
                   key={item.key}
                   type="button"
@@ -791,23 +818,24 @@ const ReadAxis = forwardRef<ReadTimelineHandle, Props>(function ReadAxis(
                 >
                   <span className="rd-hcover-face">
                     {item.entry.cover ? <img src={coverUrl(item.entry.cover, item.entry.coverV)} alt="" loading="lazy" /> : null}
-                    <span className="rd-hcover-name">{item.entry.title}</span>
+                    <span
+                      className={"rd-hcover-name" + (titleLayout.single ? " single" : "")}
+                      style={{ ["--rd-title-size" as never]: `${titleLayout.size}px` }}
+                    >
+                      {titleLayout.lines.length === 2 ? (
+                        <>
+                          {titleLayout.lines[0]}
+                          <br />
+                          {titleLayout.lines[1]}
+                        </>
+                      ) : (
+                        titleLayout.lines[0]
+                      )}
+                    </span>
                   </span>
                 </button>
-              ) : (
-                <button
-                  key={item.key}
-                  type="button"
-                  className="rd-hcover-more"
-                  style={{ ["--wx" as never]: item.wx }}
-                  data-read-day={item.pile.day}
-                  aria-label={`查看这组的 ${item.pile.entries.length} 本书`}
-                  onClick={() => openDay(item.pile.entries, item.pile.day, `${item.pile.entries.length} 本书`)}
-                >
-                  +{item.pile.entries.length - MAX_COVERS}
-                </button>
-              )
-            )}
+              );
+            })}
           </div>
         </div>
 

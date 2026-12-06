@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import api from "../api";
+import { loadJson, saveJson } from "../store";
 import ReadAxis from "./ReadAxis";
 import ReadCalendar from "./ReadCalendar";
 import ReadFeed from "./ReadFeed";
@@ -37,6 +38,13 @@ interface Props {
 const LAYOUT_KEY = "booklib.readLayout";
 const MODE_KEY = "booklib.readMode";
 const RANGE_KEY = "booklib.readRange";
+const AXIS_ZOOM_KEY = "readAxisZoom";
+const FEED_ZOOM_KEY = "readFeedZoom";
+
+function readStoredZoom(key: string, min: number, max: number, def = 1): number {
+  const saved = loadJson<unknown>(key, def);
+  return typeof saved === "number" && Number.isFinite(saved) ? Math.min(max, Math.max(min, saved)) : def;
+}
 
 /** 「2016-2022」这样的串；空的或者不成样子就当没选 */
 function parseRange(s: string | null): { y0: number; y1: number } | null {
@@ -161,8 +169,16 @@ export default function ReadView({ ver, onPick }: Props) {
     parseRange(localStorage.getItem(RANGE_KEY))
   );
   const [focusDay, setFocusDay] = useState(today);
-  const [axisZoom, setAxisZoom] = useState(1);
-  const [feedZoom, setFeedZoom] = useState(1);
+  const [axisZoom, setAxisZoom] = useState(() => readStoredZoom(AXIS_ZOOM_KEY, 0.08, 7, 1));
+  const [feedZoom, setFeedZoom] = useState(() => readStoredZoom(FEED_ZOOM_KEY, 1, 5, 1));
+  const updateAxisZoom = (z: number) => {
+    setAxisZoom(z);
+    saveJson(AXIS_ZOOM_KEY, z);
+  };
+  const updateFeedZoom = (z: number) => {
+    setFeedZoom(z);
+    saveJson(FEED_ZOOM_KEY, z);
+  };
   const viewRef = useRef<ReadTimelineHandle | null>(null);
   const initFocus = useRef(false);
   const calendarSeen = useRef(mode === "calendar");
@@ -499,7 +515,7 @@ export default function ReadView({ ver, onPick }: Props) {
             today={today}
             initialZoom={axisZoom}
             onFocus={(d) => setFocusDay(clampScale(d))}
-            onZoom={setAxisZoom}
+            onZoom={updateAxisZoom}
             onPick={onPick}
           />
         ) : (
@@ -513,7 +529,7 @@ export default function ReadView({ ver, onPick }: Props) {
             today={today}
             initialZoom={feedZoom}
             onFocus={(d) => setFocusDay(clampScale(d))}
-            onZoom={setFeedZoom}
+            onZoom={updateFeedZoom}
             onPick={onPick}
           />
         )}
