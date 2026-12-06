@@ -11,39 +11,39 @@
   --ease-out: cubic-bezier(.2, .8, .2, 1);
   --ease-emph: cubic-bezier(.3, 1.3, .5, 1);
 
-  --bg: #1d1915;
-  --bg2: #241f1a;
-  --bg3: #2d2721;
-  --bg4: #362f28;
-  --line: #3b332b;
-  --line2: #4f4439;
-  --fg: #e8dcc6;
-  --fg2: #b5a790;
-  --fg3: #7f7361;
-  --acc: #d0694f;
-  --acc2: #e2846c;
-  --red: #e0605a;
-  --green: #7fa36f;
-  --blue: #7d9cb8;
-  --surface-raised: #27211b;
-  --surface-sunken: #16130f;
-  --acc-soft: rgba(208, 105, 79, 0.15);
-  --acc-fg: #1d1512;
-  --acc-grad: linear-gradient(135deg, #a94c35, #d87258);
-  --shadow-1: 0 2px 8px rgba(0, 0, 0, 0.32);
-  --shadow-2: 0 8px 20px rgba(0, 0, 0, 0.42);
-  --shadow-3: -8px 0 24px rgba(0, 0, 0, 0.44);
-  --mask-bg: rgba(12, 10, 8, 0.52);
+  --bg: #141416;
+  --bg2: #1b1b1e;
+  --bg3: #232327;
+  --bg4: #2d2d32;
+  --line: #2d2d32;
+  --line2: #414148;
+  --fg: #f0f0f2;
+  --fg2: #a3a3ad;
+  --fg3: #6e6e78;
+  --acc: #d8624d;
+  --acc2: #eb7e6a;
+  --red: #e36262;
+  --green: #5fb37e;
+  --blue: #69a5dc;
+  --surface-raised: #202024;
+  --surface-sunken: #0f0f11;
+  --acc-soft: rgba(216, 98, 77, 0.16);
+  --acc-fg: #fff9f7;
+  --acc-grad: linear-gradient(135deg, #b84b39, #e3725d);
+  --shadow-1: 0 2px 8px rgba(0, 0, 0, 0.36);
+  --shadow-2: 0 8px 20px rgba(0, 0, 0, 0.46);
+  --shadow-3: -8px 0 24px rgba(0, 0, 0, 0.48);
+  --mask-bg: rgba(8, 8, 10, 0.56);
   --ctrl-r: 6px;
   --ctrl-seg-r: 7px;
-  --ctrl-bg: var(--surface-raised);
-  --ctrl-bg-hover: var(--bg4);
-  --ctrl-border: var(--line2);
-  --ctrl-border-hover: color-mix(in srgb, var(--acc) 58%, var(--line2));
-  --ctrl-shadow: 0 1px 2px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.05);
-  --ctrl-shadow-hover: 0 2px 6px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.08);
-  --ctrl-seg-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.28);
-  --ctrl-seg-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
+  --ctrl-bg: #222226;
+  --ctrl-bg-hover: #2c2c32;
+  --ctrl-border: #3a3a40;
+  --ctrl-border-hover: color-mix(in srgb, var(--acc) 58%, var(--ctrl-border));
+  --ctrl-shadow: 0 1px 2px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --ctrl-shadow-hover: 0 2px 6px rgba(0, 0, 0, 0.46), inset 0 1px 0 rgba(255, 255, 255, 0.09);
+  --ctrl-seg-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.35);
+  --ctrl-seg-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.32);
   /* 顶栏（标签条）的高度，抽屉等贴顶的浮层共用这一份 */
   --titlebar-height: max(36px, calc(env(titlebar-area-y, 0px) + env(titlebar-area-height, 36px)));
   color-scheme: dark;
@@ -1724,7 +1724,7 @@ button {
   transform-origin: center;
   pointer-events: none;
   border-radius: 3px;
-  background: #1a1815;
+  background: #141416;
   box-shadow: 0 18px 50px rgba(0, 0, 0, 0.65);
 }
 /* 顶栏与工具条都托在半透明的底上，图放大到白底那一片时字也读得清 */
@@ -1738,7 +1738,7 @@ button {
   padding: 5px 6px 5px 12px;
   border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 8px;
-  background: rgba(18, 16, 14, 0.66);
+  background: rgba(16, 16, 20, 0.72);
   backdrop-filter: blur(8px);
   cursor: default;
 }
@@ -1748,11 +1748,11 @@ button {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 12.5px;
-  color: #eae6df;
+  color: #f0f0f2;
 }
-.cvw-hint { font-size: 11px; color: rgba(234, 230, 223, 0.62); }
+.cvw-hint { font-size: 11px; color: rgba(240, 240, 242, 0.62); }
 /* 深底上的叉号与按钮自己给色，不跟主题的浅色变体走 */
-.cvw .xbtn { color: #cfc8bd; }
+.cvw .xbtn { color: #c8c8d0; }
 .cvw .xbtn:hover { background: rgba(255, 255, 255, 0.12); border-color: rgba(255, 255, 255, 0.22); color: #fff; }
 .cvw-bar {
   position: absolute;
@@ -1764,8 +1764,8 @@ button {
   gap: 6px;
   cursor: default;
 }
-.cvw-bar .mini { background: rgba(24, 21, 19, 0.82); border-color: rgba(255, 255, 255, 0.14); color: #ddd6cb; box-shadow: none; }
-.cvw-bar .mini:hover:not(:disabled) { background: rgba(38, 33, 29, 0.92); border-color: var(--acc); color: var(--acc2); box-shadow: none; }
+.cvw-bar .mini { background: rgba(24, 24, 28, 0.84); border-color: rgba(255, 255, 255, 0.14); color: #dcdce2; box-shadow: none; }
+.cvw-bar .mini:hover:not(:disabled) { background: rgba(38, 38, 44, 0.94); border-color: var(--acc); color: var(--acc2); box-shadow: none; }
 .cvw-pct {
   min-width: 52px;
   height: 28px;
