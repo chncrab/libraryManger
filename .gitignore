@@ -31,6 +31,7 @@ release/
 # ============================================================
 .workbuddy/
 AGENTS.md
+desktop/.smoke-*/
 *.log
 .DS_Store
 Thumbs.db
