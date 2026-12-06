@@ -119,6 +119,16 @@ export default function App({ startupError, onStartupReady }: { startupError: st
   const [sorts, setSorts] = useState<SortSpec[]>(() => normalizeSorts(loadJson<unknown>("sorts", DEFAULT_SORTS)));
   const [hidden, setHidden] = useState<string[]>(() => loadJson<string[]>("cols", DEFAULT_HIDDEN));
   const [theme, setTheme] = useState(() => loadStr("theme", "dark"));
+  const [motionPref, setMotionPref] = useState<"auto" | "1" | "0">(() => {
+    const v = loadStr("reduceMotion", "auto");
+    return v === "1" || v === "0" ? v : "auto";
+  });
+  const [sysReduceMotion, setSysReduceMotion] = useState(() =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(prefers-reduced-motion: reduce)").matches
+      : false
+  );
+  const motionReduced = motionPref === "1" || (motionPref === "auto" && sysReduceMotion);
 
   /* 多选：普通点击替换，Shift 或 Ctrl 点击叠加。详情面板认最后一本 */
   const [picked, setPicked] = useState<string[]>([]);
@@ -354,6 +364,21 @@ export default function App({ startupError, onStartupReady }: { startupError: st
     saveStr("theme", theme);
     void api.setWindowTheme(theme === "light" ? "light" : "dark").catch(() => undefined);
   }, [theme]);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const onChange = (e: MediaQueryListEvent) => setSysReduceMotion(e.matches);
+    setSysReduceMotion(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.toggleAttribute("data-reduce-motion", motionReduced);
+    document.documentElement.dataset.motionPref = motionPref;
+    saveStr("reduceMotion", motionPref);
+  }, [motionPref, motionReduced]);
 
   const setTemp = (p: Partial<TempState>) => {
     const id = viewId;
@@ -945,6 +970,7 @@ export default function App({ startupError, onStartupReady }: { startupError: st
     { key: "cats", label: "分类管理…" },
     { key: "switch", label: "切换书库…" },
     { key: "theme", label: theme === "dark" ? "切换到浅色主题" : "切换到深色主题" },
+    { key: "reduceMotion", label: motionReduced ? "恢复界面动效" : "减少动效" },
     { key: "s2", label: "", sep: true },
     { key: "dbPath", label: "复制书库路径" },
     { key: "about", label: "快捷键与说明" }
@@ -968,6 +994,7 @@ export default function App({ startupError, onStartupReady }: { startupError: st
     if (k === "fields") setFadmin(true);
     if (k === "cats") setCadmin(true);
     if (k === "theme") setTheme((t) => (t === "dark" ? "light" : "dark"));
+    if (k === "reduceMotion") setMotionPref(motionReduced ? "0" : "1");
     if (k === "copyLib") {
       const r = await api.copyLibraryTo();
       if (r?.ok) say("已复制到 " + (r.dir || "") + "（" + (r.files || 0) + " 个文件）");

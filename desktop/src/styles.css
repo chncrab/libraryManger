@@ -40,7 +40,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  :root {
+  :root:not([data-motion-pref="0"]) {
     --dur-fast: 1ms;
     --dur-base: 1ms;
     --dur-slow: 1ms;
@@ -2685,11 +2685,26 @@ select.vp-in { flex: 0 1 180px; }
 .sertable td.sertable-num { color: var(--fg2); font-variant-numeric: tabular-nums; }
 
 @media (prefers-reduced-motion: reduce) {
-  .card:hover, .scard:hover, .vt-plus:hover { transform: none; }
-  .toolbar .chip, .grid, .sgrid, .table,
-  .ctx, .mp-pop, .sort-pop, .book-search-options, .tpanel,
-  .toast, .mask.on, .drawer.on .db > *,
-  .bpick, .cfm, .cadmin, .csrch, .cbatch { animation: none; }
+  :root:not([data-motion-pref="0"]) .card:hover,
+  :root:not([data-motion-pref="0"]) .scard:hover,
+  :root:not([data-motion-pref="0"]) .vt-plus:hover { transform: none; }
+  :root:not([data-motion-pref="0"]) .toolbar .chip,
+  :root:not([data-motion-pref="0"]) .grid,
+  :root:not([data-motion-pref="0"]) .sgrid,
+  :root:not([data-motion-pref="0"]) .table,
+  :root:not([data-motion-pref="0"]) .ctx,
+  :root:not([data-motion-pref="0"]) .mp-pop,
+  :root:not([data-motion-pref="0"]) .sort-pop,
+  :root:not([data-motion-pref="0"]) .book-search-options,
+  :root:not([data-motion-pref="0"]) .tpanel,
+  :root:not([data-motion-pref="0"]) .toast,
+  :root:not([data-motion-pref="0"]) .mask.on,
+  :root:not([data-motion-pref="0"]) .drawer.on .db > *,
+  :root:not([data-motion-pref="0"]) .bpick,
+  :root:not([data-motion-pref="0"]) .cfm,
+  :root:not([data-motion-pref="0"]) .cadmin,
+  :root:not([data-motion-pref="0"]) .csrch,
+  :root:not([data-motion-pref="0"]) .cbatch { animation: none; }
 }
 [data-reduce-motion] .card:hover,
 [data-reduce-motion] .scard:hover,

@@ -1017,10 +1017,10 @@ button.rd-cal-hover-card:focus-visible {
 
 /* 减少动态效果：封面进出与悬停抬起都直接到位 */
 @media (prefers-reduced-motion: reduce) {
-  .rd-hcover,
-  .rd-hcover-more,
-  .rd-hcover-face { transition: none; }
-  .rd-hpanel { animation: none; }
+  :root:not([data-motion-pref="0"]) .rd-hcover,
+  :root:not([data-motion-pref="0"]) .rd-hcover-more,
+  :root:not([data-motion-pref="0"]) .rd-hcover-face { transition: none; }
+  :root:not([data-motion-pref="0"]) .rd-hpanel { animation: none; }
 }
 [data-reduce-motion] .rd-hcover,
 [data-reduce-motion] .rd-hcover-more,
