@@ -104,7 +104,7 @@ export default function NewBookDrawer({ initial, fields, cats, onSave, onClose }
         </div>
         <div className="cad-foot new-book-actions">
           <button className="mini" type="button" onClick={cancel} disabled={busy}>取消</button>
-          <button className="mini" type="button" onClick={() => void save()} disabled={busy}>保存</button>
+          <button className="mini primary" type="button" onClick={() => void save()} disabled={busy}>保存</button>
         </div>
       </aside>
     </>

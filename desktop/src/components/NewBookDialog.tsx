@@ -115,7 +115,7 @@ export default function NewBookDialog({ onClose, loadOptions, onCreate }: Props)
           </div>
           <div className="cad-foot vp-foot">
             <button type="button" className="mini" onClick={onClose} disabled={busy}>取消</button>
-            <button className="mini" type="submit" disabled={busy || (needsTarget && !target)}>创建书目</button>
+            <button className="mini primary" type="submit" disabled={busy || (needsTarget && !target)}>创建书目</button>
           </div>
         </form>
       </div>

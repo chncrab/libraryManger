@@ -128,7 +128,7 @@ export default function ReviewAssociationDialog({ title, initialKind, onConfirm,
           {error ? <span className="rv-association-error" role="alert">{error}</span> : null}
           <span className="spacer" />
           <button type="button" className="mini" onClick={close} disabled={busy}>取消</button>
-          <button type="submit" className="mini" disabled={!selected || busy}>{busy ? "关联中…" : "确认关联"}</button>
+          <button type="submit" className="mini primary" disabled={!selected || busy}>{busy ? "关联中…" : "确认关联"}</button>
         </div>
       </form>
     </>

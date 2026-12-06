@@ -1209,10 +1209,10 @@ export default function App({ startupError, onStartupReady }: { startupError: st
       </div>
       {(unit === "series" ? seriesLoading : loading) ? <span>读取中…</span> : null}
       <div className="toolbar-actions">
-        <button type="button" className="mini xs" onClick={clearFilters} disabled={!tempDirty}>清除条件</button>
+        <button type="button" className="mini" onClick={clearFilters} disabled={!tempDirty}>清除条件</button>
         <SortAdd sorts={currentSorts} onChange={changeSorts} sortables={availableSorts}
           defaultDir={unit === "series" ? seriesSortDirection : undefined} />
-        <button className={"mini xs" + (advCount ? " on" : "")} onClick={(e) => {
+        <button className={"mini" + (advCount ? " on" : "")} onClick={(e) => {
           anchor(e);
           setColOpen(false);
           setAdvOpen(!advOpen);
@@ -1220,7 +1220,7 @@ export default function App({ startupError, onStartupReady }: { startupError: st
           高级筛选{advCount ? "（" + advCount + "）" : ""}
         </button>
         {layout === "table" && unit === "book" ? (
-          <button className={"mini xs" + (hidden.length ? " on" : "")} onClick={(e) => {
+          <button className={"mini" + (hidden.length ? " on" : "")} onClick={(e) => {
             anchor(e);
             setAdvOpen(false);
             setColOpen(!colOpen);
@@ -1228,7 +1228,7 @@ export default function App({ startupError, onStartupReady }: { startupError: st
             列设置{hidden.length ? "（隐藏 " + hidden.length + "）" : ""}
           </button>
         ) : null}
-        <button className="mini xs" onClick={() => void beginNewBook()} disabled={!fields.length}>新增书目</button>
+        <button className="mini primary" onClick={() => void beginNewBook()} disabled={!fields.length}>新增书目</button>
       </div>
     </div>
   );
@@ -1393,11 +1393,11 @@ export default function App({ startupError, onStartupReady }: { startupError: st
                       之前整理好的库放在别处，用「切换书库」指过去；手里只有散的书评，把 md 导进来。
                     </div>
                     <div className="eg-acts">
-                      <button className="mini" onClick={() => pickMore("switch")}>
+                      <button className="mini primary" onClick={() => pickMore("switch")}>
                         切换书库…
                       </button>
                       <button
-                        className="mini xs"
+                        className="mini"
                         onClick={async () => {
                           const r = await api.importReviewFiles();
                           if (r) {
@@ -1408,7 +1408,7 @@ export default function App({ startupError, onStartupReady }: { startupError: st
                       >
                         导入书评 Markdown…
                       </button>
-                      <button className="mini xs" onClick={() => api.revealLibrary()}>
+                      <button className="mini" onClick={() => api.revealLibrary()}>
                         打开书库文件夹
                       </button>
                     </div>

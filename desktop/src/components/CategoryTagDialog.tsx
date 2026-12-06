@@ -63,7 +63,7 @@ export default function CategoryTagDialog({ tag, onClose, onSaved }: Props) {
           </div>
           <div className="cad-foot vp-foot">
             <button type="button" className="mini" onClick={onClose} disabled={busy}>取消</button>
-            <button type="submit" className="mini" disabled={busy}>保存</button>
+            <button type="submit" className="mini primary" disabled={busy}>保存</button>
           </div>
         </form>
       </div>

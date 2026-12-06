@@ -4,15 +4,16 @@
 .rv-more-prefs label { display: flex; flex-direction: column; gap: 3px; color: var(--fg2); }
 .rv-more-prefs select {
   min-width: 0;
-  height: 26px;
-  padding: 0 6px;
-  background: var(--surface-sunken);
+  height: 28px;
+  padding: 0 8px;
+  background: var(--ctrl-bg);
   color: var(--fg);
-  border: 1px solid var(--line2);
-  border-radius: var(--r-md);
+  border: 1px solid var(--ctrl-border);
+  border-radius: var(--ctrl-r);
+  box-shadow: var(--ctrl-shadow);
 }
 .rv-more-actions { border-top: 1px solid var(--line); margin-top: 5px; padding-top: 8px; gap: 5px; }
-.rv-more-actions .mini { width: 100%; padding-inline: 8px; text-align: left; white-space: normal; }
+.rv-more-actions .mini { width: 100%; padding-inline: 10px; justify-content: flex-start; text-align: left; white-space: normal; }
 .rv-more-sep { border: 0; border-top: 1px solid var(--line); margin: 3px 0 7px; }
 .rvlib .rvs-h { flex-wrap: wrap; }
 

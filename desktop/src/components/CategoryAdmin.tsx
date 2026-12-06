@@ -210,7 +210,7 @@ export default function CategoryAdmin({ onClose, onChanged }: Props) {
         </div>
         <div className="cad-foot">
           <button className="mini" onClick={onClose} disabled={busy}>取消</button>
-          <button className="mini" onClick={() => void save()} disabled={busy || !expected}>保存</button>
+          <button className="mini primary" onClick={() => void save()} disabled={busy || !expected}>保存</button>
         </div>
       </div>
     </>

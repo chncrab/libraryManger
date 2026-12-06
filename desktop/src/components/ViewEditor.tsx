@@ -284,7 +284,7 @@ export default function ViewEditor({ initial, cats, onCancel, onSave }: Props) {
           </div>
 
           <div className="cad-foot vp-foot">
-            <button className="mini" type="submit" disabled={busy}>
+            <button className="mini primary" type="submit" disabled={busy}>
               {busy ? "保存中…" : "保存"}
             </button>
             <button className="mini" type="button" onClick={onCancel} disabled={busy}>

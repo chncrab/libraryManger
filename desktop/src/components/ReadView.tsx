@@ -346,7 +346,7 @@ export default function ReadView({ ver, onPick }: Props) {
           {error ? (
             <span className="rd-error">
               {error}
-              <button className="mini xs" onClick={() => setReload((n) => n + 1)}>
+              <button className="mini" onClick={() => setReload((n) => n + 1)}>
                 重试
               </button>
             </span>
@@ -394,7 +394,7 @@ export default function ReadView({ ver, onPick }: Props) {
                     onChange={(y) => setYear("to", y)}
                     title={"到哪一年止，最晚 " + yearHi}
                   />
-                  <button className="mini xs" onClick={resetRange} title={"回到 " + yearLo + " – " + yearHi}>
+                  <button className="mini" onClick={resetRange} title={"回到 " + yearLo + " – " + yearHi}>
                     重置
                   </button>
                 </div>
@@ -413,7 +413,7 @@ export default function ReadView({ ver, onPick }: Props) {
                     onChange={(e) => gotoDate(e.target.value)}
                   />
                   <button
-                    className="mini xs"
+                    className="mini icon-sq"
                     onClick={() => viewRef.current?.zoomBy(0.8)}
                     title="缩小"
                     aria-label="缩小"
@@ -421,7 +421,7 @@ export default function ReadView({ ver, onPick }: Props) {
                     −
                   </button>
                   <button
-                    className="mini xs"
+                    className="mini icon-sq"
                     onClick={() => viewRef.current?.zoomBy(1.25)}
                     title="放大"
                     aria-label="放大"
@@ -449,12 +449,12 @@ export default function ReadView({ ver, onPick }: Props) {
               </div>
             ) : null}
 
-            <button className="mini xs rd-today" onClick={goToday} title="回到今天">
+            <button className="mini rd-today" onClick={goToday} title="回到今天">
               今天
             </button>
 
             <button
-              className="mini xs rd-to-cal"
+              className="mini rd-to-cal"
               onClick={() => {
                 if (mode === "calendar") {
                   /* 只有从日历回时间线才扩年份区间，保证目标日真的在轴里 */

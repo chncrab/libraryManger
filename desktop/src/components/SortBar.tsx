@@ -112,7 +112,7 @@ export function SortAdd({
 
   return (
     <div className="sort-add">
-      <button ref={btn} className="mini xs" onClick={toggle} title="再加一个排序条件">
+      <button ref={btn} className="mini" onClick={toggle} title="再加一个排序条件">
         ＋排序
       </button>
       {open ? (

@@ -890,7 +890,7 @@ export default function ReviewLib({
     <div className={"rvlib" + (dragging ? " rvlib-dragging" : "")}>
       <aside className="rvs" style={{ width: asideW }}>
         <div className="rvs-h">
-          <button className="mini" onClick={addNew} title="新建一篇空书评，写完再挂到书上">
+          <button className="mini primary" onClick={addNew} title="新建一篇空书评，写完再挂到书上">
             新增
           </button>
           <button className="mini" aria-expanded={!!sortMenu} onClick={(e) => {
@@ -997,7 +997,7 @@ export default function ReviewLib({
               )}
               {editing ? (
                 <>
-                  <button className="mini" onClick={saveNow} disabled={saving} title="立刻保存，并把这篇写成书评文件夹里的 md">
+                  <button className="mini primary" onClick={saveNow} disabled={saving} title="立刻保存，并把这篇写成书评文件夹里的 md">
                     保存
                   </button>
                   <button
@@ -1146,7 +1146,7 @@ export default function ReviewLib({
             </div>
             <div className="cad-foot vp-foot">
               <button type="button" className="mini" disabled={!!busy} onClick={() => setRename(null)}>取消</button>
-              <button type="submit" className="mini" disabled={!!busy}>更名</button>
+              <button type="submit" className="mini primary" disabled={!!busy}>更名</button>
             </div>
           </form>
         </>

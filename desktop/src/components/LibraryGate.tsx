@@ -55,10 +55,10 @@ export default function LibraryGate({ onOpened, initialMessage = "" }: { onOpene
         </div>
 
         <div className="gate-acts">
-          <button className="mini gate-main" onClick={choose} disabled={!!busy}>
+          <button className="mini primary" onClick={choose} disabled={!!busy}>
             选择书库文件夹…
           </button>
-          <button className="mini xs" onClick={useDefault} disabled={!!busy}>
+          <button className="mini" onClick={useDefault} disabled={!!busy}>
             在文档里新建「我的书库」
           </button>
         </div>

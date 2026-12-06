@@ -599,14 +599,14 @@ const ReadFeed = forwardRef<ReadTimelineHandle, Props>(function ReadFeed(
             </span>
           </div>
           <div className="rd-vcontrols">
-            <button className="mini xs" onClick={() => moveMonth(-1)} disabled={month <= loMonth} title="上个月">
+            <button className="mini" onClick={() => moveMonth(-1)} disabled={month <= loMonth} title="上个月">
               上月
             </button>
-            <button className="mini xs" onClick={() => moveMonth(1)} disabled={month >= hiMonth} title="下个月">
+            <button className="mini" onClick={() => moveMonth(1)} disabled={month >= hiMonth} title="下个月">
               下月
             </button>
             {!monthRecorded ? (
-              <button className="mini xs" onClick={jumpRecorded} title="跳到最近有记录的月份">
+              <button className="mini" onClick={jumpRecorded} title="跳到最近有记录的月份">
                 最近有记录
               </button>
             ) : null}

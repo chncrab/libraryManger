@@ -504,7 +504,7 @@ export default function ReadCalendar({ list, focusDay, today, onFocusDay, onPick
           {mode === "month" ? (
             <>
               <button
-                className="mini xs"
+                className="mini"
                 disabled={atMinMonth}
                 onClick={() => shiftMonth(-1)}
                 title="上一个月"
@@ -530,7 +530,7 @@ export default function ReadCalendar({ list, focusDay, today, onFocusDay, onPick
                 </select>
               </label>
               <button
-                className="mini xs"
+                className="mini"
                 disabled={atMaxMonth}
                 onClick={() => shiftMonth(1)}
                 title="下一个月"
@@ -555,7 +555,7 @@ export default function ReadCalendar({ list, focusDay, today, onFocusDay, onPick
           ) : (
             <>
               <button
-                className="mini xs"
+                className="mini"
                 disabled={year <= yearLo}
                 onClick={() => jumpYear(year - 1)}
                 title="上一年"
@@ -577,7 +577,7 @@ export default function ReadCalendar({ list, focusDay, today, onFocusDay, onPick
                 </select>
               </label>
               <button
-                className="mini xs"
+                className="mini"
                 disabled={year >= currentYear}
                 onClick={() => jumpYear(year + 1)}
                 title="下一年"

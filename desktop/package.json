@@ -1,6 +1,6 @@
 {
   "name": "booklib",
-  "version": "0.3.0b",
+  "version": "0.3.1",
   "private": true,
   "license": "GPL-3.0-only",
   "description": "私人藏书管理",
