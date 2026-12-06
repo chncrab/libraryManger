@@ -8,8 +8,8 @@ interface Props {
   onClose: () => void;
 }
 
-/** 缩放档位相对「适应窗口」那一档算，1 就是铺满可用区域 */
-const MIN_ZOOM = 0.3;
+/** 缩放档位相对「适应窗口」那一档算，默认以原尺寸（scale = 1）居中打开 */
+const MIN_ZOOM = 0.1;
 const MAX_ZOOM = 12;
 /** 拖到极限时至少留这么多像素在窗口里，免得图被拖丢 */
 const KEEP = 48;
@@ -30,9 +30,8 @@ interface View {
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
 
 /**
- * 封面大图。点详情里的封面打开，滚轮在光标处缩放，按住拖动平移，
- * 双击在适应窗口与原始尺寸之间来回。放大倍数一律以「适应窗口」为 1，
- * 所以窗口大小一变，图还是铺满，不用重新调。
+ * 封面大图。点详情里的封面打开，默认按原尺寸居中显示，滚轮在光标处缩放，
+ * 按住拖动平移，双击在原尺寸与适应窗口之间来回。
  */
 export default function CoverViewer({ src, title, onClose }: Props) {
   const boxRef = useRef<HTMLDivElement>(null);
@@ -69,11 +68,17 @@ export default function CoverViewer({ src, title, onClose }: Props) {
     setView({ fit: measure(), zoom: 1, x: 0, y: 0 });
   }, [measure]);
 
+  const original = useCallback(() => {
+    const fit = measure();
+    setView({ fit, zoom: clamp(1 / fit, MIN_ZOOM, Math.max(MAX_ZOOM, 1 / fit)), x: 0, y: 0 });
+  }, [measure]);
+
   /* 以窗口中心为原点缩放一份，cx cy 是光标相对中心的偏移 */
   const zoomAt = useCallback(
     (factor: number, cx: number, cy: number) => {
       setView((v) => {
-        const zoom = clamp(v.zoom * factor, MIN_ZOOM, MAX_ZOOM);
+        const maxZoom = Math.max(MAX_ZOOM, 1 / v.fit);
+        const zoom = clamp(v.zoom * factor, MIN_ZOOM, maxZoom);
         const k = zoom / v.zoom;
         const p = clampPos(cx - (cx - v.x) * k, cy - (cy - v.y) * k, v.fit, zoom);
         return { fit: v.fit, zoom, ...p };
@@ -81,13 +86,6 @@ export default function CoverViewer({ src, title, onClose }: Props) {
     },
     [clampPos]
   );
-
-  const boxCenter = () => {
-    const box = boxRef.current;
-    if (!box) return { cx: 0, cy: 0 };
-    const r = box.getBoundingClientRect();
-    return { cx: r.width / 2, cy: r.height / 2 };
-  };
 
   /* 滚轮缩放要 preventDefault，只能挂原生监听 */
   useEffect(() => {
@@ -104,13 +102,15 @@ export default function CoverViewer({ src, title, onClose }: Props) {
     return () => box.removeEventListener("wheel", onWheel);
   }, [zoomAt]);
 
-  /* 窗口尺寸变了重算适应比例，当前倍数保留 */
+  /* 窗口尺寸变了重算适应比例，保持当前显示比例与中心钳位 */
   useEffect(() => {
     const onResize = () => {
       setView((v) => {
         const fit = measure();
-        const p = clampPos(v.x, v.y, fit, v.zoom);
-        return { ...v, fit, ...p };
+        const curScale = v.fit * v.zoom;
+        const zoom = clamp(curScale / fit, MIN_ZOOM, Math.max(MAX_ZOOM, curScale / fit));
+        const p = clampPos(v.x, v.y, fit, zoom);
+        return { fit, zoom, ...p };
       });
     };
     window.addEventListener("resize", onResize);
@@ -176,22 +176,16 @@ export default function CoverViewer({ src, title, onClose }: Props) {
         drag.current = null;
         setMoving(false);
       }}
-      /* 双击：没放大过就跳到原始尺寸，放大过就收回适应窗口 */
+      /* 双击：当前是原尺寸就适应窗口，否则回到原尺寸并居中 */
       onDoubleClick={(e) => {
         if ((e.target as HTMLElement).closest(".cvw-h, .cvw-bar")) return;
-        const r = e.currentTarget.getBoundingClientRect();
-        if (view.zoom > 1.02) fill();
-        else
-          zoomAt(
-            1 / view.zoom / view.fit,
-            e.clientX - r.left - r.width / 2,
-            e.clientY - r.top - r.height / 2
-          );
+        if (Math.abs(scale - 1) <= 0.02) fill();
+        else original();
       }}
     >
       <div className="cvw-h">
         <span className="cvw-t">{title}</span>
-        <span className="cvw-hint">滚轮缩放，拖动移动，双击看原尺寸，点图外关闭</span>
+        <span className="cvw-hint">滚轮缩放，拖动移动，双击切换大小，点图外关闭</span>
         <span className="spacer" />
         <button className="xbtn" onClick={onClose} title="关闭（Esc）" aria-label="关闭">
           ×
@@ -205,12 +199,15 @@ export default function CoverViewer({ src, title, onClose }: Props) {
         src={src}
         alt=""
         draggable={false}
-        style={{ transform: `translate(-50%, -50%) translate(${view.x}px, ${view.y}px) scale(${scale})` }}
+        style={{
+          opacity: ready ? 1 : 0,
+          transform: `translate(-50%, -50%) translate(${view.x}px, ${view.y}px) scale(${scale})`
+        }}
         onLoad={(e) => {
           const im = e.currentTarget;
           nat.current = { w: im.naturalWidth || 1, h: im.naturalHeight || 1 };
           setReady(true);
-          fill();
+          original();
         }}
       />
 
@@ -226,11 +223,8 @@ export default function CoverViewer({ src, title, onClose }: Props) {
         </button>
         <button
           className="mini"
-          title="按图片原始像素显示"
-          onClick={() => {
-            const { cx, cy } = boxCenter();
-            zoomAt(1 / scale, cx, cy);
-          }}
+          title="按图片原始像素居中显示"
+          onClick={original}
         >
           原尺寸
         </button>

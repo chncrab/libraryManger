@@ -27,9 +27,9 @@ const OPEN_EVENT = "review-cover-open";
 const EDGE = 8;
 const OFFSET_X = 16;
 const OFFSET_Y = 14;
-const GAP = 12;
-const PAD = 18;
-const TITLE_H = 22;
+const GAP = 10;
+const PAD = 0;
+const TITLE_H = 0;
 const MAX_THUMB = 180;
 const ASPECT = 245 / 180;
 
@@ -92,6 +92,7 @@ export default function ReviewCoverLink({ title, bookId, seriesId, onOpenBook }:
   const [expandedSeries, setExpandedSeries] = useState<number | null>(null);
   const [books, setBooks] = useState<BookRow[] | null>(null);
   const [activeBook, setActiveBook] = useState<string | null>(null);
+  const [brokenCovers, setBrokenCovers] = useState<Record<string, boolean>>({});
   const [viewport, setViewport] = useState(() => ({ w: window.innerWidth, h: window.innerHeight }));
   const gallery = seriesId ?? expandedSeries;
 
@@ -103,6 +104,7 @@ export default function ReviewCoverLink({ title, bookId, seriesId, onOpenBook }:
     setExpandedSeries(null);
     setBooks(null);
     setActiveBook(null);
+    setBrokenCovers({});
   }, []);
 
   const openPopup = useCallback(() => {
@@ -196,9 +198,14 @@ export default function ReviewCoverLink({ title, bookId, seriesId, onOpenBook }:
     };
     place();
     if (pinned && placement.current !== "pinned") placement.current = "pinned";
+    const ro = typeof ResizeObserver !== "undefined" && popup.current
+      ? new ResizeObserver(() => place())
+      : null;
+    if (ro && popup.current) ro.observe(popup.current);
     window.addEventListener("resize", place);
     window.addEventListener("scroll", onScroll, true);
     return () => {
+      ro?.disconnect();
       window.removeEventListener("resize", place);
       window.removeEventListener("scroll", onScroll, true);
     };
@@ -288,10 +295,7 @@ export default function ReviewCoverLink({ title, bookId, seriesId, onOpenBook }:
     "--rv-cols": String(layout.cols),
     "--rv-thumb-w": layout.thumbW + "px",
     "--rv-thumb-h": layout.thumbH + "px",
-    "--rv-gallery-gap": GAP * layout.spacing + "px",
-    "--rv-gallery-pad": PAD * layout.spacing + "px",
-    "--rv-title-gap": 6 * layout.spacing + "px",
-    "--rv-title-h": 16 * layout.spacing + "px"
+    "--rv-gallery-gap": GAP * layout.spacing + "px"
   } as CSSProperties : undefined;
 
   return (
@@ -333,43 +337,46 @@ export default function ReviewCoverLink({ title, bookId, seriesId, onOpenBook }:
         >
           {books?.length ? (
             <div className="rv-cover-grid">
-              {books.map((book) => (
-                <button
-                  key={book.id}
-                  className={"rv-cover-item" + (activeBook === book.id ? " active" : "")}
-                  type="button"
-                  title={book.title}
-                  aria-label={"打开" + book.title + "详情"}
-                  onMouseEnter={() => setActiveBook(book.id)}
-                  onFocus={(event) => {
-                    setActiveBook(book.id);
-                    if (gallery == null && book.seriesId != null && event.currentTarget.matches(":focus-visible")) {
-                      setExpandedSeries(book.seriesId);
-                    }
-                  }}
-                  onClick={() => {
-                    close();
-                    onOpenBook(book.id);
-                  }}
-                >
-                  <span
-                    className="rv-cover-image"
-                    onMouseEnter={() => {
-                      if (gallery == null && book.seriesId != null) setExpandedSeries(book.seriesId);
+              {books.map((book) => {
+                const hasCover = Boolean(book.cover) && !brokenCovers[book.id];
+                return (
+                  <button
+                    key={book.id}
+                    className={"rv-cover-item" + (activeBook === book.id ? " active" : "")}
+                    type="button"
+                    title={book.title}
+                    aria-label={"打开" + book.title + "详情"}
+                    onMouseEnter={() => setActiveBook(book.id)}
+                    onFocus={(event) => {
+                      setActiveBook(book.id);
+                      if (gallery == null && book.seriesId != null && event.currentTarget.matches(":focus-visible")) {
+                        setExpandedSeries(book.seriesId);
+                      }
+                    }}
+                    onClick={() => {
+                      close();
+                      onOpenBook(book.id);
                     }}
                   >
-                    无封面
-                    {book.cover ? (
-                      <img
-                        src={coverUrl(book.cover, book.coverV)}
-                        alt={book.title + "封面"}
-                        onError={(event) => { event.currentTarget.hidden = true; }}
-                      />
-                    ) : null}
-                  </span>
-                  <span className="rv-cover-title">{book.title}</span>
-                </button>
-              ))}
+                    <span
+                      className={"rv-cover-image" + (hasCover ? " has-img" : " empty")}
+                      onMouseEnter={() => {
+                        if (gallery == null && book.seriesId != null) setExpandedSeries(book.seriesId);
+                      }}
+                    >
+                      {hasCover ? (
+                        <img
+                          src={coverUrl(book.cover!, book.coverV)}
+                          alt={book.title + "封面"}
+                          onError={() => setBrokenCovers((prev) => ({ ...prev, [book.id]: true }))}
+                        />
+                      ) : (
+                        "无封面"
+                      )}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           ) : (
             <span className="rv-cover-status" role="status">{books ? "未找到关联书目" : "加载封面…"}</span>
