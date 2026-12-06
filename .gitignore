@@ -30,6 +30,7 @@ release/
 # 工具、日志、系统垃圾
 # ============================================================
 .workbuddy/
+AGENTS.md
 *.log
 .DS_Store
 Thumbs.db
