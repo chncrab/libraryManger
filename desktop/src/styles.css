@@ -1781,7 +1781,7 @@ button {
   border-radius: 13px;
   touch-action: none;
 }
-.rd-nav.on { border-color: rgba(126, 168, 240, 0.45); }
+.rd-nav.on { border-color: color-mix(in srgb, var(--blue) 55%, transparent); }
 /* 条铺的是整条轴，从头到尾：金线全在 DOM 里，位置就是它在轴上的分位，
    条长与刻度都不随视野变。拖、缩只改蓝框那两个值，几百根线一根都不用重排 */
 .rd-nav-marks { position: absolute; inset: 0; overflow: hidden; border-radius: 11px; }
@@ -1814,10 +1814,10 @@ button {
   min-width: 6px;
   top: 0;
   bottom: 0;
-  background: linear-gradient(180deg, rgba(126, 168, 240, 0.26), rgba(126, 168, 240, 0.1));
-  border: 1px solid rgba(126, 168, 240, 0.72);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--blue) 26%, transparent), color-mix(in srgb, var(--blue) 10%, transparent));
+  border: 1px solid color-mix(in srgb, var(--blue) 75%, transparent);
   border-radius: 0;
-  box-shadow: 0 0 8px rgba(126, 168, 240, 0.2);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--blue) 22%, transparent);
   cursor: grab;
 }
 .rd-nav-thumb::before,
@@ -1827,15 +1827,15 @@ button {
   top: 0;
   bottom: 0;
   width: 2px;
-  background: rgba(158, 194, 245, 0.8);
+  background: color-mix(in srgb, var(--blue) 85%, transparent);
   pointer-events: none;
 }
 .rd-nav-thumb::before { left: 0; }
 .rd-nav-thumb::after { right: 0; }
 .rd-nav:active .rd-nav-thumb {
   cursor: grabbing;
-  background: linear-gradient(180deg, rgba(126, 168, 240, 0.38), rgba(126, 168, 240, 0.18));
-  border-color: rgba(168, 200, 250, 0.95);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--blue) 38%, transparent), color-mix(in srgb, var(--blue) 18%, transparent));
+  border-color: var(--blue);
 }
 /* 年份字：一年一枚按钮，居中挂在年段正下方。点一下把那一年摆到正中。
    挤到写不下时由组件挑着写，这里只管样式 */
@@ -1872,10 +1872,10 @@ button {
   line-height: 1.25;
   white-space: nowrap;
   color: var(--fg);
-  background: var(--bg2);
+  background: var(--surface-raised);
   border: 1px solid color-mix(in srgb, var(--acc2) 32%, transparent);
-  border-radius: 6px;
-  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.45);
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow-2);
   pointer-events: none;
   z-index: 9;
 }

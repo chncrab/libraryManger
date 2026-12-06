@@ -533,6 +533,13 @@ async function main() {
           const b = [...document.querySelectorAll(".rd-mode button")].find((x) => x.textContent.trim() === "日历");
           if (b) b.click();
         });
+        await wait(300);
+        await run(() => {
+          const prev = [...document.querySelectorAll(".rd-cal-yearbar button")].find(
+            (x) => x.textContent.includes("上月") && !x.disabled
+          );
+          if (prev) prev.click();
+        });
       });
       await snap(theme, 1440, "11-read-h", async (s) => {
         await run(() => {
@@ -556,6 +563,15 @@ async function main() {
           return true;
         });
         if (!ok) warns.push(`WARN ${s}: 找不到「竖排」按钮`);
+        else {
+          await wait(300);
+          await run(() => {
+            const btn = [...document.querySelectorAll(".rd-vcontrols button, .rd-vempty button")].find((x) =>
+              x.textContent.includes("最近有记录")
+            );
+            if (btn) btn.click();
+          });
+        }
       });
 
       await call("Emulation.setDeviceMetricsOverride", { width: 1040, height: 700, deviceScaleFactor: 1, mobile: false });
