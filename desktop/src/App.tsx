@@ -66,13 +66,16 @@ interface TempState {
   qNow: string;
   filter: FilterState;
   adv: AdvFilter;
+  /** 暂时隐藏的旧版高级筛选键，组规则的隐藏记在规则自己的 paused 上 */
+  pausedAdv: string[];
 }
 
 const makeTemp = (): TempState => ({
   q: "",
   qNow: "",
   filter: { ...EMPTY_FILTER },
-  adv: { ...EMPTY_ADV, fvals: [] }
+  adv: { ...EMPTY_ADV, fvals: [] },
+  pausedAdv: []
 });
 
 const EMPTY_TEMP = makeTemp();
@@ -399,20 +402,67 @@ export default function App({ startupError, onStartupReady }: { startupError: st
     });
   };
 
-  const setAdv = (a: AdvFilter) => setTemp({ adv: a });
+  const setAdv = (a: AdvFilter) => {
+    const id = viewId;
+    setTemps((prev) => {
+      const cur = prev[id] || makeTemp();
+      const pausedAdv = cur.pausedAdv.filter((key) => {
+        if (key === "rmin") return a.ratingMin != null;
+        if (key === "rmax") return a.ratingMax != null;
+        if (key === "yfrom") return a.yearFrom != null;
+        if (key === "yto") return a.yearTo != null;
+        if (key === "hasrv") return a.hasReview !== null;
+        if (key === "note") return !!a.note.trim();
+        if (key.startsWith("fv-")) return (a.fvals || []).some((fv) => "fv-" + fv.key === key);
+        return false;
+      });
+      return { ...prev, [id]: { ...cur, adv: a, pausedAdv } };
+    });
+  };
+  const toggleAdvPausedKey = (key: string) => {
+    const cur = temp.pausedAdv;
+    setTemp({ pausedAdv: cur.includes(key) ? cur.filter((x) => x !== key) : [...cur, key] });
+  };
+  const toggleRulePaused = (index: number) => {
+    const group = temp.adv.group;
+    if (!group) return;
+    setAdv({
+      ...temp.adv,
+      group: {
+        ...group,
+        rules: group.rules.map((rule, i) => (i === index ? { ...rule, paused: !rule.paused } : rule))
+      }
+    });
+  };
 
-  const clearFilters = () => setTemp({ filter: { ...EMPTY_FILTER }, adv: { ...EMPTY_ADV, fvals: [] } });
+  const clearFilters = () => setTemp({ filter: { ...EMPTY_FILTER }, adv: { ...EMPTY_ADV, fvals: [] }, pausedAdv: [] });
   const clearSearch = () => setTemp({ q: "", qNow: "" });
 
   const activeCategories = temp.filter.categories.filter((name) => !temp.filter.pausedCategories.includes(name));
   const includeCategories = activeCategories.filter((name) => !temp.filter.excludedCategories.includes(name));
   const excludeCategories = activeCategories.filter((name) => temp.filter.excludedCategories.includes(name));
+  const effectiveAdv: AdvFilter = {
+    ...temp.adv,
+    ratingMin: temp.pausedAdv.includes("rmin") ? null : temp.adv.ratingMin,
+    ratingMax: temp.pausedAdv.includes("rmax") ? null : temp.adv.ratingMax,
+    yearFrom: temp.pausedAdv.includes("yfrom") ? null : temp.adv.yearFrom,
+    yearTo: temp.pausedAdv.includes("yto") ? null : temp.adv.yearTo,
+    hasReview: temp.pausedAdv.includes("hasrv") ? null : temp.adv.hasReview,
+    note: temp.pausedAdv.includes("note") ? "" : temp.adv.note,
+    fvals: (temp.adv.fvals || []).filter((fv) => !temp.pausedAdv.includes("fv-" + fv.key)),
+    group: temp.adv.group
+      ? {
+          join: temp.adv.group.join,
+          rules: temp.adv.group.rules.filter((rule) => !rule.paused).map(({ paused: _paused, ...rule }) => rule)
+        }
+      : undefined
+  };
 
   const presetKey = JSON.stringify(currentView.filter);
-  const tempKey = JSON.stringify({ q: temp.qNow, filter: temp.filter, adv: temp.adv });
+  const tempKey = JSON.stringify({ q: temp.qNow, filter: temp.filter, adv: effectiveAdv });
   const bookKey = page + "|" + viewId + "|" + unit + "|" + presetKey + "|" + tempKey + "|" + JSON.stringify(sorts);
   const seriesKey = page + "|" + viewId + "|" + unit + "|" + presetKey + "|" + tempKey;
-  const newRowsKey = JSON.stringify([info?.libraryRoot, viewId, layout, currentView.filter, temp.q, temp.filter, temp.adv]);
+  const newRowsKey = JSON.stringify([info?.libraryRoot, viewId, layout, currentView.filter, temp.q, temp.filter, effectiveAdv]);
   const pinned = layout === "table" && newRows?.key === newRowsKey ? newRows.rows : [];
 
   /* 旧 key 的 rows/total 一律不画，避免切视图后的那一帧还挂着上一批书 */
@@ -436,8 +486,8 @@ export default function App({ startupError, onStartupReady }: { startupError: st
       decades: temp.filter.decades.length ? temp.filter.decades : undefined,
       seriesId: temp.filter.seriesId,
       sorts,
-      adv: temp.adv,
-      fvals: temp.adv.fvals || [],
+      adv: effectiveAdv,
+      fvals: effectiveAdv.fvals || [],
       offset: offset || undefined,
       limit
     };
@@ -456,8 +506,8 @@ export default function App({ startupError, onStartupReady }: { startupError: st
       read: temp.filter.read !== "all" ? temp.filter.read : undefined,
       states: temp.filter.states.length ? temp.filter.states : undefined,
       decades: temp.filter.decades.length ? temp.filter.decades : undefined,
-      adv: temp.adv,
-      fvals: temp.adv.fvals || []
+      adv: effectiveAdv,
+      fvals: effectiveAdv.fvals || []
     };
   };
 
@@ -756,7 +806,7 @@ export default function App({ startupError, onStartupReady }: { startupError: st
   };
 
   const beginNewBook = async () => {
-    const draft = newBookDefaults(preset, temp.filter, temp.adv, fields, includeCategories, facets?.series);
+    const draft = newBookDefaults(preset, temp.filter, effectiveAdv, fields, includeCategories, facets?.series);
     setPicked([]);
     setSerPanel(null);
     if (layout === "shelf") {
@@ -845,7 +895,8 @@ export default function App({ startupError, onStartupReady }: { startupError: st
         q: "",
         qNow: "",
         filter: { ...EMPTY_FILTER, seriesId: s.id },
-        adv: { ...EMPTY_ADV, fvals: [] }
+        adv: { ...EMPTY_ADV, fvals: [] },
+        pausedAdv: []
       }
     }));
     setSerPanel(null);
@@ -1024,7 +1075,16 @@ export default function App({ startupError, onStartupReady }: { startupError: st
 
   const readLabel = (r: string) => ({ read: "已读", unread: "未读", rated: "有评分", all: "" } as Record<string, string>)[r] || "";
 
-  type Chip = { key: string; label: string; clear: () => void; preset?: boolean; category?: string };
+  type Chip = {
+    key: string;
+    label: string;
+    clear: () => void;
+    preset?: boolean;
+    category?: string;
+    advanced?: boolean;
+    paused?: boolean;
+    togglePause?: () => void;
+  };
   const chips: Chip[] = [];
   const preset = currentView.filter;
   for (const kw of preset.keywords)
@@ -1054,22 +1114,26 @@ export default function App({ startupError, onStartupReady }: { startupError: st
   }
   const advancedChipStart = chips.length;
   if (temp.adv.ratingMin != null)
-    chips.push({ key: "rmin", label: "评分 ≥ " + temp.adv.ratingMin, clear: () => setAdv({ ...temp.adv, ratingMin: null }) });
+    chips.push({ key: "rmin", label: "评分 ≥ " + temp.adv.ratingMin, advanced: true, paused: temp.pausedAdv.includes("rmin"), togglePause: () => toggleAdvPausedKey("rmin"), clear: () => setAdv({ ...temp.adv, ratingMin: null }) });
   if (temp.adv.ratingMax != null)
-    chips.push({ key: "rmax", label: "评分 ≤ " + temp.adv.ratingMax, clear: () => setAdv({ ...temp.adv, ratingMax: null }) });
+    chips.push({ key: "rmax", label: "评分 ≤ " + temp.adv.ratingMax, advanced: true, paused: temp.pausedAdv.includes("rmax"), togglePause: () => toggleAdvPausedKey("rmax"), clear: () => setAdv({ ...temp.adv, ratingMax: null }) });
   if (temp.adv.yearFrom != null)
-    chips.push({ key: "yfrom", label: "出版 ≥ " + temp.adv.yearFrom, clear: () => setAdv({ ...temp.adv, yearFrom: null }) });
+    chips.push({ key: "yfrom", label: "出版 ≥ " + temp.adv.yearFrom, advanced: true, paused: temp.pausedAdv.includes("yfrom"), togglePause: () => toggleAdvPausedKey("yfrom"), clear: () => setAdv({ ...temp.adv, yearFrom: null }) });
   if (temp.adv.yearTo != null)
-    chips.push({ key: "yto", label: "出版 ≤ " + temp.adv.yearTo, clear: () => setAdv({ ...temp.adv, yearTo: null }) });
+    chips.push({ key: "yto", label: "出版 ≤ " + temp.adv.yearTo, advanced: true, paused: temp.pausedAdv.includes("yto"), togglePause: () => toggleAdvPausedKey("yto"), clear: () => setAdv({ ...temp.adv, yearTo: null }) });
   if (temp.adv.hasReview !== null)
-    chips.push({ key: "hasrv", label: temp.adv.hasReview ? "有书评" : "没书评", clear: () => setAdv({ ...temp.adv, hasReview: null }) });
+    chips.push({ key: "hasrv", label: temp.adv.hasReview ? "有书评" : "没书评", advanced: true, paused: temp.pausedAdv.includes("hasrv"), togglePause: () => toggleAdvPausedKey("hasrv"), clear: () => setAdv({ ...temp.adv, hasReview: null }) });
   if (temp.adv.note.trim())
-    chips.push({ key: "note", label: "备注含 " + temp.adv.note.trim(), clear: () => setAdv({ ...temp.adv, note: "" }) });
+    chips.push({ key: "note", label: "备注含 " + temp.adv.note.trim(), advanced: true, paused: temp.pausedAdv.includes("note"), togglePause: () => toggleAdvPausedKey("note"), clear: () => setAdv({ ...temp.adv, note: "" }) });
   for (const fv of temp.adv.fvals || []) {
     const fd = fields.find((f) => f.key === fv.key);
+    const chipKey = "fv-" + fv.key;
     chips.push({
-      key: "fv-" + fv.key,
+      key: chipKey,
       label: (fd ? fd.label : fv.key) + " " + (fv.op === "between" ? (fv.a || "") + " 到 " + (fv.b || "") : fv.a || ""),
+      advanced: true,
+      paused: temp.pausedAdv.includes(chipKey),
+      togglePause: () => toggleAdvPausedKey(chipKey),
       clear: () => setAdv({ ...temp.adv, fvals: (temp.adv.fvals || []).filter((x) => x.key !== fv.key) })
     });
   }
@@ -1079,6 +1143,9 @@ export default function App({ startupError, onStartupReady }: { startupError: st
     chips.push({
       key: "rule-" + index,
       label: [fields.find((f) => f.key === rule.key)?.label || "出版年", FILTER_OPS[rule.op], rule.value].filter(Boolean).join(" "),
+      advanced: true,
+      paused: !!rule.paused,
+      togglePause: () => toggleRulePaused(index),
       clear: () => {
         const group = temp.adv.group;
         if (group) setAdv({ ...temp.adv, group: { ...group, rules: group.rules.filter((_, i) => i !== index) } });
@@ -1186,10 +1253,28 @@ export default function App({ startupError, onStartupReady }: { startupError: st
         </button>
       );
     }
+    if (chip.advanced) {
+      return (
+        <button
+          key={chip.key}
+          type="button"
+          className={"chip adv-chip" + (chip.paused ? " paused" : " on")}
+          aria-pressed={!chip.paused}
+          title="左键显示/隐藏，右键删除"
+          onClick={() => chip.togglePause?.()}
+          onContextMenu={(event) => {
+            event.preventDefault();
+            chip.clear();
+          }}
+        >
+          {chip.label}
+        </button>
+      );
+    }
     return (
       <span key={chip.key} className={"chip on" + (chip.preset ? " preset" : "")} onClick={chip.clear}
         title={chip.preset ? "点一下编辑视图的预设" : "点掉这个条件"}>
-        {chip.label} ×
+        {chip.preset ? chip.label : chip.label + " ×"}
       </span>
     );
   };

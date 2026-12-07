@@ -1,5 +1,6 @@
+import { useEffect, useState } from "react";
 import { EMPTY_ADV, type AdvFilter, type FieldDef } from "../../shared/types";
-import { FILTER_OPS, filterOpsFor, ruleHasValue, type BookFilterGroup, type BookFilterRule, type FilterOp } from "../../shared/filterRules";
+import { FILTER_OPS, filterOpsFor, isActiveBookRule, ruleHasValue, type BookFilterGroup, type BookFilterRule, type FilterOp } from "../../shared/filterRules";
 import { DEFAULT_HIDDEN } from "../columns";
 
 /** 工具栏下方浮出的面板，列设置与高级筛选共用外壳 */
@@ -81,6 +82,16 @@ export function ColumnPanel({
   );
 }
 
+function cloneAdv(adv: AdvFilter): AdvFilter {
+  return {
+    ...adv,
+    fvals: (adv.fvals || []).map((f) => ({ ...f })),
+    group: adv.group
+      ? { join: adv.group.join, rules: adv.group.rules.map((r) => ({ ...r })) }
+      : { join: "and", rules: [] }
+  };
+}
+
 export function AdvPanel({
   adv,
   fields,
@@ -96,14 +107,42 @@ export function AdvPanel({
   onClose: () => void;
   pos?: { x: number; y: number } | null;
 }) {
-  const group = adv.group || { join: "and" as const, rules: [] };
+  const [draft, setDraft] = useState<AdvFilter>(() => cloneAdv(adv));
+  useEffect(() => {
+    setDraft(cloneAdv(adv));
+  }, [adv]);
+
+  const group = draft.group || { join: "and" as const, rules: [] };
   const available = fields.filter((f) => !f.deletedAt && (f.builtin || f.filterable));
   const publish = available.find((f) => f.key === "publishDate");
   if (publish) available.push({ ...publish, key: "publishYear", label: "出版年", type: "number" });
-  const setGroup = (next: BookFilterGroup) => onChange({ ...adv, group: next });
-  const setRules = (rules: BookFilterRule[]) => setGroup({ ...group, rules });
-  const revise = (index: number, rule: BookFilterRule) =>
-    setRules(group.rules.map((entry, i) => i === index ? rule : entry));
+  const setGroup = (next: BookFilterGroup) => setDraft((prev) => ({ ...prev, group: next }));
+  const setRules = (rules: BookFilterRule[]) => setDraft((prev) => ({
+    ...prev,
+    group: { join: prev.group?.join || "and", rules }
+  }));
+  const revise = (index: number, rule: BookFilterRule) => {
+    const cleanRule: BookFilterRule = { key: rule.key, op: rule.op, value: rule.value };
+    setRules(group.rules.map((entry, i) => i === index ? cleanRule : entry));
+  };
+  const hasDraft =
+    group.rules.length > 0 ||
+    draft.ratingMin != null ||
+    draft.ratingMax != null ||
+    draft.yearFrom != null ||
+    draft.yearTo != null ||
+    draft.hasReview !== null ||
+    !!draft.note.trim() ||
+    (draft.fvals || []).length > 0;
+
+  const confirm = () => {
+    const rules = (draft.group?.rules || []).filter(isActiveBookRule);
+    onChange({
+      ...draft,
+      group: rules.length ? { join: group.join, rules } : undefined
+    });
+    onClose();
+  };
 
   return (
     <ToolPanel title="高级筛选" onClose={onClose} width={520} pos={pos}>
@@ -161,13 +200,16 @@ export function AdvPanel({
                 />
               )
             ) : <span className="spacer" />}
-            <button className="mini xs" aria-label={"删除条件" + suffix} onClick={() => setRules(group.rules.filter((_, i) => i !== index))}>×</button>
+            <button type="button" className="mini xs" aria-label={"删除条件" + suffix} onClick={() => setRules(group.rules.filter((_, i) => i !== index))}>×</button>
           </div>
         );
       })}
       <div className="tp-foot">
-        <button className="mini xs" onClick={() => setRules([...group.rules, { key: "", op: "contains" }])}>添加条件</button>
-        <button className="mini xs" disabled={!group.rules.length} onClick={() => onChange({ ...EMPTY_ADV })}>全部清空</button>
+        <button type="button" className="mini xs" onClick={() => setRules([...group.rules, { key: "", op: "contains" }])}>添加条件</button>
+        <button type="button" className="mini xs" disabled={!hasDraft} onClick={() => setDraft({ ...EMPTY_ADV, group: { join: group.join, rules: [] } })}>全部清空</button>
+        <span className="spacer" />
+        <button type="button" className="mini xs" onClick={onClose}>取消</button>
+        <button type="button" className="mini xs primary" onClick={confirm}>确认</button>
       </div>
     </ToolPanel>
   );

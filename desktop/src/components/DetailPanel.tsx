@@ -227,7 +227,7 @@ function Body({
             dragField.current = null;
             setOverField(null);
           }}
-        >||</span>
+        />
       </div>
     );
   };

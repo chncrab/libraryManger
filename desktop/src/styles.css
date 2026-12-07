@@ -226,15 +226,16 @@ button {
   background: var(--bg2);
 }
 .side h4 {
-  margin: 12px 12px 6px;
+  margin: 14px 12px 6px;
   font-family: var(--font-serif);
-  font-size: 11px;
-  font-weight: normal;
-  color: var(--fg3);
-  letter-spacing: 1px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg);
+  letter-spacing: 0.8px;
   border-bottom: 1px solid var(--line);
   padding-bottom: 5px;
 }
+.side > h4:first-child { margin-top: 4px; }
 .facet {
   position: relative;
   display: flex;
@@ -306,7 +307,7 @@ button {
 }
 .toolbar-actions { margin-left: auto; justify-content: flex-end; }
 .toolbar-divider { height: 16px; width: 1px; background: var(--line2); flex: none; }
-.category-chip.paused { color: var(--fg3); border-color: var(--line); background: var(--bg2); }
+.category-chip.paused, .adv-chip.paused { color: var(--fg3); border-color: var(--line); background: var(--bg2); box-shadow: none; }
 .category-chip.excluded.on { border-style: dashed; }
 .new-series-books { margin-bottom: 14px; }
 .new-book-actions { justify-content: flex-end; }
@@ -1147,9 +1148,11 @@ button {
 
 /* 分类按两级缩进。大分类当分组标题看，颜色更亮一点，小标签淡一档 */
 .facet.sub { padding-left: 26px; font-size: 11.5px; }
-.facet.grp { color: var(--fg); letter-spacing: 0.5px; }
-.facet.grp .n { color: var(--fg3); }
+.facet.grp { font-size: 12.5px; font-weight: 600; color: var(--fg); letter-spacing: 0.4px; }
+.facet.grp .mp-tag { font-size: 12px; font-weight: 600; }
+.facet.grp .n { color: var(--fg3); font-weight: normal; }
 .h4row { display: flex; align-items: center; gap: 6px; }
+.h4row .mini { margin-left: auto; font-weight: normal; }
 
 /* 分类管理弹层 */
 .cadmin {

@@ -19,6 +19,7 @@ export interface BookFilterRule {
   key: string;
   op: FilterOp;
   value?: string;
+  paused?: boolean;
 }
 
 export interface BookFilterGroup {

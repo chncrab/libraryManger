@@ -12,22 +12,28 @@
 .kv > div.detail-row { gap: 6px; }
 .detail-grip {
   order: -1;
+  position: relative;
   flex: none;
   width: 12px;
   align-self: stretch;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
   color: var(--fg3);
-  font-family: ui-monospace, Consolas, monospace;
-  font-size: 11px;
-  line-height: 1;
-  letter-spacing: -1px;
   cursor: grab;
   user-select: none;
   touch-action: none;
   opacity: 0.55;
 }
+.detail-grip::before,
+.detail-grip::after {
+  content: "";
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  width: 1.5px;
+  border-radius: 1px;
+  background: currentColor;
+}
+.detail-grip::before { left: 3px; }
+.detail-grip::after { right: 3px; }
 .detail-grip:hover,
 .detail-grip:focus-visible {
   color: var(--acc);
