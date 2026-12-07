@@ -37,8 +37,11 @@ const api: BooklibApi = {
   chooseLibrary: () => ipcRenderer.invoke("library:choose"),
   openLibrary: (root: string) => ipcRenderer.invoke("library:open", root),
   defaultLibrary: () => ipcRenderer.invoke("library:default"),
+  defaultLibraryPath: () => ipcRenderer.invoke("library:defaultPath"),
+  forgetRecentLibrary: (root: string) => ipcRenderer.invoke("library:forgetRecent", root),
   revealLibrary: () => ipcRenderer.invoke("library:reveal"),
   copyLibraryTo: () => ipcRenderer.invoke("library:copyTo"),
+  migrateLibrary: () => ipcRenderer.invoke("library:migrate"),
   onReviewsChanged: (cb: () => void) => {
     const fn = () => cb();
     ipcRenderer.on("library:reviews-changed", fn);
@@ -135,8 +138,10 @@ const api: BooklibApi = {
 
   backupDb: () => ipcRenderer.invoke("backup:now"),
   openBackupDir: () => ipcRenderer.invoke("backup:openDir"),
-  restoreDb: () => ipcRenderer.invoke("backup:restore"),
+  restoreDb: (filePath?: string) => ipcRenderer.invoke("backup:restore", filePath),
   autoBackups: () => ipcRenderer.invoke("backup:list"),
+  getAutoBackupConfig: () => ipcRenderer.invoke("backup:getConfig"),
+  setAutoBackupConfig: (patch: { enabled?: boolean; keep?: number }) => ipcRenderer.invoke("backup:setConfig", patch),
 
   dataInfo: () => ipcRenderer.invoke("data:info"),
 

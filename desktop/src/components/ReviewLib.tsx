@@ -816,19 +816,19 @@ export default function ReviewLib({
 
   const menuItems: CtxItem[] = [
     ...(cur ? [
-      { key: "assoc", label: "关联", disabled: dirBad },
-      ...(cur.bookId ? [{ key: "goto", label: "在书库中查看" }] : []),
-      { key: "exportOne", label: "导出当前 Markdown" },
-      { key: "del", label: "删除当前书评", danger: true, disabled: dirBad }
+      { key: "assoc", label: "关联书目", disabled: dirBad },
+      ...(cur.bookId ? [{ key: "goto", label: "定位至书库" }] : []),
+      { key: "exportOne", label: "导出当前文档…" },
+      { key: "del", label: "删除书评", danger: true, disabled: dirBad }
     ] : []),
-    { key: "renameAll", label: "批量更名", sep: !!cur, disabled: dirBad },
-    { key: "importFiles", label: "导入 Markdown 文件…" },
-    { key: "importFolder", label: "导入整个文件夹…" },
-    { key: "export", label: "导出书评文件夹…" },
-    { key: "openDir", label: "打开书评文件夹" },
-    { key: "fillFront", label: "补齐书评标签…", sep: true },
-    { key: "stripFront", label: "撤销标签" },
-    { key: "diag", label: "存储自检", sep: true }
+    { key: "renameAll", label: "规范文件命名…", sep: !!cur, disabled: dirBad },
+    { key: "importFiles", label: "导入文档…" },
+    { key: "importFolder", label: "导入目录…" },
+    { key: "export", label: "导出全部书评…" },
+    { key: "openDir", label: "打开书评目录" },
+    { key: "fillFront", label: "补全前置元数据…", sep: true },
+    { key: "stripFront", label: "移除前置元数据" },
+    { key: "diag", label: "存储诊断", sep: true }
   ];
 
   const pickMenu = async (k: string) => {
@@ -1171,8 +1171,8 @@ export default function ReviewLib({
 
       {stripAsk ? (
         <Confirm
-          text="把每篇 md 开头那块标签删掉？正文不动，删之前会先整目录备份一份。之后导入的新书评也不再自动加标签，想加回来点「补齐书评标签」。"
-          okText="撤掉"
+          text="将移除所有 Markdown 书评顶部的前置元数据（正文保留，执行前自动备份整目录）。后续导入新书评时也不再自动写入，如需恢复可在菜单中点击「补全前置元数据」。"
+          okText="确认移除"
           onOk={() => {
             setStripAsk(false);
             void afterSavingEdits(doStripFront);

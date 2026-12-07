@@ -277,7 +277,7 @@ await js("document.querySelector('.drawer.on .xbtn').click()");
 await wait(500);
 await clickText(".topbar .mini", "更多 ▾");
 await wait(400);
-const hasBatch = await clickText(".ctx-i", "批量找封面…");
+const hasBatch = await clickText(".ctx-i", "批量匹配封面…");
 await wait(800);
 const batchTitle = await js("(document.querySelector('.cbatch .cad-h h3')||{}).textContent||''");
 check("更多菜单里能打开批量", hasBatch && batchTitle === "批量找封面", batchTitle);

@@ -275,9 +275,9 @@ const frontCount = () =>
 await openMore();
 await wait(400);
 const menuTxt = await js("[...document.querySelectorAll('.ctx-i')].map((e) => e.textContent.trim()).join('|')");
-check("菜单里有补齐与撤销标签", menuTxt.includes("补齐书评标签") && menuTxt.includes("撤销标签"), menuTxt.slice(0, 60));
+check("菜单里有补全与移除元数据", menuTxt.includes("补全前置元数据") && menuTxt.includes("移除前置元数据"), menuTxt.slice(0, 60));
 
-await pickMenu("补齐书评标签");
+await pickMenu("补全前置元数据");
 await wait(2400);
 let fillToast = await js("(document.querySelector('.toast')||{}).textContent||''");
 if (!fillToast.includes("补标签")) {
@@ -302,7 +302,7 @@ check(
 /* 撤销要二次确认，确认之后开头那块没了，再补齐又回来 */
 await openMore();
 await wait(400);
-await pickMenu("撤销标签");
+await pickMenu("移除前置元数据");
 await wait(500);
 const stripCfm = await js("!!document.querySelector('.cfm')");
 check("撤销要二次确认", stripCfm === true);
@@ -315,7 +315,7 @@ check("撤销后文件开头没标签", frontAfterStrip === 0, frontAfterStrip +
 
 await openMore();
 await wait(400);
-await pickMenu("补齐书评标签");
+await pickMenu("补全前置元数据");
 await wait(2600);
 const frontBack = frontCount();
 check("再补又能加回来", frontBack > 100, frontBack + " 篇带标签");

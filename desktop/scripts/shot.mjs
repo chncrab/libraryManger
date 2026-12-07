@@ -171,7 +171,7 @@ for (const act of acts) {
     await evalJs(`(() => { const b = [...document.querySelectorAll('.toolbar .mini')].find(x => x.textContent.startsWith('高级筛选')); if (b) b.click(); })()`);
     await wait(500);
   } else if (act === "cols") {
-    await evalJs(`(() => { const b = [...document.querySelectorAll('.toolbar .mini')].find(x => x.textContent.startsWith('列设置')); if (b) b.click(); })()`);
+    await evalJs(`(() => { const b = [...document.querySelectorAll('.toolbar .mini')].find(x => x.textContent.startsWith('隐藏列')); if (b) b.click(); })()`);
     await wait(500);
   } else if (act === "sortadd") {
     await evalJs("(() => { const b = document.querySelector('.sort-add .mini'); if (b) b.click(); })()");

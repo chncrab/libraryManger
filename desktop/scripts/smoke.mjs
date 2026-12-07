@@ -524,7 +524,7 @@ check("能追加排序条件", sortsAfter === sortsBefore + 1, sortsBefore + " �
 await clickTab("全部");
 await wait(800);
 const thBefore = await js("document.querySelectorAll('.table thead th').length");
-await js(`[...document.querySelectorAll('.toolbar .mini')].find(b => b.textContent.startsWith('列设置')).click()`);
+await js(`[...document.querySelectorAll('.toolbar .mini')].find(b => b.textContent.startsWith('隐藏列')).click()`);
 await wait(350);
 await js(`[...document.querySelectorAll('.tpanel .tp-row')].find(e => e.textContent.includes('作者')).click()`);
 await wait(700);
@@ -576,13 +576,13 @@ await wait(700);
 // 23 主题：更多菜单里切浅色再切回
 await js(`[...document.querySelectorAll('.topbar .mini')].find(b => b.textContent.includes('更多')).click()`);
 await wait(350);
-await js(`[...document.querySelectorAll('.ctx-i')].find(e => e.textContent.includes('浅色主题')).click()`);
+await js(`[...document.querySelectorAll('.ctx-i')].find(e => e.textContent.includes('浅色模式')).click()`);
 await wait(500);
 const themeNow = await js("document.documentElement.dataset.theme");
 check("能切到浅色主题", themeNow === "light", themeNow);
 await js(`[...document.querySelectorAll('.topbar .mini')].find(b => b.textContent.includes('更多')).click()`);
 await wait(350);
-await js(`[...document.querySelectorAll('.ctx-i')].find(e => e.textContent.includes('深色主题')).click()`);
+await js(`[...document.querySelectorAll('.ctx-i')].find(e => e.textContent.includes('深色模式')).click()`);
 await wait(500);
 
 // 24 多选与批量创建副本
@@ -611,11 +611,17 @@ const rootNow = await js("window.api.info().then((i) => i.libraryRoot)");
 check("书库根已就位", !!rootNow && rootNow.includes("smoke"), rootNow);
 await js(`[...document.querySelectorAll('.topbar .mini')].find((b) => b.textContent.includes('更多')).click()`);
 await wait(380);
-const moreTxt = await js(`[...document.querySelectorAll('.ctx-i')].map((e) => e.textContent).join('|')`);
+const moreTop = await js(`[...document.querySelectorAll('.ctx-i')].map((e) => e.textContent).join('|')`);
+await js(`[...document.querySelectorAll('.ctx-i')].find((e) => e.textContent.includes('备份与迁移'))?.click()`);
+await wait(250);
+const backupSub = await js(`[...document.querySelectorAll('.ctx-sub .ctx-i')].map((e) => e.textContent).join('|')`);
+await js(`[...document.querySelectorAll('.ctx-i')].find((e) => e.textContent.includes('目录与路径'))?.click()`);
+await wait(250);
+const dirSub = await js(`[...document.querySelectorAll('.ctx-sub .ctx-i')].map((e) => e.textContent).join('|')`);
 check(
   "更多菜单有书库与搬移入口",
-  ["打开书库文件夹", "打开书评文件夹", "切换书库", "把整个书库另存一份"].every((x) => moreTxt.includes(x)),
-  moreTxt
+  moreTop.includes("切换书库") && backupSub.includes("导出完整书库") && dirSub.includes("打开书库目录") && dirSub.includes("打开书评目录"),
+  moreTop + " || " + backupSub + " || " + dirSub
 );
 await js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
 await wait(300);

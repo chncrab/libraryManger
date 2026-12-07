@@ -29,6 +29,7 @@ export default function useTableZoom(active: boolean, scrollRef: RefObject<HTMLD
   useEffect(() => {
     const el = scrollRef.current;
     if (!active || !el) return;
+    sizeRef.current = readTableZoom();
     el.style.setProperty(TABLE_ZOOM_VAR, sizeRef.current + "px");
 
     const onWheel = (event: WheelEvent) => {

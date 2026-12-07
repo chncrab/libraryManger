@@ -58,7 +58,7 @@ export function ColumnPanel({
   };
   const list = fields.filter((f) => !f.deletedAt);
   return (
-    <ToolPanel title="列设置" onClose={onClose} width={230} pos={pos}>
+    <ToolPanel title="隐藏列" onClose={onClose} width={230} pos={pos}>
       {list.map((c) => (
         <div
           key={c.key}

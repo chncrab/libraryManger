@@ -35,3 +35,11 @@ export function saveStr(key: string, value: string): void {
     /* 同上 */
   }
 }
+
+export function removePref(key: string): void {
+  try {
+    localStorage.removeItem(PREFIX + key);
+  } catch {
+    /* 同上 */
+  }
+}

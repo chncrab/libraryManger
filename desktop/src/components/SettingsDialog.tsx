@@ -2,6 +2,10 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { categoryTagStyle } from "./CategoryTagDialog";
 import { stateTagStyle } from "./stateColors";
+import { loadJson, saveJson } from "../store";
+import SettingsStorageTab from "./SettingsStorageTab";
+import SettingsBackupTab from "./SettingsBackupTab";
+import SettingsAboutTab from "./SettingsAboutTab";
 import {
   BUTTON_STYLES,
   DARK_PRESETS,
@@ -13,6 +17,8 @@ import {
 } from "../themes";
 
 export type TagScheme = "soft" | "morandi" | "dot" | "spine";
+export type StartupViewPref = "all" | "firstShelf" | "last";
+export type SettingsTab = "general" | "library" | "backup" | "skin" | "about";
 
 export const TAG_SCHEMES: {
   id: TagScheme;
@@ -29,6 +35,10 @@ export function normalizeTagScheme(v: string): TagScheme {
   return v === "morandi" || v === "dot" || v === "spine" ? v : "soft";
 }
 
+export function normalizeStartupView(v: string): StartupViewPref {
+  return v === "firstShelf" || v === "last" ? v : "all";
+}
+
 interface Props {
   theme: string;
   onChangeTheme: (t: "dark" | "light") => void;
@@ -42,7 +52,18 @@ interface Props {
   onChangeTagScheme: (s: TagScheme) => void;
   motionPref: "auto" | "1" | "0";
   onChangeMotionPref: (m: "auto" | "1" | "0") => void;
+  startupView: StartupViewPref;
+  onChangeStartupView: (v: StartupViewPref) => void;
+  confirmBookDelete: boolean;
+  onChangeConfirmBookDelete: (v: boolean) => void;
+  onResetZoom: () => void;
+  onResetLayout: () => void;
   libraryPath: string;
+  stats: { books: number; covers: number; reviews: number } | null;
+  onSay: (msg: string) => void;
+  onChanged: () => void;
+  onOpenCats: () => void;
+  onOpenFields: () => void;
   onClose: () => void;
 }
 
@@ -55,11 +76,24 @@ const PREVIEW_CATEGORIES: { name: string; color?: string }[] = [
 
 const PREVIEW_STATES = ["实体", "私印", "电子书", "预定中"];
 
+const NAV_TABS: { id: SettingsTab; label: string }[] = [
+  { id: "general", label: "常规" },
+  { id: "library", label: "书库" },
+  { id: "backup", label: "备份与同步" },
+  { id: "skin", label: "皮肤" },
+  { id: "about", label: "快捷键与关于" }
+];
+
+const RECT_KEY = "settingsDialogSize";
+
 function initialRect() {
   const vw = typeof window !== "undefined" ? window.innerWidth : 1200;
   const vh = typeof window !== "undefined" ? window.innerHeight : 800;
-  const w = Math.min(860, Math.max(540, vw - 40));
-  const h = Math.min(640, Math.max(400, vh - 44));
+  const saved = loadJson<{ w?: number; h?: number } | null>(RECT_KEY, null);
+  const targetW = typeof saved?.w === "number" && Number.isFinite(saved.w) ? saved.w : 880;
+  const targetH = typeof saved?.h === "number" && Number.isFinite(saved.h) ? saved.h : 650;
+  const w = Math.min(vw - 24, Math.max(540, targetW));
+  const h = Math.min(vh - 28, Math.max(400, targetH));
   return {
     x: Math.max(8, Math.round((vw - w) / 2)),
     y: Math.max(8, Math.round((vh - h) / 2)),
@@ -101,11 +135,24 @@ export default function SettingsDialog({
   onChangeTagScheme,
   motionPref,
   onChangeMotionPref,
+  startupView,
+  onChangeStartupView,
+  confirmBookDelete,
+  onChangeConfirmBookDelete,
+  onResetZoom,
+  onResetLayout,
   libraryPath,
+  stats,
+  onSay,
+  onChanged,
+  onOpenCats,
+  onOpenFields,
   onClose
 }: Props) {
-  const [tab, setTab] = useState<"general" | "skin">("general");
+  const [tab, setTab] = useState<SettingsTab>("general");
   const [rect, setRect] = useState(initialRect);
+  const rectRef = useRef(rect);
+  rectRef.current = rect;
   const dragRef = useRef<{ dir: "e" | "s" | "se"; sx: number; sy: number; sw: number; sh: number; x: number; y: number } | null>(null);
 
   useEffect(() => {
@@ -125,11 +172,15 @@ export default function SettingsDialog({
       if (!d) return;
       const maxW = window.innerWidth - d.x - 8;
       const maxH = window.innerHeight - d.y - 8;
-      const w = d.dir === "s" ? d.sw : Math.max(520, Math.min(maxW, Math.round(d.sw + (e.clientX - d.sx))));
-      const h = d.dir === "e" ? d.sh : Math.max(360, Math.min(maxH, Math.round(d.sh + (e.clientY - d.sy))));
+      const w = d.dir === "s" ? d.sw : Math.max(540, Math.min(maxW, Math.round(d.sw + (e.clientX - d.sx))));
+      const h = d.dir === "e" ? d.sh : Math.max(380, Math.min(maxH, Math.round(d.sh + (e.clientY - d.sy))));
       setRect((prev) => ({ ...prev, w, h }));
     };
-    const onUp = () => { dragRef.current = null; };
+    const onUp = () => {
+      if (!dragRef.current) return;
+      dragRef.current = null;
+      saveJson(RECT_KEY, { w: rectRef.current.w, h: rectRef.current.h });
+    };
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
     window.addEventListener("pointercancel", onUp);
@@ -145,6 +196,15 @@ export default function SettingsDialog({
     dragRef.current = { dir, sx: e.clientX, sy: e.clientY, sw: rect.w, sh: rect.h, x: rect.x, y: rect.y };
   };
 
+  const resetAppearance = () => {
+    onChangeTheme("dark");
+    onChangeDarkPreset("obsidian");
+    onChangeLightPreset("paper");
+    onChangeButtonStyle("raised");
+    onChangeTagScheme("soft");
+    onSay("已恢复默认外观方案");
+  };
+
   return createPortal(
     <>
       <div className="mask on" onClick={onClose} />
@@ -157,26 +217,22 @@ export default function SettingsDialog({
       >
         <div className="cad-h">
           <h3>设置</h3>
-          <span className="dim">修改后立即生效并自动保存 · 拖右下角或边缘可调整窗口大小</span>
+          <span className="dim">修改后即时生效并自动保存 · 拖拽右下角或边缘可调整窗口尺寸</span>
           <span className="spacer" />
           <button type="button" className="xbtn sm" onClick={onClose} aria-label="关闭">×</button>
         </div>
         <div className="settings-body">
           <nav className="settings-nav" aria-label="设置分类">
-            <button
-              type="button"
-              className={"settings-nav-item" + (tab === "general" ? " on" : "")}
-              onClick={() => setTab("general")}
-            >
-              常规
-            </button>
-            <button
-              type="button"
-              className={"settings-nav-item" + (tab === "skin" ? " on" : "")}
-              onClick={() => setTab("skin")}
-            >
-              皮肤
-            </button>
+            {NAV_TABS.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                className={"settings-nav-item" + (tab === t.id ? " on" : "")}
+                onClick={() => setTab(t.id)}
+              >
+                {t.label}
+              </button>
+            ))}
           </nav>
 
           <div className="settings-pane">
@@ -185,7 +241,7 @@ export default function SettingsDialog({
                 <section className="settings-sec">
                   <div className="settings-sec-h">
                     <b>界面动效</b>
-                    <span className="dim">关闭抽屉与标签切换动画可提升低配环境流畅度</span>
+                    <span className="dim">减弱抽屉与标签切换动画可提升低配环境流畅度</span>
                   </div>
                   <div className="seg">
                     <button type="button" className={motionPref === "auto" ? "on" : ""} onClick={() => onChangeMotionPref("auto")}>
@@ -195,33 +251,81 @@ export default function SettingsDialog({
                       开启全部动效
                     </button>
                     <button type="button" className={motionPref === "1" ? "on" : ""} onClick={() => onChangeMotionPref("1")}>
-                      减少动效
+                      减弱界面动效
                     </button>
                   </div>
                 </section>
 
                 <section className="settings-sec">
                   <div className="settings-sec-h">
-                    <b>当前书库位置</b>
+                    <b>启动默认页面</b>
+                    <span className="dim">每次启动或切换书库后默认打开的视图</span>
                   </div>
-                  <div className="settings-note">{libraryPath || "未加载"}</div>
+                  <div className="seg">
+                    <button type="button" className={startupView === "all" ? "on" : ""} onClick={() => onChangeStartupView("all")}>
+                      打开「全部」
+                    </button>
+                    <button type="button" className={startupView === "firstShelf" ? "on" : ""} onClick={() => onChangeStartupView("firstShelf")}>
+                      首个书架视图
+                    </button>
+                    <button type="button" className={startupView === "last" ? "on" : ""} onClick={() => onChangeStartupView("last")}>
+                      记住上次位置
+                    </button>
+                  </div>
                 </section>
 
                 <section className="settings-sec">
                   <div className="settings-sec-h">
-                    <b>常用快捷键</b>
+                    <b>删除操作确认</b>
+                    <span className="dim">删除书目或批量删除前弹窗确认，减少误删风险</span>
                   </div>
-                  <div className="settings-note">
-                    <code>/</code> 聚焦搜索 · <code>Ctrl+1</code> 第一个书架视图 · <code>Ctrl+2</code> 全部 · <code>Ctrl+3</code> 书评 · <code>Ctrl+4</code> 阅读记录 · <code>Ctrl+Shift+L</code> 切换深浅主题 · <code>Esc</code> 收起浮层
+                  <div className="seg">
+                    <button type="button" className={confirmBookDelete ? "on" : ""} onClick={() => onChangeConfirmBookDelete(true)}>
+                      总是确认
+                    </button>
+                    <button type="button" className={!confirmBookDelete ? "on" : ""} onClick={() => onChangeConfirmBookDelete(false)}>
+                      直接删除
+                    </button>
+                  </div>
+                </section>
+
+                <section className="settings-sec">
+                  <div className="settings-sec-h">
+                    <b>视图布局复位</b>
+                    <span className="dim">清理各页面保存的局部缩放与列宽拖拽记忆</span>
+                  </div>
+                  <div className="settings-actions">
+                    <button type="button" className="mini" onClick={onResetZoom}>
+                      重置各视图缩放比例
+                    </button>
+                    <button type="button" className="mini" onClick={onResetLayout}>
+                      重置列宽与侧栏宽度
+                    </button>
                   </div>
                 </section>
               </>
+            ) : tab === "library" ? (
+              <SettingsStorageTab
+                libraryPath={libraryPath}
+                stats={stats}
+                onSay={onSay}
+                onOpenCats={() => { onClose(); onOpenCats(); }}
+                onOpenFields={() => { onClose(); onOpenFields(); }}
+              />
+            ) : tab === "backup" ? (
+              <SettingsBackupTab onSay={onSay} onChanged={onChanged} />
+            ) : tab === "about" ? (
+              <SettingsAboutTab libraryPath={libraryPath} stats={stats} onSay={onSay} />
             ) : (
               <>
                 <section className="settings-sec">
                   <div className="settings-sec-h">
                     <b>主题外观</b>
                     <span className="dim">分别保存深色与浅色所选配色，快捷键 Ctrl+Shift+L 来回切换</span>
+                    <span className="spacer" />
+                    <button type="button" className="mini xs" onClick={resetAppearance}>
+                      恢复默认外观
+                    </button>
                   </div>
                   <div className="seg">
                     <button

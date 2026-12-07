@@ -64,6 +64,9 @@ import {
   survey,
   readConfig,
   rememberRoot,
+  forgetRecent,
+  getAutoBackupConfig,
+  setAutoBackupConfig,
   pruneRecent,
   copyLibrary
 } from "./services/libraryService";
@@ -262,11 +265,16 @@ async function openLibraryUnlocked(root: string, report?: StartupReporter): Prom
     rememberRoot(userData(), target);
     startWatch();
     const n = counts(opened).books;
-    autoBackupTask = autoBackupWithReviews(opened, p.reviewDir, p.backupDir, 8)
-      .catch((e) => console.error("[backup] 失败", e))
-      .finally(() => {
-        autoBackupTask = null;
-      });
+    const backupCfg = getAutoBackupConfig(userData());
+    if (backupCfg.enabled) {
+      autoBackupTask = autoBackupWithReviews(opened, p.reviewDir, p.backupDir, backupCfg.keep)
+        .catch((e) => console.error("[backup] 失败", e))
+        .finally(() => {
+          autoBackupTask = null;
+        });
+    } else {
+      autoBackupTask = null;
+    }
     return { ok: true, root: p.root, books: n };
   } catch (e) {
     if (conn) {
@@ -998,6 +1006,11 @@ function registerIpc(): void {
     const target = path.join(app.getPath("documents"), "我的书库");
     return openLibrary(target);
   });
+  ipcMain.handle("library:defaultPath", () => path.join(app.getPath("documents"), "我的书库"));
+  ipcMain.handle("library:forgetRecent", (_e, root: string) => {
+    const c = forgetRecent(userData(), root);
+    return c.recent.map((r) => ({ root: r, ...survey(r) }));
+  });
   ipcMain.handle("library:reveal", async () => {
     if (!lib) return false;
     await shell.openPath(lib.root);
@@ -1005,8 +1018,8 @@ function registerIpc(): void {
   });
   ipcMain.handle("library:copyTo", async () => {
     const r = await dialog.showOpenDialog(win!, {
-      title: "把书库复制到哪里",
-      buttonLabel: "复制到这里",
+      title: "选择书库导出目录",
+      buttonLabel: "导出到此处",
       properties: ["openDirectory", "createDirectory"]
     });
     if (r.canceled || !r.filePaths[0] || !lib) return null;
@@ -1016,6 +1029,61 @@ function registerIpc(): void {
       return { ...copyLibrary(lib.root, target), dir: target };
     } catch (e) {
       return err(e);
+    }
+  });
+  ipcMain.handle("library:migrate", async () => {
+    if (!lib) return { ok: false, msg: "当前未加载书库" };
+    if (libraryBusy) return { ok: false, msg: "书库正在打开或切换，请稍候" };
+    const r = await dialog.showOpenDialog(win!, {
+      title: "选择书库迁移目标目录",
+      message: "会把书目索引、封面和书评完整复制到新目录并切换过去，原目录保留不删",
+      buttonLabel: "迁移到此目录",
+      properties: ["openDirectory", "createDirectory"]
+    });
+    if (r.canceled || !r.filePaths[0]) return null;
+    const pick = path.resolve(r.filePaths[0]);
+    if (pick === path.resolve(lib.root)) return { ok: false, msg: "目标不能与当前书库相同" };
+    if (pick.startsWith(path.resolve(lib.root) + path.sep)) return { ok: false, msg: "不能迁移到当前书库内部" };
+    if (isLibrary(pick)) return { ok: false, msg: "目标目录内已有书库，若需打开请使用「切换书库」" };
+    if (!libraryEmpty(pick)) {
+      const sure = await dialog.showMessageBox(win!, {
+        type: "question",
+        buttons: ["取消", "继续迁移"],
+        defaultId: 1,
+        cancelId: 0,
+        message: "目标目录非空，仍要迁移至此目录？",
+        detail: pick + "\n\n迁移会在此写入 library.db、covers、reviews 等文件，原有无关文件不会删除。"
+      });
+      if (sure.response !== 1) return { ok: false, msg: "已取消" };
+    }
+    libraryBusy = true;
+    const savedLib = lib;
+    try {
+      const flushed = await flushReviews("migrate");
+      if (!flushed.ok) return { ok: false, msg: flushed.msg || "书评尚未保存完成，暂不能迁移" };
+      if (autoBackupTask) await autoBackupTask.catch(() => undefined);
+      stopWatch();
+      closeDb();
+      db = null;
+      lib = null;
+      const copied = copyLibrary(savedLib.root, pick);
+      if (!copied.ok) {
+        try {
+          db = openDb(savedLib.dbFile);
+          lib = savedLib;
+          startWatch();
+        } catch (re) {
+          console.error("[library] 迁移失败后重连原库失败", re);
+        }
+        return copied;
+      }
+      const opened = await openLibraryUnlocked(pick);
+      if (!opened.ok) return { ok: false, msg: opened.msg || "已复制但切换新书库失败" };
+      return { ok: true, dir: pick, oldDir: savedLib.root, files: copied.files };
+    } catch (e) {
+      return err(e);
+    } finally {
+      libraryBusy = false;
     }
   });
 
@@ -1619,15 +1687,24 @@ function registerIpc(): void {
     return true;
   });
   ipcMain.handle("backup:list", () => (lib ? listReviewBackups(lib.backupDir) : []));
-  ipcMain.handle("backup:restore", async () => {
+  ipcMain.handle("backup:getConfig", () => getAutoBackupConfig(userData()));
+  ipcMain.handle("backup:setConfig", (_e, patch: { enabled?: boolean; keep?: number }) =>
+    setAutoBackupConfig(userData(), patch || {})
+  );
+  ipcMain.handle("backup:restore", async (_e, filePath?: string) => {
     if (!lib) return null;
-    const r = await dialog.showOpenDialog(win!, {
-      title: "选择要恢复的备份",
-      properties: ["openFile"],
-      filters: [{ name: "SQLite", extensions: ["db", "sqlite", "bak"] }]
-    });
-    if (r.canceled || !r.filePaths[0]) return null;
-    const pick = r.filePaths[0];
+    let pick = typeof filePath === "string" && filePath.trim() ? path.resolve(filePath.trim()) : "";
+    if (!pick) {
+      const r = await dialog.showOpenDialog(win!, {
+        title: "选择要恢复的备份",
+        properties: ["openFile"],
+        filters: [{ name: "SQLite", extensions: ["db", "sqlite", "bak"] }]
+      });
+      if (r.canceled || !r.filePaths[0]) return null;
+      pick = r.filePaths[0];
+    } else if (!fs.existsSync(pick)) {
+      return { ok: false, msg: "备份文件不存在" };
+    }
     const snapshot = isReviewSnapshot(pick);
     const sure = await dialog.showMessageBox(win!, {
       type: "warning",

@@ -274,8 +274,8 @@ check("详情读到同一个值", drawerVal === "2024-03-05", drawerVal);
 await js("document.querySelector('.dh .xbtn').click()");
 await wait(400);
 
-/* ---- 列设置能隐能显 ---- */
-await js(`[...document.querySelectorAll('.toolbar .mini')].find(e => e.textContent.includes('列设置')).click()`);
+/* ---- 隐藏列能隐能显 ---- */
+await js(`[...document.querySelectorAll('.toolbar .mini')].find(e => e.textContent.includes('隐藏列')).click()`);
 await wait(400);
 const colRow = await js(
   `[...document.querySelectorAll('.tpanel .tp-row')].map(e => e.textContent.trim()).join('|').includes(${JSON.stringify(LABEL)})`

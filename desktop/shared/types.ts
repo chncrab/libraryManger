@@ -718,9 +718,13 @@ export interface BooklibApi {
   openLibrary(root: string): Promise<LibraryOpenResult>;
   /** 文档目录下的「我的书库」，没有就建 */
   defaultLibrary(): Promise<LibraryOpenResult>;
+  defaultLibraryPath(): Promise<string>;
+  forgetRecentLibrary(root: string): Promise<LibraryBrief[]>;
   revealLibrary(): Promise<boolean>;
-  /** 把整个书库另存一份到别处，备份到移动硬盘用 */
+  /** 导出完整书库副本到其他位置 */
   copyLibraryTo(): Promise<{ ok: boolean; msg?: string; files?: number; dir?: string } | null>;
+  /** 将当前书库完整复制到新目录并切换至新位置（原目录保留不删） */
+  migrateLibrary(): Promise<{ ok: boolean; msg?: string; files?: number; dir?: string; oldDir?: string } | null>;
   /** 外部改了 reviews 里的 md，主进程同步完之后通知界面重取 */
   onReviewsChanged(cb: () => void): () => void;
 
@@ -805,8 +809,10 @@ export interface BooklibApi {
   /** 备份与恢复 */
   backupDb(): Promise<BackupResult | null>;
   openBackupDir(): Promise<boolean>;
-  restoreDb(): Promise<BackupResult | null>;
+  restoreDb(filePath?: string): Promise<BackupResult | null>;
   autoBackups(): Promise<{ file: string; size: number; at: string }[]>;
+  getAutoBackupConfig(): Promise<{ enabled: boolean; keep: number }>;
+  setAutoBackupConfig(patch: { enabled?: boolean; keep?: number }): Promise<{ enabled: boolean; keep: number }>;
 
   /** 当前书库概况 */
   dataInfo(): Promise<{ dir: string; covers: number; bytes: number; books: number; reviews: number }>;

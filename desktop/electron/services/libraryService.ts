@@ -92,6 +92,14 @@ export function survey(root: string): { db: boolean; books: number; covers: numb
 export interface AppConfig {
   root: string;
   recent: string[];
+  autoBackup?: boolean;
+  backupKeep?: number;
+}
+
+export function clampBackupKeep(v: unknown): number {
+  const n = typeof v === "number" ? v : Number(v);
+  if (!Number.isFinite(n)) return 8;
+  return Math.max(1, Math.min(50, Math.round(n)));
 }
 
 export function readConfig(userData: string): AppConfig {
@@ -99,10 +107,12 @@ export function readConfig(userData: string): AppConfig {
     const c = JSON.parse(fs.readFileSync(path.join(userData, "config.json"), "utf8")) as Partial<AppConfig>;
     return {
       root: typeof c.root === "string" ? c.root : "",
-      recent: Array.isArray(c.recent) ? c.recent.filter((x) => typeof x === "string").slice(0, 8) : []
+      recent: Array.isArray(c.recent) ? c.recent.filter((x) => typeof x === "string").slice(0, 8) : [],
+      autoBackup: typeof c.autoBackup === "boolean" ? c.autoBackup : true,
+      backupKeep: clampBackupKeep(c.backupKeep)
     };
   } catch {
-    return { root: "", recent: [] };
+    return { root: "", recent: [], autoBackup: true, backupKeep: 8 };
   }
 }
 
@@ -119,14 +129,38 @@ export function rememberRoot(userData: string, root: string): AppConfig {
   const c = readConfig(userData);
   const r = path.resolve(root);
   const recent = [r, ...c.recent.filter((x) => path.resolve(x) !== r)].slice(0, 8);
-  const next = { root: r, recent };
+  const next: AppConfig = { ...c, root: r, recent };
   writeConfig(userData, next);
   return next;
 }
 
+export function forgetRecent(userData: string, root: string): AppConfig {
+  const c = readConfig(userData);
+  const r = path.resolve(root);
+  const next: AppConfig = { ...c, recent: c.recent.filter((x) => path.resolve(x) !== r) };
+  writeConfig(userData, next);
+  return pruneRecent(next);
+}
+
+export function getAutoBackupConfig(userData: string): { enabled: boolean; keep: number } {
+  const c = readConfig(userData);
+  return { enabled: c.autoBackup !== false, keep: clampBackupKeep(c.backupKeep) };
+}
+
+export function setAutoBackupConfig(
+  userData: string,
+  patch: { enabled?: boolean; keep?: number }
+): { enabled: boolean; keep: number } {
+  const c = readConfig(userData);
+  const enabled = typeof patch.enabled === "boolean" ? patch.enabled : c.autoBackup !== false;
+  const keep = patch.keep !== undefined ? clampBackupKeep(patch.keep) : clampBackupKeep(c.backupKeep);
+  writeConfig(userData, { ...c, autoBackup: enabled, backupKeep: keep });
+  return { enabled, keep };
+}
+
 /** 记过但已经被删掉或挪走的书库，别在最近列表里留着误导人 */
 export function pruneRecent(cfg: AppConfig): AppConfig {
-  return { root: cfg.root, recent: cfg.recent.filter((r) => isLibrary(r)) };
+  return { ...cfg, recent: cfg.recent.filter((r) => isLibrary(r)) };
 }
 
 /**

@@ -20,7 +20,12 @@ import SeriesPanel from "./components/SeriesPanel";
 import ViewTabs from "./components/ViewTabs";
 import ViewEditor from "./components/ViewEditor";
 import LibraryGate from "./components/LibraryGate";
-import SettingsDialog, { normalizeTagScheme, type TagScheme } from "./components/SettingsDialog";
+import SettingsDialog, {
+  normalizeStartupView,
+  normalizeTagScheme,
+  type StartupViewPref,
+  type TagScheme
+} from "./components/SettingsDialog";
 import {
   DARK_PRESETS,
   LIGHT_PRESETS,
@@ -35,7 +40,7 @@ import NewBookDrawer from "./components/NewBookDrawer";
 import NewBookDialog from "./components/NewBookDialog";
 import useTableZoom from "./components/TableZoom";
 import { copyText } from "./clip";
-import { loadJson, loadStr, saveJson, saveStr } from "./store";
+import { loadJson, loadStr, removePref, saveJson, saveStr } from "./store";
 import { DEFAULT_HIDDEN, sortablesOf } from "./columns";
 import { EMPTY_ADV, EMPTY_VIEW_FILTER, FIXED_VIEW_ID } from "../shared/types";
 import { loadViews, saveViews } from "./viewBridge";
@@ -137,6 +142,10 @@ export default function App({ startupError, onStartupReady }: { startupError: st
   const [lightPreset, setLightPreset] = useState<LightPreset>(() => normalizeLightPreset(loadStr("lightPreset", "paper")));
   const [buttonStyle, setButtonStyle] = useState<ButtonStyle>(() => normalizeButtonStyle(loadStr("buttonStyle", "raised")));
   const [tagScheme, setTagScheme] = useState<TagScheme>(() => normalizeTagScheme(loadStr("tagScheme", "soft")));
+  const [startupView, setStartupView] = useState<StartupViewPref>(() => normalizeStartupView(loadStr("startupView", "all")));
+  const [confirmBookDelete, setConfirmBookDelete] = useState<boolean>(() => loadStr("confirmBookDelete", "1") !== "0");
+  const [viewPrefsGen, setViewPrefsGen] = useState(0);
+  const startupApplied = useRef(false);
   const [motionPref, setMotionPref] = useState<"auto" | "1" | "0">(() => {
     const v = loadStr("reduceMotion", "auto");
     return v === "1" || v === "0" ? v : "auto";
@@ -242,7 +251,7 @@ export default function App({ startupError, onStartupReady }: { startupError: st
   /* Ctrl+滚轮只跟着书库的表格走：书架布局不挂，单册和系列共用同一个字号。
      把书库门禁也算进 key，首次进入书库时 .scroll 才挂得上监听 */
   const tableZoomOn = page === "library" && layout === "table";
-  useTableZoom(tableZoomOn, scrollRef, unit + (info?.hasLibrary ? "|lib" : "|gate"));
+  useTableZoom(tableZoomOn, scrollRef, unit + (info?.hasLibrary ? "|lib" : "|gate") + "|" + viewPrefsGen);
 
   useEffect(() => {
     let active = true;
@@ -343,6 +352,18 @@ export default function App({ startupError, onStartupReady }: { startupError: st
       .then((r) => {
         if (!alive) return;
         putViews(r.views);
+        if (!startupApplied.current) {
+          startupApplied.current = true;
+          if (startupView === "firstShelf") {
+            const first = r.views.find((v) => v.layout === "shelf");
+            if (first) setViewId(first.id);
+          } else if (startupView === "last") {
+            const lp = loadStr("lastPage", "library");
+            if (lp === "review" || lp === "read" || lp === "library") setPage(lp);
+            const lv = loadStr("lastViewId", FIXED_VIEW_ID);
+            if (lv === FIXED_VIEW_ID || r.views.some((v) => v.id === lv)) setViewId(lv);
+          }
+        }
         if (r.msg) say(r.msg);
       })
       .finally(() => {
@@ -353,6 +374,15 @@ export default function App({ startupError, onStartupReady }: { startupError: st
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [info?.hasLibrary, info?.libraryRoot, putViews]);
+
+  useEffect(() => {
+    if (!viewsLoaded) return;
+    saveStr("lastPage", page);
+    saveStr("lastViewId", viewId);
+  }, [viewsLoaded, page, viewId]);
+
+  useEffect(() => saveStr("startupView", startupView), [startupView]);
+  useEffect(() => saveStr("confirmBookDelete", confirmBookDelete ? "1" : "0"), [confirmBookDelete]);
 
   /* 当前标签在配置里没了（坏数据或别处删掉）就回「全部」 */
   useEffect(() => {
@@ -704,6 +734,15 @@ export default function App({ startupError, onStartupReady }: { startupError: st
         setSerPanel(null);
         return;
       }
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key === ",") {
+        e.preventDefault();
+        setColOpen(false);
+        setAdvOpen(false);
+        setMore(null);
+        setVctx(null);
+        setSettingsOpen(true);
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === "L" || e.key === "l")) {
         e.preventDefault();
         setTheme((x) => (x === "dark" ? "light" : "dark"));
@@ -790,28 +829,38 @@ export default function App({ startupError, onStartupReady }: { startupError: st
     }
     if (key === "delMany") {
       const ids = picked.slice();
+      const doDeleteMany = async () => {
+        for (const id of ids) await api.deleteBook(id);
+        setPicked([]);
+        bump();
+        say("已删除 " + ids.length + " 本");
+      };
+      if (!confirmBookDelete) {
+        await doDeleteMany();
+        return;
+      }
       setAsk({
         text: "删除选中的 " + ids.length + " 本书？书评会一起隐藏，源数据不动。",
-        onOk: async () => {
-          for (const id of ids) await api.deleteBook(id);
-          setPicked([]);
-          bump();
-          say("已删除 " + ids.length + " 本");
-        }
+        onOk: doDeleteMany
       });
     }
     if (key === "series" && b.seriesId) patch({ seriesId: b.seriesId });
     if (key === "cat" && b.categories.length) patch({ categories: [b.categories[0]] });
     if (key === "del") {
+      const doDeleteOne = async () => {
+        await api.deleteBook(b.id);
+        setPicked((p) => p.filter((x) => x !== b.id));
+        setNewRows((current) => current ? { ...current, rows: current.rows.filter((row) => row.id !== b.id) } : current);
+        bump();
+        say("已删除");
+      };
+      if (!confirmBookDelete) {
+        await doDeleteOne();
+        return;
+      }
       setAsk({
         text: "删除《" + b.title + "》？书评会一起隐藏，源数据不动。",
-        onOk: async () => {
-          await api.deleteBook(b.id);
-          setPicked((p) => p.filter((x) => x !== b.id));
-          setNewRows((current) => current ? { ...current, rows: current.rows.filter((row) => row.id !== b.id) } : current);
-          bump();
-          say("已删除");
-        }
+        onOk: doDeleteOne
       });
     }
   };
@@ -1041,26 +1090,34 @@ export default function App({ startupError, onStartupReady }: { startupError: st
   };
 
   const moreItems: CtxItem[] = [
-    { key: "revealLib", label: "打开书库文件夹" },
-    { key: "revealRv", label: "打开书评文件夹" },
-    { key: "s0", label: "", sep: true },
-    { key: "backup", label: "备份索引数据库…" },
-    { key: "backupDir", label: "打开备份目录" },
-    { key: "restore", label: "从索引备份恢复…" },
-    { key: "copyLib", label: "把整个书库另存一份…" },
-    { key: "s1", label: "", sep: true },
-    ...(page === "library" ? [{ key: "batchAdd", label: "按系列或作者新增…" }] : []),
-    { key: "covers", label: "批量找封面…" },
-    { key: "fields", label: "字段管理…" },
+    ...(page === "library" ? [{ key: "batchAdd", label: "批量录入书目…" }] : []),
+    { key: "covers", label: "批量匹配封面…" },
     { key: "cats", label: "分类管理…" },
+    { key: "fields", label: "字段管理…" },
+    { key: "s1", label: "", sep: true },
     { key: "switch", label: "切换书库…" },
+    {
+      key: "backupMenu",
+      label: "备份与迁移",
+      children: [
+        { key: "backup", label: "立即备份…" },
+        { key: "restore", label: "从备份恢复…" },
+        { key: "backupDir", label: "打开备份目录" },
+        { key: "copyLib", label: "导出完整书库…", sep: true }
+      ]
+    },
+    {
+      key: "dirMenu",
+      label: "目录与路径",
+      children: [
+        { key: "revealLib", label: "打开书库目录" },
+        { key: "revealRv", label: "打开书评目录" },
+        { key: "dbPath", label: "复制书库路径", sep: true }
+      ]
+    },
     { key: "s2", label: "", sep: true },
-    { key: "settings", label: "设置…" },
-    { key: "theme", label: theme === "dark" ? "切换到浅色主题" : "切换到深色主题" },
-    { key: "reduceMotion", label: motionReduced ? "恢复界面动效" : "减少动效" },
-    { key: "s3", label: "", sep: true },
-    { key: "dbPath", label: "复制书库路径" },
-    { key: "about", label: "快捷键与说明" }
+    { key: "theme", label: theme === "dark" ? "切换至浅色模式" : "切换至深色模式", shortcut: "Ctrl+Shift+L" },
+    { key: "settings", label: "设置…", shortcut: "Ctrl+," }
   ];
 
   const pickMore = async (k: string) => {
@@ -1069,7 +1126,7 @@ export default function App({ startupError, onStartupReady }: { startupError: st
     if (k === "backup") {
       const r = await api.backupDb();
       if (r?.ok) say("已备份到 " + (r.file || ""));
-      else if (r) say(r.msg || "备份没成功");
+      else if (r) say(r.msg || "备份未完成");
     }
     if (k === "backupDir") await api.openBackupDir();
     if (k === "restore") {
@@ -1082,11 +1139,10 @@ export default function App({ startupError, onStartupReady }: { startupError: st
     if (k === "cats") setCadmin(true);
     if (k === "settings") setSettingsOpen(true);
     if (k === "theme") setTheme((t) => (t === "dark" ? "light" : "dark"));
-    if (k === "reduceMotion") setMotionPref(motionReduced ? "0" : "1");
     if (k === "copyLib") {
       const r = await api.copyLibraryTo();
-      if (r?.ok) say("已复制到 " + (r.dir || "") + "（" + (r.files || 0) + " 个文件）");
-      else if (r) say(r.msg || "没复制成");
+      if (r?.ok) say("已导出至 " + (r.dir || "") + "（" + (r.files || 0) + " 个文件）");
+      else if (r) say(r.msg || "导出未完成");
     }
     if (k === "switch") {
       const r = await api.chooseLibrary();
@@ -1096,17 +1152,6 @@ export default function App({ startupError, onStartupReady }: { startupError: st
     if (k === "dbPath") {
       await copyText(dinfo?.dir || info?.libraryRoot || "");
       say("已复制书库路径");
-    }
-    if (k === "about") {
-      setAsk({
-        text:
-          "快捷键：/ 搜索，Ctrl+1 打开第一个书架视图，Ctrl+2 打开全部，Ctrl+3 书评，Ctrl+4 阅读记录，Ctrl+Shift+L 换主题，Esc 收面板。\n" +
-          "书库文件夹在 " +
-          (dinfo?.dir || info?.libraryRoot || "") +
-          "，书、封面、书评都在里面，安装包里不含任何书目。换机器整个拷走就行。\n" +
-          "书评正文只存在 reviews 文件夹的 Markdown 文件里，数据库只保留索引和元数据。改完 md 点「重建书评索引」或等外部监听同步。",
-        onOk: () => {}
-      });
     }
   };
 
@@ -1341,12 +1386,12 @@ export default function App({ startupError, onStartupReady }: { startupError: st
           高级筛选{advCount ? "（" + advCount + "）" : ""}
         </button>
         {layout === "table" && unit === "book" ? (
-          <button className={"mini" + (hidden.length ? " on" : "")} onClick={(e) => {
+          <button className="mini" onClick={(e) => {
             anchor(e);
             setAdvOpen(false);
             setColOpen(!colOpen);
           }}>
-            列设置{hidden.length ? "（隐藏 " + hidden.length + "）" : ""}
+            隐藏列
           </button>
         ) : null}
         <button className="mini primary" onClick={() => void beginNewBook()} disabled={!fields.length}>新增书目</button>
@@ -1426,9 +1471,10 @@ export default function App({ startupError, onStartupReady }: { startupError: st
         window.getSelection()?.removeAllRanges();
       }}>
         {page === "read" ? (
-          <ReadView ver={tick} onPick={(id) => pickBook(id)} />
+          <ReadView key={"rv-" + viewPrefsGen} ver={tick} onPick={(id) => pickBook(id)} />
         ) : page === "review" ? (
           <ReviewLib
+            key={"rl-" + viewPrefsGen}
             reviews={reviews}
             q={reviewQuery}
             onOpenBook={pickBook}
@@ -1463,11 +1509,11 @@ export default function App({ startupError, onStartupReady }: { startupError: st
                           onSelect={pickBook} onCtx={openCtx} onPatch={patchBook} newBookId={pinned[0]?.id} />
                       </section>
                     ) : null}
-                    <SeriesTable list={shownSeries} onOpen={setSerPanel} />
-                  </>
-                ) : (
-                  <SeriesGrid list={shownSeries} onOpen={setSerPanel} />
-                )}
+                      <SeriesTable key={"st-" + viewPrefsGen} list={shownSeries} onOpen={setSerPanel} />
+                    </>
+                  ) : (
+                    <SeriesGrid key={"sg-" + viewPrefsGen} list={shownSeries} onOpen={setSerPanel} />
+                  )}
               </div>
             </div>
           </>
@@ -1488,9 +1534,10 @@ export default function App({ startupError, onStartupReady }: { startupError: st
                 {(layout === "table" ? tableRows.length : shownRows.length) ? (
                   <>
                     {layout === "shelf" ? (
-                      <GridView rows={shownRows} selected={picked} onSelect={pickBook} onCtx={openCtx} />
+                      <GridView key={"gv-" + viewPrefsGen} rows={shownRows} selected={picked} onSelect={pickBook} onCtx={openCtx} />
                     ) : (
                       <TableView
+                        key={"tv-" + viewPrefsGen}
                         rows={tableRows}
                         selected={picked}
                         fields={fields}
@@ -1530,7 +1577,7 @@ export default function App({ startupError, onStartupReady }: { startupError: st
                         导入书评 Markdown…
                       </button>
                       <button className="mini" onClick={() => api.revealLibrary()}>
-                        打开书库文件夹
+                        打开书库目录
                       </button>
                     </div>
                     <div className="eg-path">{dinfo?.dir || info.libraryRoot}</div>
@@ -1593,7 +1640,40 @@ export default function App({ startupError, onStartupReady }: { startupError: st
           onChangeTagScheme={setTagScheme}
           motionPref={motionPref}
           onChangeMotionPref={setMotionPref}
+          startupView={startupView}
+          onChangeStartupView={setStartupView}
+          confirmBookDelete={confirmBookDelete}
+          onChangeConfirmBookDelete={setConfirmBookDelete}
+          onResetZoom={() => {
+            for (const k of [
+              "tableZoomSize",
+              "shelfZoom.book",
+              "shelfZoom.series",
+              "readAxisZoom",
+              "readFeedZoom",
+              "readAxisCoverScale",
+              "readFeedRowZoom",
+              "reviewZoom"
+            ]) {
+              removePref(k);
+            }
+            scrollRef.current?.style.removeProperty("--table-zoom-size");
+            setViewPrefsGen((g) => g + 1);
+            say("已重置各视图缩放比例");
+          }}
+          onResetLayout={() => {
+            for (const k of ["bookColumnWidths", "seriesColumnWidths", "reviewAsideW"]) {
+              removePref(k);
+            }
+            setViewPrefsGen((g) => g + 1);
+            say("已重置列宽与侧栏宽度");
+          }}
           libraryPath={dinfo?.dir || info?.libraryRoot || ""}
+          stats={dinfo ? { books: dinfo.books, covers: dinfo.covers, reviews: dinfo.reviews } : null}
+          onSay={say}
+          onChanged={bump}
+          onOpenCats={() => setCadmin(true)}
+          onOpenFields={() => setFadmin(true)}
           onClose={() => setSettingsOpen(false)}
         />
       ) : null}
