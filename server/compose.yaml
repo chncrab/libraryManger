@@ -1,0 +1,25 @@
+services:
+  booklib:
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
+    environment:
+      BOOKLIB_DEMO: "${BOOKLIB_DEMO:-1}"
+      BOOKLIB_NAME: "${BOOKLIB_NAME:-}"
+      BOOKLIB_USERNAME: "${BOOKLIB_USERNAME:-booklib}"
+      BOOKLIB_PASSWORD: "${BOOKLIB_PASSWORD:?Set BOOKLIB_PASSWORD before starting}"
+      BOOKLIB_REGISTRATION: "${BOOKLIB_REGISTRATION:-1}"
+      TZ: "${BOOKLIB_TZ:-Asia/Shanghai}"
+    ports:
+      - "${BOOKLIB_BIND:-127.0.0.1}:${BOOKLIB_HOST_PORT:-18080}:8080"
+    volumes:
+      - library:/data
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/healthz').then(r=>{if(!r.ok)process.exitCode=1}).catch(()=>{process.exitCode=1})"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+volumes:
+  library:

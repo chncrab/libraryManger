@@ -7,7 +7,11 @@ import type { LibraryBrief, LibraryOpenResult } from "../../shared/types";
  * 一个书库就是一个文件夹：书、漫画、书评、封面、备份全在里面，
  * 重装软件或换一台机器，把这个文件夹搬过去就行。
  */
-export default function LibraryGate({ onOpened, initialMessage = "" }: { onOpened: () => void; initialMessage?: string }) {
+export default function LibraryGate({ onOpened, onConnectNas, initialMessage = "" }: {
+  onOpened: () => void;
+  onConnectNas: () => void;
+  initialMessage?: string;
+}) {
   const [recent, setRecent] = useState<LibraryBrief[]>([]);
   const [busy, setBusy] = useState("");
   const [msg, setMsg] = useState(initialMessage);
@@ -61,6 +65,7 @@ export default function LibraryGate({ onOpened, initialMessage = "" }: { onOpene
           <button className="mini" onClick={useDefault} disabled={!!busy}>
             在文档里新建「我的书库」
           </button>
+          <button className="mini" onClick={onConnectNas} disabled={!!busy}>连接 NAS…</button>
         </div>
 
         <div className="gate-hint">

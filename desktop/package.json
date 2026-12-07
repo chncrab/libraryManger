@@ -1,6 +1,6 @@
 {
   "name": "booklib",
-  "version": "0.3.5",
+  "version": "0.3.6",
   "private": true,
   "license": "GPL-3.0-only",
   "description": "私人藏书管理",
@@ -20,6 +20,7 @@
     "smoke:series": "node scripts/smoke-series.mjs",
     "smoke:read": "node scripts/smoke-read.mjs",
     "smoke:views": "node scripts/smoke-views.mjs",
+    "smoke:nas": "node scripts/smoke-nas.mjs",
     "shots": "node scripts/ui-shots.mjs",
     "test:scale": "node scripts/test-scale.mjs",
     "dist": "npm run build && node scripts/clean-dist-log.mjs && node node_modules/electron-builder/cli.js --win nsis zip",

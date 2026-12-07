@@ -1,8 +1,10 @@
 import type { BooklibApi } from "../shared/types";
+import type { NasApi } from "../shared/nas";
 
 declare global {
   interface Window {
     api: BooklibApi;
+    nasApi: NasApi;
   }
 }
 

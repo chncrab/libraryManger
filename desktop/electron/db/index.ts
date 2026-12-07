@@ -16,14 +16,23 @@ export function dbFile(): string {
 
 export function openDb(file = dbFile()): DB {
   if (db) return db;
+  db = openLibraryDb(file);
+  return db;
+}
+
+export function openLibraryDb(file: string): DB {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const conn = new Database(file);
-  conn.pragma("journal_mode = WAL");
-  conn.pragma("foreign_keys = ON");
-  conn.pragma("synchronous = NORMAL");
-  migrate(conn);
-  db = conn;
-  return db;
+  try {
+    conn.pragma("journal_mode = WAL");
+    conn.pragma("foreign_keys = ON");
+    conn.pragma("synchronous = NORMAL");
+    migrate(conn);
+    return conn;
+  } catch (error) {
+    conn.close();
+    throw error;
+  }
 }
 
 export function closeDb(): void {

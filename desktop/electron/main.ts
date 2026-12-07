@@ -2,39 +2,17 @@ import { app, BrowserWindow, dialog, ipcMain, protocol, net, shell } from "elect
 import path from "node:path";
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
+import { fetchNasCover, nasConnection, nasSelected, registerNasIpc, restoreNasOnStartup, suspendNas } from "./nasClient";
+import { handleNasChannel } from "./nasBridge";
+import { synchronizeLibrary, type LocalSyncLibrary } from "./nasSync";
+import { applySyncSnapshot, captureSync, inspectSyncSnapshot, recoverLibrarySync, SyncError } from "./services/syncSnapshot";
 import { openDb, closeDb } from "./db";
 import type { DB } from "./db";
-import { listBooks, getBook, facets, seriesAvg, suggestBookField, bookCountries } from "./services/bookService";
-import { updateBook, deleteBook, restoreBook, copyBook, copyBooks, setRead, setRating, newBookOptions, createBooks, createDraftBook } from "./services/editService";
-import { categoryTree, createCategory, renameCategory, setCategoryColor, setCategoryParent, removeCategory, moveCategory, saveCategoryDraft } from "./services/categoryService";
-import { listReviews, counts } from "./services/reviewService";
-import { listSeries, renameSeries, seriesBooks } from "./services/seriesService";
-import { readReviewFile, reviewFileVersion } from "./services/reviewFiles";
-import {
-  getIndexedReview,
-  readIndexedReview,
-  createFileReview,
-  updateFileReview,
-  moveFileReview,
-  deleteFileReview,
-  refreshLinkedReviewFront,
-  preserveLegacyReviewGrades
-} from "./services/reviewFileEdits";
-import { importFileReviews, exportFileReviews, listReviewMarkdown, bulkEditReviewFiles } from "./services/reviewFileTools";
-import { readTimeline, readStats } from "./services/readService";
-import {
-  listFields,
-  createField,
-  updateField,
-  changeFieldType,
-  removeField,
-  restoreField,
-  moveField,
-  addFieldOption,
-  renameFieldOption,
-  removeFieldOption
-} from "./services/fieldService";
-import { setCoverFromFile, resetCover } from "./services/coverService";
+import { counts } from "./services/reviewService";
+import { libraryCommands } from "./services/libraryCommands";
+import { prepareReviewIndex } from "./services/reviewStartup";
+import { importFileReviews, exportFileReviews, listReviewMarkdown } from "./services/reviewFileTools";
+import { setCoverFromFile } from "./services/coverService";
 import {
   search as coverSearch,
   detailOf,
@@ -49,10 +27,6 @@ import {
   GAP_MS
 } from "./services/coverFetch";
 import type { Http } from "./services/coverFetch";
-import { getSetting, setSetting } from "./services/settingsService";
-import { readViews, saveViews, updateViewCategories } from "./services/viewService";
-import type { DraftBookInput, NewBookInput } from "../shared/bookCreation";
-import type { CategoryDraftInput } from "../shared/categoryDraft";
 import { backupReviewLibrary, autoBackupWithReviews, listReviewBackups, isReviewSnapshot, restoreReviewLibrary } from "./services/reviewBackup";
 import { reconcileReviewFiles } from "./services/reviewFiles";
 import { ReviewRuntime } from "./services/reviewRuntime";
@@ -78,7 +52,6 @@ import {
   uninstallSkin
 } from "./services/skinService";
 import type { LibraryPaths } from "./services/libraryService";
-import type { BookPatch, BookQuery, FieldInput, FieldPatch, FieldType, ReviewInput, ReviewPatch, SeriesPatch, SeriesQuery } from "../shared/types";
 import type { CoverBatchState, CoverCandidate, StartupProgress } from "../shared/types";
 
 const DEV_URL = process.env.VITE_DEV_SERVER_URL || "";
@@ -174,14 +147,6 @@ async function flushReviews(why: string): Promise<{ ok: boolean; msg?: string }>
 
 /* ---- 打开与切换书库 ---- */
 
-function reviewDirHasMarkdown(dir: string): boolean {
-  try {
-    return fs.readdirSync(dir).some((f) => /\.md$/i.test(f));
-  } catch {
-    return false;
-  }
-}
-
 type StartupReporter = (percent: number, message: string) => Promise<void>;
 
 async function openLibrary(root: string, report?: StartupReporter): Promise<{ ok: boolean; msg?: string; root?: string; books: number }> {
@@ -220,50 +185,10 @@ async function openLibraryUnlocked(root: string, report?: StartupReporter): Prom
     db = null;
     lib = null;
     conn = openDb(p.dbFile);
+    recoverLibrarySync(conn, p);
 
     if (report) await report(60, "正在整理书评索引…");
-    /* 旧库第一次对账前先留一份完整快照，备份失败就不动文件索引 */
-    const reconciled = getSetting(conn, "review_files_v1", "");
-    if (!reconciled && existing) {
-      let reviewDirReady = false;
-      try {
-        reviewDirReady = fs.lstatSync(p.reviewDir).isDirectory();
-      } catch {
-        reviewDirReady = false;
-      }
-      if (!reviewDirReady) {
-        if (listReviews(conn).length > 0) {
-          throw new Error("书评目录缺失，但旧库里已有书评数据。请把原 reviews 目录移回书库根目录后再打开。");
-        }
-        try {
-          fs.mkdirSync(p.reviewDir, { recursive: true });
-          if (!fs.lstatSync(p.reviewDir).isDirectory()) throw new Error("not dir");
-        } catch {
-          throw new Error("书评目录不可用");
-        }
-      }
-    }
-    if (!reconciled) {
-      if (reviewDirHasMarkdown(p.reviewDir) || listReviews(conn).length > 0) {
-        try {
-          await backupReviewLibrary(conn, p.reviewDir, p.backupDir, "migration");
-        } catch (e) {
-          throw new Error("旧书评迁移前备份失败：" + msgOf(e));
-        }
-      }
-      preserveLegacyReviewGrades(conn, p.reviewDir);
-    }
-    let rec: unknown = null;
-    try {
-      rec = reconcileReviewFiles(conn, p.reviewDir);
-    } catch (e) {
-      if (!reconciled) throw e;
-    }
-    const recErr = rec as { ok?: boolean; msg?: string } | null;
-    if (!reconciled && recErr && recErr.ok === false) {
-      throw new Error(recErr.msg || "书评文件对账失败");
-    }
-    setSetting(conn, "review_files_v1", "1");
+    await prepareReviewIndex(conn, p, existing);
 
     if (report) await report(80, "正在准备书库…");
     const opened = conn;
@@ -338,6 +263,37 @@ async function openStartupLibrary(): Promise<string> {
   } finally {
     startupProgress = null;
   }
+}
+
+async function localLibraryForSync(): Promise<LocalSyncLibrary | null> {
+  if (!win) return null;
+  let pristine = false;
+  if (!db || !lib) {
+    const existing = [rootFromEnv(), readConfig(userData()).root].find((root) => root && isLibrary(root));
+    let root = existing;
+    if (!root) {
+      const pick = await dialog.showOpenDialog(win, { title: "选择用于同步的本地书库", properties: ["openDirectory", "createDirectory"] });
+      if (pick.canceled || !pick.filePaths[0]) return null;
+      root = pick.filePaths[0];
+      if (!isLibrary(root)) {
+        if (!libraryEmpty(root)) throw new SyncError("请选择已有书库或一个空文件夹");
+        const confirm = await dialog.showMessageBox(win, {
+          type: "question", message: "在所选目录新建本地书库？", detail: root,
+          buttons: ["取消", "新建"], defaultId: 0, cancelId: 0
+        });
+        if (confirm.response !== 1) return null;
+        pristine = true;
+      }
+    }
+    const opened = await openLibrary(root);
+    if (!opened.ok) throw new SyncError(opened.msg || "本地书库打不开");
+  }
+  const paths = lib;
+  if (!db || !paths) throw new SyncError("请先打开本地书库");
+  const result = await flushReviews("sync");
+  if (!result.ok) throw new SyncError(result.msg || "本地书评尚未保存");
+  if (autoBackupTask) await autoBackupTask.catch(() => undefined);
+  return { db, paths, pristine };
 }
 
 let watcher: fs.FSWatcher | null = null;
@@ -598,8 +554,14 @@ function createWindow(): void {
   });
 
   w.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url);
+    if (!nasSelected() || /^https?:\/\//i.test(url)) void shell.openExternal(url);
     return { action: "deny" };
+  });
+  w.webContents.on("will-navigate", (event, url) => {
+    if (nasSelected() && url.split("#")[0] !== w.webContents.getURL().split("#")[0]) {
+      event.preventDefault();
+      if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
+    }
   });
 
   let allowClose = false;
@@ -907,17 +869,25 @@ async function runCoverBatch(backfill: boolean): Promise<void> {
 }
 
 function registerIpc(): void {
+  const handle: typeof ipcMain.handle = (channel, run) => ipcMain.handle(channel, (event, ...args) => {
+    if (!nasSelected() || channel === "startup:open") return run(event, ...args);
+    if (!win || event.sender !== win.webContents || event.senderFrame?.parent !== null) throw new Error("窗口无法访问 NAS 书库");
+    return handleNasChannel(channel, args, { win, openLocal: openLibrary, runLocal: () => run(event, ...args) });
+  });
   const D = requireDb;
 
-  ipcMain.handle("startup:open", async ({ sender }) => {
+  handle("startup:open", async ({ sender }) => {
     if (sender !== win?.webContents) throw new Error("未找到启动窗口");
     if (startupProgress) sender.send("startup:progress", startupProgress);
+    const nasError = await restoreNasOnStartup(sender, () => { void reportStartup(30, "正在连接 NAS…"); });
+    if (nasConnection()) return { hasLibrary: true, error: "" };
+    if (nasError) return { hasLibrary: false, error: "", nasError };
     startupLibrary ??= openStartupLibrary();
     const error = await startupLibrary;
     return { hasLibrary: !!db && !!lib, error };
   });
 
-  ipcMain.handle("app:windowTheme", (event, payload: unknown) => {
+  handle("app:windowTheme", (event, payload: unknown) => {
     if (!win || event.sender !== win.webContents) return;
     const hex = (v: unknown, def: string) => (typeof v === "string" && /^#[\da-f]{6}$/i.test(v) ? v : def);
     let next: SavedThemeState;
@@ -946,11 +916,11 @@ function registerIpc(): void {
     if (process.platform === "win32") win.setTitleBarOverlay({ height: 36, color: next.color, symbolColor: next.symbolColor });
   });
 
-  ipcMain.handle("app:isMaximized", (event) => {
+  handle("app:isMaximized", (event) => {
     return BrowserWindow.fromWebContents(event.sender)?.isMaximized() ?? false;
   });
 
-  ipcMain.handle("app:info", () => {
+  handle("app:info", () => {
     const base = {
       version: app.getVersion(),
       hasLibrary: !!db && !!lib,
@@ -964,7 +934,7 @@ function registerIpc(): void {
   });
 
   /* ---- 书库本身 ---- */
-  ipcMain.handle("library:info", () => {
+  handle("library:info", () => {
     if (!lib) return { hasLibrary: false, root: "", recent: [], covers: 0, reviews: 0, books: 0 };
     const s = survey(lib.root);
     return {
@@ -976,12 +946,12 @@ function registerIpc(): void {
       books: db ? counts(db).books : 0
     };
   });
-  ipcMain.handle("library:recent", () => {
+  handle("library:recent", () => {
     const c = pruneRecent(readConfig(userData()));
     return c.recent.map((r) => ({ root: r, ...survey(r) }));
   });
   /* 选一个文件夹当书库。里面有库就直接开，空的或不是库就问一句在原地新建 */
-  ipcMain.handle("library:choose", async () => {
+  handle("library:choose", async () => {
     const r = await dialog.showOpenDialog(win!, {
       title: "选择书库文件夹",
       message: "书、封面、书评都存在这个文件夹里，换机器时整个搬走就行",
@@ -1005,26 +975,26 @@ function registerIpc(): void {
     }
     return openLibrary(pick);
   });
-  ipcMain.handle("library:open", (_e, root: string) => {
+  handle("library:open", (_e, root: string) => {
     if (!root || !isLibrary(root)) return { ok: false, msg: "这个位置没有书库", books: 0 };
     return openLibrary(root);
   });
   /* 默认位置：文档目录下的「我的书库」，没有就建 */
-  ipcMain.handle("library:default", () => {
+  handle("library:default", () => {
     const target = path.join(app.getPath("documents"), "我的书库");
     return openLibrary(target);
   });
-  ipcMain.handle("library:defaultPath", () => path.join(app.getPath("documents"), "我的书库"));
-  ipcMain.handle("library:forgetRecent", (_e, root: string) => {
+  handle("library:defaultPath", () => path.join(app.getPath("documents"), "我的书库"));
+  handle("library:forgetRecent", (_e, root: string) => {
     const c = forgetRecent(userData(), root);
     return c.recent.map((r) => ({ root: r, ...survey(r) }));
   });
-  ipcMain.handle("library:reveal", async () => {
+  handle("library:reveal", async () => {
     if (!lib) return false;
     await shell.openPath(lib.root);
     return true;
   });
-  ipcMain.handle("library:copyTo", async () => {
+  handle("library:copyTo", async () => {
     const r = await dialog.showOpenDialog(win!, {
       title: "选择书库导出目录",
       buttonLabel: "导出到此处",
@@ -1039,7 +1009,7 @@ function registerIpc(): void {
       return err(e);
     }
   });
-  ipcMain.handle("library:migrate", async () => {
+  handle("library:migrate", async () => {
     if (!lib) return { ok: false, msg: "当前未加载书库" };
     if (libraryBusy) return { ok: false, msg: "书库正在打开或切换，请稍候" };
     const r = await dialog.showOpenDialog(win!, {
@@ -1095,199 +1065,21 @@ function registerIpc(): void {
     }
   });
 
-  ipcMain.handle("books:list", (_e, q: BookQuery) => listBooks(D(), q || {}));
-  ipcMain.handle("books:fieldSuggestions", (_e, q: BookQuery, field: string, prefix: string, seriesMode: boolean) =>
-    suggestBookField(D(), q || {}, field, prefix, seriesMode === true)
-  );
-  ipcMain.handle("books:get", (_e, id: string) => {
-    const book = getBook(D(), id);
-    if (!book) return null;
-    let review = null;
-    try {
-      const rv = D().prepare("SELECT id FROM reviews WHERE book_id = ? AND deleted_at IS NULL").get(id) as any;
-      if (rv) review = readIndexedReview(D(), reviewDir(), "book", rv.id);
-    } catch (e) {
-      console.error("[review] 读书评失败", e);
-      review = null;
-    }
-    return { book, review };
+  const commands = libraryCommands({
+    D, paths: () => lib, reviewRuntime, flushReviews,
+    notify: (channel, ...args) => win?.webContents.send(channel, ...args)
   });
-  ipcMain.handle("books:facets", (_e, media?: string) => facets(D(), media || ""));
-  ipcMain.handle("books:countries", () => bookCountries(D()));
-  ipcMain.handle("series:avg", (_e, id: number) => seriesAvg(D(), id));
-  ipcMain.handle("series:list", (_e, query?: string | SeriesQuery) => listSeries(D(), query || ""));
-  ipcMain.handle("series:books", (_e, id: number) => seriesBooks(D(), id));
-  ipcMain.handle("series:review", (_e, id: number) => {
-    try {
-      const rv = D().prepare("SELECT id FROM reviews WHERE series_id = ? AND deleted_at IS NULL").get(id) as any;
-      if (!rv) return null;
-      return readIndexedReview(D(), reviewDir(), "series", rv.id);
-    } catch (e) {
-      console.error("[review] 读系列总评失败", e);
-      return null;
-    }
-  });
+  for (const [channel, run] of Object.entries(commands)) {
+    handle(channel, (_event, ...args) => Reflect.apply(run, undefined, args));
+  }
+
   /**
    * 改系列名。先落暂存的正文，再改库；原名换了就定点刷新系列总评头部，
    * 正文与元数据保留。文件出错不影响库里已经是新名字。
    */
-  ipcMain.handle("series:update", (_e, id: number, patch: SeriesPatch) => {
-    reviewRuntime.flushAll();
-    const r = renameSeries(D(), id, patch);
-    if (r.ok && r.renamed) {
-      try {
-        refreshLinkedReviewFront(D(), reviewDir(), reviewRecoveryDir(), { seriesId: id }, ["系列"]);
-        announceReviewsChanged();
-      } catch (e) {
-        console.error("[review] 刷新系列总评头部失败", e);
-      }
-    }
-    return r;
-  });
-  /* 阅读时间线与日历，只读。两屏共用同一次取回，界面切排布不重取 */
-  ipcMain.handle("read:timeline", (_e, media?: string) => readTimeline(D(), media || ""));
-  ipcMain.handle("read:stats", (_e, media?: string) => readStats(D(), media || ""));
-  /* 字数缓存：key 用「目录/文件名/版本」，单次只保留当前列表出现过的 key */
-  const mdLenCache = new Map<string, number>();
-  const mdLenKey = (dir: string, fileName: string, version: string) => dir + "\u0000" + fileName + "\u0000" + version;
-  ipcMain.handle("reviews:list", () => {
-    const dir = reviewDir();
-    const rows = listReviews(D()) as any[];
-    const keep = new Set<string>();
-    const list = rows.map((r) => {
-      const fileName = r.fileName || "";
-      const version = reviewFileVersion(D(), r.kind, r.id);
-      const key = mdLenKey(dir, fileName, version);
-      let length = mdLenCache.get(key);
-      if (length === undefined) {
-        let file: { raw: string; md: string; version: string } | null = null;
-        try {
-          file = fileName ? readReviewFile(dir, fileName) : null;
-        } catch {
-          file = null;
-        }
-        length = file ? file.md.length : 0;
-        mdLenCache.set(key, length);
-      }
-      keep.add(key);
-      return { ...r, md: "", fileName, fileVersion: version, length };
-    });
-    for (const k of mdLenCache.keys()) if (!keep.has(k)) mdLenCache.delete(k);
-    return list;
-  });
-  /* 单篇导出用同一个命名规则，界面别自己拼文件名，否则和落盘那份对不上 */
-  ipcMain.handle("reviews:fileName", (_e, kind: string, id: number) => getIndexedReview(D(), kind as any, id)?.fileName || "");
-  ipcMain.handle("books:setRead", (_e, id: string, read: boolean) => setRead(D(), id, read));
-  ipcMain.handle("books:setRating", (_e, id: string, rating: number | null) => {
-    reviewRuntime.flushAll();
-    const r = setRating(D(), id, rating);
-    try {
-      refreshLinkedReviewFront(D(), reviewDir(), reviewRecoveryDir(), { bookId: id }, ["评分"]);
-      announceReviewsChanged();
-    } catch (e) {
-      console.error("[review] 刷新书评头部失败", e);
-    }
-    return r;
-  });
-  ipcMain.handle("books:update", (_e, id: string, patch: BookPatch) => {
-    reviewRuntime.flushAll();
-    const nb = updateBook(D(), id, patch || {}, coverDir());
-    /* 改了书名或作者，已落盘的书评头部跟着改，正文与元数据保留 */
-    if (nb) {
-      const p = patch || {};
-      const keys: Parameters<typeof refreshLinkedReviewFront>[4] = [];
-      if (Object.prototype.hasOwnProperty.call(p, "title")) keys.push("书籍");
-      if (Object.prototype.hasOwnProperty.call(p, "authors")) keys.push("作者");
-      if (p.isRead === true || Object.prototype.hasOwnProperty.call(p, "readDate")) keys.push("阅读时间");
-      if (Object.prototype.hasOwnProperty.call(p, "rating")) keys.push("评分");
-      if (Object.prototype.hasOwnProperty.call(p, "categories")) keys.push("分类");
-      if (keys.length) {
-        try {
-          refreshLinkedReviewFront(D(), reviewDir(), reviewRecoveryDir(), { bookId: id }, keys);
-          announceReviewsChanged();
-        } catch (e) {
-          console.error("[review] 刷新书评头部失败", e);
-        }
-      }
-    }
-    return nb;
-  });
-  ipcMain.handle("books:delete", (_e, id: string) => {
-    reviewRuntime.flushAll();
-    const r = deleteBook(D(), id);
-    /* 文件不删，只通过对账更新关联，让界面重取 */
-    try {
-      reconcileReviewFiles(D(), reviewDir());
-      announceReviewsChanged();
-    } catch (e) {
-      console.error("[review] 移除书评关联失败", e);
-    }
-    return r;
-  });
-  ipcMain.handle("books:restore", (_e, id: string) => {
-    reviewRuntime.flushAll();
-    const r = restoreBook(D(), id);
-    try {
-      reconcileReviewFiles(D(), reviewDir());
-      announceReviewsChanged();
-    } catch (e) {
-      console.error("[review] 恢复书评关联失败", e);
-    }
-    return r;
-  });
-  ipcMain.handle("books:copy", (_e, id: string) => copyBook(D(), id, coverDir()));
-  ipcMain.handle("books:copyMany", (_e, ids: string[]) => copyBooks(D(), ids || [], coverDir()));
-  ipcMain.handle("books:newOptions", () => newBookOptions(D()));
-  ipcMain.handle("books:create", (_e, p: NewBookInput) => createBooks(D(), p));
-  ipcMain.handle("books:createDraft", (_e, p: DraftBookInput) => createDraftBook(D(), p));
-  ipcMain.handle("cats:tree", () => categoryTree(D()));
-  ipcMain.handle("cats:saveDraft", (_e, input: CategoryDraftInput) => {
-    const db = D();
-    const result = db.transaction(() => {
-      const saved = saveCategoryDraft(db, input);
-      if (saved.ok && saved.changes?.length) {
-        updateViewCategories(db, new Map(saved.changes.map(({ before, after }) => [before, after])));
-      }
-      return saved;
-    })();
-    if (result.ok && result.changes?.length) win?.webContents.send("cats:changed", result.changes);
-    return result;
-  });
-  ipcMain.handle("cats:create", (_e, name: string, parentId: number | null, color?: string) => createCategory(D(), name, parentId ?? null, color));
-  ipcMain.handle("cats:color", (_e, id: number, color: string) => setCategoryColor(D(), id, color));
-  ipcMain.handle("cats:rename", (_e, id: number, name: string, color?: string) => {
-    const db = D();
-    const rename = db.transaction(() => {
-      const old = db.prepare("SELECT name FROM categories WHERE id = ?").get(id) as { name: string } | undefined;
-      const result = renameCategory(db, id, name, color);
-      if (result.ok && old && old.name !== name.trim()) {
-        updateViewCategories(db, new Map([[old.name, name.trim()]]));
-      }
-      return { result, before: old?.name };
-    });
-    const { result, before } = rename();
-    if (result.ok && before && before !== name.trim()) {
-      win?.webContents.send("cats:changed", [{ before, after: name.trim() }]);
-    }
-    return result;
-  });
-  ipcMain.handle("cats:parent", (_e, id: number, parentId: number | null) => setCategoryParent(D(), id, parentId ?? null));
-  ipcMain.handle("cats:remove", (_e, id: number) => removeCategory(D(), id));
-  ipcMain.handle("cats:move", (_e, id: number, dir: -1 | 1) => moveCategory(D(), id, dir));
 
-  /* 字段定义。表格列、详情行、排序键、筛选控件全靠这一组 */
-  ipcMain.handle("fields:list", (_e, includeDeleted?: boolean) => listFields(D(), !!includeDeleted));
-  ipcMain.handle("fields:create", (_e, p: FieldInput) => createField(D(), p || ({ label: "" } as FieldInput)));
-  ipcMain.handle("fields:update", (_e, id: number, p: FieldPatch) => updateField(D(), id, p || {}));
-  ipcMain.handle("fields:type", (_e, id: number, type: FieldType) => changeFieldType(D(), id, type));
-  ipcMain.handle("fields:remove", (_e, id: number) => removeField(D(), id));
-  ipcMain.handle("fields:restore", (_e, id: number) => restoreField(D(), id));
-  ipcMain.handle("fields:move", (_e, id: number, dir: -1 | 1) => moveField(D(), id, dir));
-  ipcMain.handle("fields:addOption", (_e, fieldId: number, name: string) => addFieldOption(D(), fieldId, name));
-  ipcMain.handle("fields:renameOption", (_e, id: number, name: string) => renameFieldOption(D(), id, name));
-  ipcMain.handle("fields:removeOption", (_e, id: number) => removeFieldOption(D(), id));
   /* 图片类型字段选一张本地图。文件名由字段与书派生，换图时同名覆盖，不留旧图 */
-  ipcMain.handle("fields:pickImage", async (_e, fieldKey: string, bookId: string) => {
+  handle("fields:pickImage", async (_e, fieldKey: string, bookId: string) => {
     const r = await dialog.showOpenDialog(win!, {
       title: "选择图片",
       properties: ["openFile"],
@@ -1313,124 +1105,7 @@ function registerIpc(): void {
     return { ok: true, name };
   });
 
-  /* 新建：直接落一篇文件，磁盘有变化就通知界面重取 */
-  ipcMain.handle("reviews:create", (_e, p: ReviewInput) => {
-    try {
-      const r = createFileReview(D(), reviewDir(), p || {});
-      if (r && r.ok) announceReviewsChanged();
-      return r;
-    } catch (e) {
-      return err(e);
-    }
-  });
-  /* 更新：先把已经暂存的内容落盘，再即时写当前这篇，version/filename 由服务处理 */
-  ipcMain.handle("reviews:update", async (_e, kind: string, id: number, p: ReviewPatch) => {
-    const flushed = await flushReviews("update");
-    if (!flushed.ok) return { ok: false, msg: flushed.msg || "书评还没保存好" };
-    try {
-      const r = updateFileReview(D(), reviewDir(), reviewRecoveryDir(), kind as any, id, p || {});
-      if (r && r.ok) announceReviewsChanged();
-      return r;
-    } catch (e) {
-      return err(e);
-    }
-  });
-  /* 未匹配与已挂靠的 id 各自独立，kind 由界面带上来 */
-  ipcMain.handle("reviews:delete", async (_e, kind: string, id: number) => {
-    const flushed = await flushReviews("delete");
-    if (!flushed.ok) return { ok: false, msg: flushed.msg || "书评还没保存好" };
-    try {
-      const r = deleteFileReview(D(), reviewDir(), kind as any, id);
-      if (r && r.ok) announceReviewsChanged();
-      return r;
-    } catch (e) {
-      return err(e);
-    }
-  });
-  ipcMain.handle("reviews:associateOrphan", async (_e, oid: number, bookId: string) => {
-    const flushed = await flushReviews("associate");
-    if (!flushed.ok) return { ok: false, msg: flushed.msg || "书评还没保存好" };
-    try {
-      const r = moveFileReview(D(), reviewDir(), reviewRecoveryDir(), "orphan", oid, { bookId });
-      if (r && r.ok) announceReviewsChanged();
-      return r;
-    } catch (e) {
-      return err(e);
-    }
-  });
-  ipcMain.handle("reviews:move", async (_e, kind: string, id: number, bookId: string) => {
-    /* 未匹配那条的 id 与 reviews 的 id 各从 1 起，按 id 硬查会命中另一篇不相干的书评 */
-    if (kind === "orphan") return { ok: false, msg: "未匹配书评请用「关联到书籍」" };
-    const flushed = await flushReviews("move");
-    if (!flushed.ok) return { ok: false, msg: flushed.msg || "书评还没保存好" };
-    try {
-      const r = moveFileReview(D(), reviewDir(), reviewRecoveryDir(), kind as any, id, { bookId });
-      if (r && r.ok) announceReviewsChanged();
-      return r;
-    } catch (e) {
-      return err(e);
-    }
-  });
-  ipcMain.handle("reviews:moveToSeries", async (_e, kind: string, id: number, seriesId: number) => {
-    const flushed = await flushReviews("moveSeries");
-    if (!flushed.ok) return { ok: false, msg: flushed.msg || "书评还没保存好" };
-    try {
-      const r = moveFileReview(D(), reviewDir(), reviewRecoveryDir(), kind as any, id, { seriesId });
-      if (r && r.ok) announceReviewsChanged();
-      return r;
-    } catch (e) {
-      return err(e);
-    }
-  });
-  ipcMain.handle("reviews:moveToBook", async (_e, kind: string, id: number, bookId: string) => {
-    if (kind === "orphan") return { ok: false, msg: "未匹配书评请用「关联到书籍」" };
-    const flushed = await flushReviews("moveBook");
-    if (!flushed.ok) return { ok: false, msg: flushed.msg || "书评还没保存好" };
-    try {
-      const r = moveFileReview(D(), reviewDir(), reviewRecoveryDir(), kind as any, id, { bookId });
-      if (r && r.ok) announceReviewsChanged();
-      return r;
-    } catch (e) {
-      return err(e);
-    }
-  });
-  /* 读正文、搜索、暂存、冲刷 */
-  ipcMain.handle("reviews:read", (_e, kind: string, id: number) => {
-    try {
-      return readIndexedReview(D(), reviewDir(), kind as any, id);
-    } catch (e) {
-      console.error("[review] 读正文失败", e);
-      return null;
-    }
-  });
-  ipcMain.handle("reviews:search", (_e, q: string) => {
-    const needle = String(q || "").trim().toLowerCase();
-    if (!needle) return [];
-    const dir = reviewDir();
-    const out: string[] = [];
-    for (const r of listReviews(D()) as any[]) {
-      if (!r.fileName) continue;
-      let file: { raw: string; md: string; version: string } | null = null;
-      try {
-        file = readReviewFile(dir, r.fileName);
-      } catch {
-        file = null;
-      }
-      if (!file) continue;
-      const body = file.md || file.raw || "";
-      if (body.toLowerCase().indexOf(needle) < 0) continue;
-      out.push(r.kind + ":" + r.id);
-    }
-    return out;
-  });
-  ipcMain.handle("reviews:stage", (_e, kind: string, id: number, p: ReviewPatch, immediate?: boolean) => {
-    return reviewRuntime.stage(kind, id, p || {}, immediate === true);
-  });
-  ipcMain.handle("reviews:flush", () => {
-    return reviewRuntime.flushAll();
-  });
-
-  ipcMain.handle("covers:pick", async (_e, bookId: string) => {
+  handle("covers:pick", async (_e, bookId: string) => {
     const r = await dialog.showOpenDialog(win!, {
       title: "选择封面图片",
       properties: ["openFile"],
@@ -1443,20 +1118,12 @@ function registerIpc(): void {
       return err(e);
     }
   });
-  ipcMain.handle("covers:reset", (_e, bookId: string) => {
-    if (!lib) return { ok: false, msg: "还没有打开书库" };
-    try {
-      return resetCover(D(), bookId, lib.coverDir);
-    } catch (e) {
-      return err(e);
-    }
-  });
 
   /* ---- 封面识别。网络一律在主进程发，图片站认 Referer，界面直连会被 418 挡掉 ---- */
 
   const http = httpImpl();
 
-  ipcMain.handle("covers:search", async (_e, q: string) => {
+  handle("covers:search", async (_e, q: string) => {
     if (!lib) return { ok: false, candidates: [], msg: "还没有打开书库" };
     try {
       const r = await coverSearch(D(), http, String(q || ""));
@@ -1467,7 +1134,7 @@ function registerIpc(): void {
     }
   });
 
-  ipcMain.handle("covers:detail", async (_e, id: string) => {
+  handle("covers:detail", async (_e, id: string) => {
     if (!lib) return null;
     try {
       return await detailOf(D(), http, String(id || ""));
@@ -1477,7 +1144,7 @@ function registerIpc(): void {
   });
 
   /* 候选缩略图转成 data URL 再给界面。豆瓣图片站要 Referer，img 标签直连一律 418 */
-  ipcMain.handle("covers:thumb", async (_e, url: string) => {
+  handle("covers:thumb", async (_e, url: string) => {
     const u = String(url || "");
     if (!/^https?:\/\//i.test(u)) return "";
     try {
@@ -1491,7 +1158,7 @@ function registerIpc(): void {
     }
   });
 
-  ipcMain.handle("covers:apply", async (_e, bookId: string, hit: CoverCandidate, backfill: boolean) => {
+  handle("covers:apply", async (_e, bookId: string, hit: CoverCandidate, backfill: boolean) => {
     if (!lib) return { ok: false, msg: "还没有打开书库" };
     try {
       return await applyCandidate(D(), http, bookId, hit, { coversDir: lib.coverDir, backfill: !!backfill });
@@ -1500,7 +1167,7 @@ function registerIpc(): void {
     }
   });
 
-  ipcMain.handle("covers:queue", () => {
+  handle("covers:queue", () => {
     if (!lib) return [];
     try {
       return listQueue(D());
@@ -1509,7 +1176,7 @@ function registerIpc(): void {
     }
   });
 
-  ipcMain.handle("covers:queueAccept", async (_e, bookId: string, backfill: boolean) => {
+  handle("covers:queueAccept", async (_e, bookId: string, backfill: boolean) => {
     if (!lib) return { ok: false, msg: "还没有打开书库" };
     const item = listQueue(D()).find((x) => x.bookId === bookId);
     if (!item || !item.candidate) return { ok: false, msg: "队列里没有这一条" };
@@ -1525,7 +1192,7 @@ function registerIpc(): void {
     }
   });
 
-  ipcMain.handle("covers:queueSkip", (_e, bookId: string) => {
+  handle("covers:queueSkip", (_e, bookId: string) => {
     if (!lib) return { ok: false };
     try {
       dequeue(D(), bookId);
@@ -1535,23 +1202,23 @@ function registerIpc(): void {
     }
   });
 
-  ipcMain.handle("covers:batchStart", async (_e, backfill: boolean) => {
+  handle("covers:batchStart", async (_e, backfill: boolean) => {
     if (!lib) return { ...batchState, stopReason: "还没有打开书库" };
     if (batchState.running) return batchState;
     void runCoverBatch(!!backfill);
     return batchState;
   });
 
-  ipcMain.handle("covers:batchStop", () => {
+  handle("covers:batchStop", () => {
     batchStopWant = true;
     return batchState;
   });
 
-  ipcMain.handle("covers:batchState", () => batchState);
+  handle("covers:batchState", () => batchState);
 
   /* ---- 书评导入导出：目录固定是书库里的 reviews ---- */
   const ioFail = (e: unknown) => ({ ...err(e), added: 0, updated: 0, orphan: 0, skipped: 0, written: 0, msgs: [] as string[] });
-  ipcMain.handle("reviews:importFiles", async () => {
+  handle("reviews:importFiles", async () => {
     const r = await dialog.showOpenDialog(win!, {
       title: "选择书评 Markdown 文件",
       properties: ["openFile", "multiSelections"],
@@ -1564,7 +1231,7 @@ function registerIpc(): void {
       return ioFail(e);
     }
   });
-  ipcMain.handle("reviews:importFolder", async () => {
+  handle("reviews:importFolder", async () => {
     const r = await dialog.showOpenDialog(win!, {
       title: "选择放着书评 md 的文件夹",
       properties: ["openDirectory"]
@@ -1577,7 +1244,7 @@ function registerIpc(): void {
     }
   });
   /* 导出到书库以外的地方，当一份可读的备份 */
-  ipcMain.handle("reviews:export", async () => {
+  handle("reviews:export", async () => {
     const r = await dialog.showOpenDialog(win!, {
       title: "把书评导出到哪里",
       buttonLabel: "导出到这里",
@@ -1590,73 +1257,14 @@ function registerIpc(): void {
       return ioFail(e);
     }
   });
-  ipcMain.handle("reviews:dirInfo", () => {
-    const dir = reviewDir();
-    let exist = false;
-    let files = 0;
-    if (dir) {
-      try {
-        const st = fs.lstatSync(dir);
-        if (st.isDirectory()) {
-          exist = true;
-          files = fs.readdirSync(dir).filter((f) => /\.md$/i.test(f)).length;
-        }
-      } catch {
-        exist = false;
-      }
-    }
-    return { dir, exist, files, auto: true };
-  });
-  ipcMain.handle("reviews:sync", () => {
-    if (!db || !lib) return null;
-    try {
-      const r = reconcileReviewFiles(D(), reviewDir());
-      if (r) announceReviewsChanged();
-      return r;
-    } catch (e) {
-      console.error("[review] 同步失败", e);
-      return null;
-    }
-  });
+
   /* 按书目和系列重命名 Markdown，系列标签同步使用书库显示名。 */
-  ipcMain.handle("reviews:rename", () => {
-    if (!db || !lib) return null;
-    try {
-      const flushed = reviewRuntime.flushAll();
-      if (!flushed.ok || flushed.recoveryPath) return null;
-      const r = bulkEditReviewFiles(D(), reviewDir(), lib.backupDir, "rename");
-      if (r) announceReviewsChanged();
-      return r;
-    } catch (e) {
-      console.error("[review] 重命名失败", e);
-      return null;
-    }
-  });
+
   /* 现有书评一次性补齐开头那块标签。只动开头，正文不动，动手前整目录备份一份 */
-  ipcMain.handle("reviews:fillFront", () => {
-    if (!db || !lib) return null;
-    try {
-      const r = bulkEditReviewFiles(D(), reviewDir(), lib.backupDir, "fill");
-      if (r) announceReviewsChanged();
-      return r;
-    } catch (e) {
-      console.error("[review] 补标签失败", e);
-      return null;
-    }
-  });
+
   /* 撤销标签：删掉开头那块，并把开关关掉，之后不再自动写 */
-  ipcMain.handle("reviews:stripFront", () => {
-    if (!db || !lib) return null;
-    try {
-      const r = bulkEditReviewFiles(D(), reviewDir(), lib.backupDir, "strip");
-      if (r) announceReviewsChanged();
-      return r;
-    } catch (e) {
-      console.error("[review] 撤销标签失败", e);
-      return null;
-    }
-  });
-  ipcMain.handle("reviews:openDir", async () => {
+
+  handle("reviews:openDir", async () => {
     const dir = reviewDir();
     if (!dir) return false;
     try {
@@ -1669,7 +1277,7 @@ function registerIpc(): void {
   });
 
   /* ---- 备份恢复 ---- */
-  ipcMain.handle("backup:now", async () => {
+  handle("backup:now", async () => {
     if (!lib) return null;
     const flushed = await flushReviews("backup");
     if (!flushed.ok) return { ok: false, msg: flushed.msg || "书评还没保存成功" };
@@ -1688,15 +1296,15 @@ function registerIpc(): void {
       return err(e);
     }
   });
-  ipcMain.handle("backup:openDir", async () => {
+  handle("backup:openDir", async () => {
     if (!lib) return false;
     fs.mkdirSync(lib.backupDir, { recursive: true });
     await shell.openPath(lib.backupDir);
     return true;
   });
-  ipcMain.handle("backup:list", () => (lib ? listReviewBackups(lib.backupDir) : []));
-  ipcMain.handle("backup:getConfig", () => getAutoBackupConfig(userData()));
-  ipcMain.handle("backup:setConfig", (_e, patch: { enabled?: boolean; keep?: number }) =>
+  handle("backup:list", () => (lib ? listReviewBackups(lib.backupDir) : []));
+  handle("backup:getConfig", () => getAutoBackupConfig(userData()));
+  handle("backup:setConfig", (_e, patch: { enabled?: boolean; keep?: number }) =>
     setAutoBackupConfig(userData(), patch || {})
   );
 
@@ -1716,8 +1324,8 @@ function registerIpc(): void {
     return installSkinFromPath(userData(), sourcePath, true);
   };
 
-  ipcMain.handle("skins:list", () => listInstalledSkins(userData(), SAFE_SKIN));
-  ipcMain.handle("skins:installZip", async () => {
+  handle("skins:list", () => listInstalledSkins(userData(), SAFE_SKIN));
+  handle("skins:installZip", async () => {
     const r = await dialog.showOpenDialog(win!, {
       title: "安装皮肤包 (.zip)",
       buttonLabel: "安装皮肤包",
@@ -1727,7 +1335,7 @@ function registerIpc(): void {
     if (r.canceled || !r.filePaths[0]) return { ok: false, canceled: true };
     return installSkinWithConfirm(r.filePaths[0]);
   });
-  ipcMain.handle("skins:installDir", async () => {
+  handle("skins:installDir", async () => {
     const r = await dialog.showOpenDialog(win!, {
       title: "导入皮肤文件夹",
       buttonLabel: "导入这个文件夹",
@@ -1736,17 +1344,17 @@ function registerIpc(): void {
     if (r.canceled || !r.filePaths[0]) return { ok: false, canceled: true };
     return installSkinWithConfirm(r.filePaths[0]);
   });
-  ipcMain.handle("skins:installPath", (_e, sourcePath: string, overwrite?: boolean) =>
+  handle("skins:installPath", (_e, sourcePath: string, overwrite?: boolean) =>
     installSkinWithConfirm(sourcePath, overwrite)
   );
-  ipcMain.handle("skins:uninstall", (_e, id: string) => uninstallSkin(userData(), id));
-  ipcMain.handle("skins:openDir", async () => {
+  handle("skins:uninstall", (_e, id: string) => uninstallSkin(userData(), id));
+  handle("skins:openDir", async () => {
     const dir = skinsRootOf(userData());
     fs.mkdirSync(dir, { recursive: true });
     await shell.openPath(dir);
     return true;
   });
-  ipcMain.handle("skins:exportTemplate", async () => {
+  handle("skins:exportTemplate", async () => {
     const r = await dialog.showOpenDialog(win!, {
       title: "选择皮肤模板导出位置",
       buttonLabel: "导出模板到此处",
@@ -1757,31 +1365,36 @@ function registerIpc(): void {
     if (out.ok && out.dir) await shell.openPath(out.dir);
     return out;
   });
-  ipcMain.handle("backup:restore", async (_e, filePath?: string) => {
+  handle("backup:restore", async (_e, filePath?: string) => {
     if (!lib) return null;
     let pick = typeof filePath === "string" && filePath.trim() ? path.resolve(filePath.trim()) : "";
     if (!pick) {
       const r = await dialog.showOpenDialog(win!, {
         title: "选择要恢复的备份",
         properties: ["openFile"],
-        filters: [{ name: "SQLite", extensions: ["db", "sqlite", "bak"] }]
+        filters: [
+          { name: "书库备份", extensions: ["db", "sqlite", "bak", "booklib-sync"] },
+          { name: "同步快照", extensions: ["booklib-sync"] }
+        ]
       });
       if (r.canceled || !r.filePaths[0]) return null;
       pick = r.filePaths[0];
     } else if (!fs.existsSync(pick)) {
       return { ok: false, msg: "备份文件不存在" };
     }
-    const snapshot = isReviewSnapshot(pick);
+    const syncSnapshot = path.extname(pick).toLowerCase() === ".booklib-sync";
+    const snapshot = !syncSnapshot && isReviewSnapshot(pick);
     const sure = await dialog.showMessageBox(win!, {
       type: "warning",
       buttons: ["取消", "覆盖并重启"],
-      defaultId: 1,
+      defaultId: syncSnapshot ? 0 : 1,
       cancelId: 0,
-      message: snapshot ? "用这份备份覆盖当前数据库和书评目录？" : "用这份备份覆盖当前数据库？",
+      message: syncSnapshot ? "用这份快照恢复书库、封面和书评？" : snapshot
+        ? "用这份备份覆盖当前数据库和书评目录？" : "用这份备份覆盖当前数据库？",
       detail:
         pick +
         "\n\n" +
-        (snapshot ? "数据库和书评目录会一起被替换。" : "只替换数据库文件，不会改动书评目录。") +
+        (syncSnapshot ? "书目、封面和书评都会恢复。" : snapshot ? "数据库和书评目录会一起被替换。" : "只替换数据库文件，不会改动书评目录。") +
         "\n当前库会先自动备份一份到 backups 目录，然后软件重启。"
     });
     if (sure.response !== 1) return { ok: false, msg: "已取消" };
@@ -1791,6 +1404,14 @@ function registerIpc(): void {
     const savedLib = lib;
     const target = savedLib.dbFile;
     try {
+      if (syncSnapshot) {
+        stopWatch();
+        const conn = D();
+        applySyncSnapshot(conn, savedLib, pick, inspectSyncSnapshot(pick), captureSync(conn, savedLib).hash);
+        app.relaunch();
+        app.exit(0);
+        return { ok: true, msg: "正在重启" };
+      }
       await backupReviewLibrary(D(), savedLib.reviewDir, savedLib.backupDir, "migration");
       const flushedAgain = await flushReviews("restore");
       if (!flushedAgain.ok) return { ok: false, msg: flushedAgain.msg || "书评还没保存成功" };
@@ -1814,31 +1435,6 @@ function registerIpc(): void {
     }
   });
 
-  ipcMain.handle("settings:get", (_e, key: string) => getSetting(D(), key, ""));
-  ipcMain.handle("settings:set", (_e, key: string, value: string) => {
-    setSetting(D(), key, value);
-    return true;
-  });
-  ipcMain.handle("views:list", () => readViews(D()));
-  /* 切书库的空当里界面可能还捏着上一库的视图：带了 expectedRoot 就只认当前库 */
-  ipcMain.handle("views:save", (_e, views: unknown, expectedRoot?: string) => {
-    if (expectedRoot && (!lib || expectedRoot !== lib.root)) {
-      return { ok: false, msg: "书库已经切换，这次的视图没有保存" };
-    }
-    return saveViews(D(), views);
-  });
-
-  ipcMain.handle("data:info", () => {
-    if (!lib) return { dir: "", covers: 0, bytes: 0, books: 0, reviews: 0 };
-    const s = survey(lib.root);
-    return {
-      dir: lib.root,
-      covers: s.covers,
-      bytes: 0,
-      books: db ? counts(db).books : 0,
-      reviews: db ? counts(db).reviews : 0
-    };
-  });
 }
 
 /* 单实例：第二次点图标只是把已有窗口顶到前面，不另起一个进程去抢数据库 */
@@ -1858,7 +1454,10 @@ if (!app.requestSingleInstanceLock()) {
 
   app.whenReady().then(() => {
     protocol.handle("cover", (req) => {
-      const name = decodeURIComponent(new URL(req.url).pathname.replace(/^\//, ""));
+      const url = new URL(req.url);
+      if (url.hostname === "nas") return fetchNasCover(url.pathname.slice(1));
+      const name = decodeURIComponent(url.pathname.replace(/^\//, ""));
+      if (nasSelected()) return fetchNasCover(Buffer.from(name).toString("base64url"));
       const base = lib ? lib.coverDir : "";
       if (!base) return new Response("", { status: 404 });
       const file = path.join(base, path.basename(name));
@@ -1867,6 +1466,16 @@ if (!app.requestSingleInstanceLock()) {
     });
 
     registerIpc();
+    registerNasIpc((event) => event.sender === win?.webContents, async (account, direction) => {
+      if (!win) throw new SyncError("未找到书库窗口");
+      try {
+        return await synchronizeLibrary(win, account, direction, async () => {
+          const local = await localLibraryForSync();
+          if (local) stopWatch();
+          return local;
+        });
+      } finally { if (lib) startWatch(); }
+    });
 
     createWindow();
 
@@ -1904,6 +1513,7 @@ if (!app.requestSingleInstanceLock()) {
           return;
         }
         if (autoBackupTask) await autoBackupTask.catch(() => undefined);
+        await suspendNas();
         appQuitting = true;
         quitAllowed = true;
         app.quit();

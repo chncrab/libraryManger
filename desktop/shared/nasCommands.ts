@@ -1,0 +1,17 @@
+export type NasEvent =
+  | { type: "library:reviews-changed"; args: [] }
+  | { type: "reviews:saveState" | "cats:changed" | "backup:changed" | "covers:batchProgress"; args: unknown[] };
+
+export const NAS_READ_COMMANDS = new Set([
+  "books:list", "books:fieldSuggestions", "books:get", "books:facets", "books:countries", "books:newOptions",
+  "series:avg", "series:list", "series:books", "series:review", "read:timeline", "read:stats",
+  "reviews:list", "reviews:read", "reviews:search", "reviews:fileName", "reviews:dirInfo",
+  "cats:tree", "fields:list", "settings:get", "views:list", "data:info",
+  "covers:detail", "covers:thumb", "covers:queue", "covers:batchState",
+  "backup:list", "backup:getConfig", "files:chunk"
+]);
+
+export const NAS_DEVICE_CHANNELS = new Set([
+  "app:windowTheme", "app:isMaximized", "startup:open",
+  "library:recent", "library:choose", "library:open", "library:default", "library:defaultPath", "library:forgetRecent"
+]);

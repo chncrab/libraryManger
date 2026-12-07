@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 import type { CategoryDraftResult } from "../shared/categoryDraft";
+import type { NasApi } from "../shared/nas";
 import type {
   BooklibApi,
   BookPatch,
@@ -180,3 +181,30 @@ const api: BooklibApi = {
 };
 
 contextBridge.exposeInMainWorld("api", api);
+const nasApi: NasApi = {
+  probe: (address) => ipcRenderer.invoke("nas:probe", address),
+  login: (address, username, password) => ipcRenderer.invoke("nas:login", address, username, password),
+  logout: () => ipcRenderer.invoke("nas:logout"),
+  current: () => ipcRenderer.invoke("nas:current"),
+  savedLogin: () => ipcRenderer.invoke("nas:savedLogin"),
+  savedAccounts: () => ipcRenderer.invoke("nas:savedAccounts"),
+  changePassword: (current, next) => ipcRenderer.invoke("nas:changePassword", current, next),
+  sync: (direction) => ipcRenderer.invoke("nas:sync", direction),
+  onStatus: (cb) => {
+    const listener: Parameters<typeof ipcRenderer.on>[1] = (_event, value) => cb(value);
+    ipcRenderer.on("nas:status", listener);
+    return () => ipcRenderer.removeListener("nas:status", listener);
+  },
+  onExpired: (cb) => {
+    const listener = () => cb();
+    ipcRenderer.on("nas:expired", listener);
+    return () => ipcRenderer.removeListener("nas:expired", listener);
+  },
+  onNotice: (cb) => {
+    const listener = (_event: unknown, message: string) => cb(message);
+    ipcRenderer.on("nas:notice", listener);
+    return () => ipcRenderer.removeListener("nas:notice", listener);
+  },
+  read: (operation, args) => ipcRenderer.invoke("nas:read", operation, args)
+};
+contextBridge.exposeInMainWorld("nasApi", nasApi);

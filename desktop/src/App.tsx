@@ -8,6 +8,8 @@ import DetailPanel from "./components/DetailPanel";
 import ReviewLib from "./components/ReviewLib";
 import ReadView from "./components/ReadView";
 import CtxMenu, { type CtxItem } from "./components/CtxMenu";
+import NasAccount from "./nas/NasAccount";
+import type { NasConnection, NasStatus, NasSyncDirection } from "../shared/nas";
 import CategoryAdmin from "./components/CategoryAdmin";
 import FieldAdmin from "./components/FieldAdmin";
 import CoverBatch from "./components/CoverBatch";
@@ -118,7 +120,16 @@ interface CtxState {
   book: BookRow;
 }
 
-export default function App({ startupError, onStartupReady }: { startupError: string; onStartupReady: () => void }) {
+export default function App({ startupError, onStartupReady, nas, nasNotice, nasAccount, nasStatus, onConnectNas, onExitNas }: {
+  startupError: string;
+  onStartupReady: () => void;
+  onConnectNas: () => void;
+  nas: boolean;
+  nasNotice?: string;
+  nasAccount: NasConnection | null;
+  nasStatus: NasStatus;
+  onExitNas: () => Promise<void>;
+}) {
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [infoError, setInfoError] = useState("");
   const [dinfo, setDinfo] = useState<{ dir: string; covers: number; books: number; reviews: number } | null>(null);
@@ -318,6 +329,8 @@ export default function App({ startupError, onStartupReady }: { startupError: st
 
   /* 在书库的 reviews 文件夹里改了 md，主进程同步完会喊一声，界面这边重取 */
   useEffect(() => api.onReviewsChanged(() => setTick((t) => t + 1)), []);
+  useEffect(() => nas ? window.nasApi.onNotice((message) => say(message)) : undefined, [nas]);
+  useEffect(() => { if (nasNotice) say(nasNotice); }, [nasNotice]);
   useEffect(() => {
     let active = true;
     const off = api.onCategoriesChanged((changes) => {
@@ -1160,14 +1173,23 @@ export default function App({ startupError, onStartupReady }: { startupError: st
     setMore({ x: r.right - 210, y: r.bottom + 6 });
   };
 
+  const syncBusy = nasStatus === "syncing";
+  const syncItems: { key: NasSyncDirection; label: string }[] = [
+    { key: "auto", label: "自动同步（根据时间戳）" },
+    { key: "push", label: "本地同步到 NAS" },
+    { key: "pull", label: "NAS 同步到本地" }
+  ];
+
   const moreItems: CtxItem[] = [
     ...(page === "library" ? [{ key: "batchAdd", label: "批量录入书目…" }] : []),
     { key: "covers", label: "批量匹配封面…" },
     { key: "cats", label: "分类管理…" },
     { key: "fields", label: "字段管理…" },
     { key: "s1", label: "", sep: true },
-    { key: "switch", label: "切换书库…" },
-    {
+    ...(nas ? [
+      { key: "nasExit", label: "退出 NAS", disabled: syncBusy },
+      { key: "sync", label: "同步", disabled: syncBusy, children: syncItems }
+    ] : [{ key: "switch", label: "切换书库…" }, { key: "nas", label: "连接 NAS…" }, {
       key: "backupMenu",
       label: "备份与迁移",
       children: [
@@ -1185,11 +1207,28 @@ export default function App({ startupError, onStartupReady }: { startupError: st
         { key: "revealRv", label: "打开书评目录" },
         { key: "dbPath", label: "复制书库路径", sep: true }
       ]
-    },
+    }]),
     { key: "s2", label: "", sep: true },
     { key: "theme", label: theme === "dark" ? "切换至浅色模式" : "切换至深色模式", shortcut: "Ctrl+Shift+L" },
     { key: "settings", label: "设置…", shortcut: "Ctrl+," }
   ];
+
+  async function leaveAccount(switchAccount: boolean) {
+    if (syncBusy) return;
+    try {
+      const result = await api.flushReviews();
+      if (!result.ok) { say(result.msg || "书评还没保存好，请先保存再继续"); return; }
+    } catch {
+      if (nasStatus !== "offline" || !window.confirm("NAS 已断开，未发送的书评可能还留在编辑窗口。确定继续切换？")) {
+        say("暂时无法保存 NAS 书评，请恢复连接后再试");
+        return;
+      }
+    }
+    try {
+      if (switchAccount) onConnectNas();
+      else await onExitNas();
+    } catch { say("无法退出账号，请稍后重试"); }
+  }
 
   const pickMore = async (k: string) => {
     if (k === "revealLib") await api.revealLibrary();
@@ -1219,6 +1258,18 @@ export default function App({ startupError, onStartupReady }: { startupError: st
       const r = await api.chooseLibrary();
       if (r?.ok) window.location.reload();
       else if (r) say(r.msg || "已取消");
+    }
+    if (k === "nas") await leaveAccount(true);
+    if (k === "nasExit") await leaveAccount(false);
+    if (k === "auto" || k === "push" || k === "pull") {
+      try {
+        const result = await window.nasApi.sync(k);
+        say(result.ok ? result.value.message : result.message);
+        if (result.ok && result.value.changedNas) {
+          bump();
+          void loadViews().then((views) => putViews(views.views)).catch(() => undefined);
+        }
+      } catch { say("同步未完成，请重试"); }
     }
     if (k === "dbPath") {
       await copyText(dinfo?.dir || info?.libraryRoot || "");
@@ -1353,7 +1404,11 @@ export default function App({ startupError, onStartupReady }: { startupError: st
       <div className="app">
         <div className="window-titlebar-placeholder" aria-hidden="true" />
         {info || infoError ? (
-          <LibraryGate initialMessage={startupError || infoError} onOpened={() => window.location.reload()} />
+          <LibraryGate
+            initialMessage={startupError || infoError}
+            onOpened={() => window.location.reload()}
+            onConnectNas={onConnectNas}
+          />
         ) : null}
       </div>
     );
@@ -1530,9 +1585,15 @@ export default function App({ startupError, onStartupReady }: { startupError: st
             阅读记录
           </button>
         </div>
-        <button className="mini" onClick={moreMenu} title="备份、恢复、主题">
+        {nas ? <button className="mini" type="button" onClick={() => {
+          bump();
+          void loadViews().then((result) => putViews(result.views)).catch(() => undefined);
+        }}>刷新</button> : null}
+        <button className="mini" onClick={moreMenu} title={nas ? "同步与设置" : "备份、恢复、主题"}>
           更多 ▾
         </button>
+        <NasAccount account={nasAccount} status={nasStatus} connect={() => { void leaveAccount(true); }}
+          exit={() => { void leaveAccount(false); }} />
       </header>
 
       <div className="body" onMouseDownCapture={(e) => {

@@ -69,6 +69,7 @@ async function boot() {
   };
 
   let startupError = "";
+  let startupNasError = "";
   let hasLibrary = false;
 
   let stopProgress: (() => void) | undefined;
@@ -84,6 +85,7 @@ async function boot() {
 
     if (library.status === "fulfilled") {
       startupError = library.value.error;
+      startupNasError = library.value.nasError || "";
       hasLibrary = library.value.hasLibrary;
     } else {
       console.error("[startup]", library.reason);
@@ -116,7 +118,7 @@ async function boot() {
       window.setTimeout(() => screen.remove(), 300);
     };
 
-    appModule.value.mountApp({ startupError, onStartupReady: finishStartup });
+    appModule.value.mountApp({ startupError, startupNasError, onStartupReady: finishStartup });
   } catch (error) {
     console.error("[startup]", error);
     update({ percent: 100, message: "启动失败，请重新启动应用" });

@@ -705,7 +705,7 @@ export interface StartupProgress {
 }
 
 export interface BooklibApi {
-  startLibrary(): Promise<{ hasLibrary: boolean; error: string }>;
+  startLibrary(): Promise<{ hasLibrary: boolean; error: string; nasError?: string }>;
   onStartupProgress(cb: (progress: StartupProgress) => void): () => void;
   info(): Promise<AppInfo>;
   setWindowTheme(theme: "light" | "dark" | { theme: "light" | "dark"; bg?: string; color?: string; symbolColor?: string }): Promise<void>;
