@@ -70,6 +70,13 @@ import {
   pruneRecent,
   copyLibrary
 } from "./services/libraryService";
+import {
+  exportSkinTemplate,
+  installSkinFromPath,
+  listInstalledSkins,
+  skinsRootOf,
+  uninstallSkin
+} from "./services/skinService";
 import type { LibraryPaths } from "./services/libraryService";
 import type { BookPatch, BookQuery, FieldInput, FieldPatch, FieldType, ReviewInput, ReviewPatch, SeriesPatch, SeriesQuery } from "../shared/types";
 import type { CoverBatchState, CoverCandidate, StartupProgress } from "../shared/types";
@@ -79,6 +86,7 @@ const DEV_URL = process.env.VITE_DEV_SERVER_URL || "";
 /* 少数机器或远程桌面里 GPU 进程会崩，崩了窗口直接黑屏退出。
    加 --soft 启动参数或 BOOKLIB_SOFTWARE_GL=1 时走软件渲染 */
 const SOFT_GL = process.argv.includes("--soft") || process.env.BOOKLIB_SOFTWARE_GL === "1";
+const SAFE_SKIN = process.argv.includes("--safe-skin") || process.env.BOOKLIB_SAFE_SKIN === "1";
 if (SOFT_GL) {
   app.disableHardwareAcceleration();
   app.commandLine.appendSwitch("disable-gpu");
@@ -1691,6 +1699,64 @@ function registerIpc(): void {
   ipcMain.handle("backup:setConfig", (_e, patch: { enabled?: boolean; keep?: number }) =>
     setAutoBackupConfig(userData(), patch || {})
   );
+
+  /* ---- 外置主题与控件样式包 ---- */
+  const installSkinWithConfirm = async (sourcePath: string, overwrite?: boolean) => {
+    const first = installSkinFromPath(userData(), sourcePath, !!overwrite);
+    if (!first.conflict || overwrite || !win) return first;
+    const ask = await dialog.showMessageBox(win, {
+      type: "question",
+      buttons: ["取消", "覆盖更新"],
+      defaultId: 1,
+      cancelId: 0,
+      message: `已安装皮肤包「${first.existingName || ""}」`,
+      detail: `当前版本：${first.existingVersion || "未知"}\n新包名称：${first.incomingName || ""}（${first.incomingVersion || "1.0.0"}）\n\n要覆盖更新已有皮肤包吗？`
+    });
+    if (ask.response !== 1) return { ok: false, canceled: true };
+    return installSkinFromPath(userData(), sourcePath, true);
+  };
+
+  ipcMain.handle("skins:list", () => listInstalledSkins(userData(), SAFE_SKIN));
+  ipcMain.handle("skins:installZip", async () => {
+    const r = await dialog.showOpenDialog(win!, {
+      title: "安装皮肤包 (.zip)",
+      buttonLabel: "安装皮肤包",
+      filters: [{ name: "ZIP 皮肤包", extensions: ["zip"] }],
+      properties: ["openFile"]
+    });
+    if (r.canceled || !r.filePaths[0]) return { ok: false, canceled: true };
+    return installSkinWithConfirm(r.filePaths[0]);
+  });
+  ipcMain.handle("skins:installDir", async () => {
+    const r = await dialog.showOpenDialog(win!, {
+      title: "导入皮肤文件夹",
+      buttonLabel: "导入这个文件夹",
+      properties: ["openDirectory"]
+    });
+    if (r.canceled || !r.filePaths[0]) return { ok: false, canceled: true };
+    return installSkinWithConfirm(r.filePaths[0]);
+  });
+  ipcMain.handle("skins:installPath", (_e, sourcePath: string, overwrite?: boolean) =>
+    installSkinWithConfirm(sourcePath, overwrite)
+  );
+  ipcMain.handle("skins:uninstall", (_e, id: string) => uninstallSkin(userData(), id));
+  ipcMain.handle("skins:openDir", async () => {
+    const dir = skinsRootOf(userData());
+    fs.mkdirSync(dir, { recursive: true });
+    await shell.openPath(dir);
+    return true;
+  });
+  ipcMain.handle("skins:exportTemplate", async () => {
+    const r = await dialog.showOpenDialog(win!, {
+      title: "选择皮肤模板导出位置",
+      buttonLabel: "导出模板到此处",
+      properties: ["openDirectory", "createDirectory"]
+    });
+    if (r.canceled || !r.filePaths[0]) return { ok: false, canceled: true };
+    const out = exportSkinTemplate(r.filePaths[0]);
+    if (out.ok && out.dir) await shell.openPath(out.dir);
+    return out;
+  });
   ipcMain.handle("backup:restore", async (_e, filePath?: string) => {
     if (!lib) return null;
     let pick = typeof filePath === "string" && filePath.trim() ? path.resolve(filePath.trim()) : "";

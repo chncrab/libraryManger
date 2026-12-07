@@ -34,6 +34,25 @@
         if (m === "1") document.documentElement.setAttribute("data-reduce-motion", "");
         else if (m === "0") document.documentElement.dataset.motionPref = "0";
         var boot = t === "light" ? (LIGHT_BOOT[lp] || LIGHT_BOOT.paper) : (DARK_BOOT[dp] || DARK_BOOT.obsidian);
+        var activePreset = t === "light" ? lp : dp;
+        try {
+          var customBoot = JSON.parse(localStorage.getItem("booklib.bootTheme") || "null");
+          if (
+            customBoot &&
+            customBoot.theme === t &&
+            customBoot.preset === activePreset &&
+            typeof customBoot.bg === "string" &&
+            typeof customBoot.bg2 === "string" &&
+            typeof customBoot.fg === "string"
+          ) {
+            boot = {
+              bg: customBoot.bg,
+              bg2: customBoot.bg2,
+              fg: customBoot.fg,
+              line: typeof customBoot.line === "string" ? customBoot.line : boot.line
+            };
+          }
+        } catch {}
         document.documentElement.style.setProperty("--boot-bg", boot.bg);
         document.documentElement.style.setProperty("--boot-bg2", boot.bg2);
         document.documentElement.style.setProperty("--boot-fg", boot.fg);

@@ -3,6 +3,7 @@
 import type { BookSearchField } from "./bookSearch";
 import type { BookFilterGroup } from "./filterRules";
 import type { NewBookInput, NewBookOptions, NewBookResult } from "./bookCreation";
+import type { SkinInstallResult, SkinListResult } from "./skins";
 
 export type MediaType = "小说" | "漫画";
 
@@ -859,4 +860,14 @@ export interface BooklibApi {
   coverQueue(): Promise<CoverQueueItem[]>;
   acceptQueuedCover(bookId: string, backfill: boolean): Promise<CoverApplyResult>;
   skipQueuedCover(bookId: string): Promise<{ ok: boolean }>;
+
+  /** 外置主题与控件样式包管理 */
+  pathForFile(file: File): string;
+  listSkins(): Promise<SkinListResult>;
+  installSkinZip(): Promise<SkinInstallResult>;
+  installSkinDir(): Promise<SkinInstallResult>;
+  installSkinPath(sourcePath: string, overwrite?: boolean): Promise<SkinInstallResult>;
+  uninstallSkin(id: string): Promise<{ ok: boolean; msg?: string }>;
+  openSkinsDir(): Promise<boolean>;
+  exportSkinTemplate(): Promise<{ ok: boolean; dir?: string; canceled?: boolean; msg?: string }>;
 }

@@ -36,6 +36,12 @@ import {
   type DarkPreset,
   type LightPreset
 } from "./themes";
+import {
+  collectExternalPresets,
+  persistBootThemeSnapshot,
+  syncExternalSkinStyles
+} from "./skinRuntime";
+import type { InstalledSkinPack } from "../shared/skins";
 import NewBookDrawer from "./components/NewBookDrawer";
 import NewBookDialog from "./components/NewBookDialog";
 import useTableZoom from "./components/TableZoom";
@@ -138,9 +144,14 @@ export default function App({ startupError, onStartupReady }: { startupError: st
   const [sorts, setSorts] = useState<SortSpec[]>(() => normalizeSorts(loadJson<unknown>("sorts", DEFAULT_SORTS)));
   const [hidden, setHidden] = useState<string[]>(() => loadJson<string[]>("cols", DEFAULT_HIDDEN));
   const [theme, setTheme] = useState(() => loadStr("theme", "dark"));
-  const [darkPreset, setDarkPreset] = useState<DarkPreset>(() => normalizeDarkPreset(loadStr("darkPreset", "obsidian")));
-  const [lightPreset, setLightPreset] = useState<LightPreset>(() => normalizeLightPreset(loadStr("lightPreset", "paper")));
-  const [buttonStyle, setButtonStyle] = useState<ButtonStyle>(() => normalizeButtonStyle(loadStr("buttonStyle", "raised")));
+  const [darkPreset, setDarkPreset] = useState<DarkPreset>(() => normalizeDarkPreset(loadStr("darkPreset", "obsidian"), true));
+  const [lightPreset, setLightPreset] = useState<LightPreset>(() => normalizeLightPreset(loadStr("lightPreset", "paper"), true));
+  const [buttonStyle, setButtonStyle] = useState<ButtonStyle>(() => normalizeButtonStyle(loadStr("buttonStyle", "raised"), true));
+  const [skinPacks, setSkinPacks] = useState<InstalledSkinPack[]>([]);
+  const [skinWarnings, setSkinWarnings] = useState<string[]>([]);
+  const [skinSafeMode, setSkinSafeMode] = useState(false);
+  const [skinsDir, setSkinsDir] = useState("");
+  const [skinsLoaded, setSkinsLoaded] = useState(false);
   const [tagScheme, setTagScheme] = useState<TagScheme>(() => normalizeTagScheme(loadStr("tagScheme", "soft")));
   const [startupView, setStartupView] = useState<StartupViewPref>(() => normalizeStartupView(loadStr("startupView", "all")));
   const [confirmBookDelete, setConfirmBookDelete] = useState<boolean>(() => loadStr("confirmBookDelete", "1") !== "0");
@@ -405,6 +416,44 @@ export default function App({ startupError, onStartupReady }: { startupError: st
     return () => window.clearTimeout(t);
   }, [temp.q, viewId]);
 
+  const refreshSkins = useCallback(async () => {
+    try {
+      const res = await api.listSkins();
+      setSkinPacks(res.packs || []);
+      setSkinWarnings(res.warnings || []);
+      setSkinSafeMode(Boolean(res.safeMode));
+      setSkinsDir(res.dir || "");
+      return res;
+    } catch {
+      setSkinPacks([]);
+      setSkinWarnings([]);
+      setSkinSafeMode(false);
+      return null;
+    } finally {
+      setSkinsLoaded(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshSkins();
+  }, [refreshSkins]);
+
+  useEffect(() => {
+    if (!skinsLoaded) return;
+    const ext = collectExternalPresets(skinPacks);
+    const validDark = DARK_PRESETS.some((p) => p.id === darkPreset)
+      || (!skinSafeMode && ext.dark.some((p) => p.id === darkPreset));
+    if (!validDark) setDarkPreset("obsidian");
+
+    const validLight = LIGHT_PRESETS.some((p) => p.id === lightPreset)
+      || (!skinSafeMode && ext.light.some((p) => p.id === lightPreset));
+    if (!validLight) setLightPreset("paper");
+
+    const validCtrl = normalizeButtonStyle(buttonStyle, false) === buttonStyle
+      || (!skinSafeMode && ext.controls.some((c) => c.id === buttonStyle));
+    if (!validCtrl) setButtonStyle("raised");
+  }, [skinsLoaded, skinPacks, skinSafeMode, darkPreset, lightPreset, buttonStyle]);
+
   useEffect(() => saveJson("sorts", sorts), [sorts]);
   useEffect(() => saveJson("cols", hidden), [hidden]);
   useEffect(() => saveJson("seriesSorts", serSorts), [serSorts]);
@@ -417,16 +466,38 @@ export default function App({ startupError, onStartupReady }: { startupError: st
     saveStr("darkPreset", darkPreset);
     saveStr("lightPreset", lightPreset);
     saveStr("buttonStyle", buttonStyle);
-    const meta = theme === "light"
-      ? LIGHT_PRESETS.find((p) => p.id === lightPreset) || LIGHT_PRESETS[0]
-      : DARK_PRESETS.find((p) => p.id === darkPreset) || DARK_PRESETS[0];
-    void api.setWindowTheme({
-      theme: theme === "light" ? "light" : "dark",
-      bg: meta.bg,
-      color: meta.bg2,
-      symbolColor: meta.fg
-    }).catch(() => undefined);
-  }, [theme, darkPreset, lightPreset, buttonStyle]);
+    syncExternalSkinStyles({ packs: skinPacks, activeDarkId: darkPreset, activeLightId: lightPreset, safeMode: skinSafeMode });
+
+    const ext = skinSafeMode ? { dark: [], light: [], controls: [] } : collectExternalPresets(skinPacks);
+    const mode = theme === "light" ? "light" : "dark";
+    const meta = mode === "light"
+      ? LIGHT_PRESETS.find((p) => p.id === lightPreset) || ext.light.find((p) => p.id === lightPreset)
+      : DARK_PRESETS.find((p) => p.id === darkPreset) || ext.dark.find((p) => p.id === darkPreset);
+    if (meta) {
+      persistBootThemeSnapshot({
+        theme: mode,
+        preset: mode === "light" ? lightPreset : darkPreset,
+        bg: meta.bg,
+        bg2: meta.bg2,
+        fg: meta.fg,
+        line: meta.line
+      });
+      void api.setWindowTheme({
+        theme: mode,
+        bg: meta.bg,
+        color: meta.bg2,
+        symbolColor: meta.fg
+      }).catch(() => undefined);
+    } else if (skinsLoaded) {
+      const fb = mode === "light" ? LIGHT_PRESETS[0] : DARK_PRESETS[0];
+      void api.setWindowTheme({
+        theme: mode,
+        bg: fb.bg,
+        color: fb.bg2,
+        symbolColor: fb.fg
+      }).catch(() => undefined);
+    }
+  }, [theme, darkPreset, lightPreset, buttonStyle, skinPacks, skinSafeMode, skinsLoaded]);
   useEffect(() => {
     document.documentElement.dataset.tagScheme = tagScheme;
     saveStr("tagScheme", tagScheme);
@@ -1273,8 +1344,8 @@ export default function App({ startupError, onStartupReady }: { startupError: st
   }, [seriesRows, seriesRowsKey, seriesKey, serSorts]);
 
   useEffect(() => {
-    if (infoError || (info && (!info.hasLibrary || rowsKey === bookKey))) onStartupReady();
-  }, [info, infoError, rowsKey, bookKey, onStartupReady]);
+    if (skinsLoaded && (infoError || (info && (!info.hasLibrary || rowsKey === bookKey)))) onStartupReady();
+  }, [skinsLoaded, info, infoError, rowsKey, bookKey, onStartupReady]);
 
   /* 还没选书库就先把整页换成选择页，主界面一律不铺 */
   if (!info?.hasLibrary) {
@@ -1638,6 +1709,11 @@ export default function App({ startupError, onStartupReady }: { startupError: st
           onChangeButtonStyle={setButtonStyle}
           tagScheme={tagScheme}
           onChangeTagScheme={setTagScheme}
+          skinPacks={skinPacks}
+          skinWarnings={skinWarnings}
+          skinSafeMode={skinSafeMode}
+          skinsDir={skinsDir}
+          onRefreshSkins={refreshSkins}
           motionPref={motionPref}
           onChangeMotionPref={setMotionPref}
           startupView={startupView}

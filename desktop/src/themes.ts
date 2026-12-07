@@ -1,26 +1,17 @@
-export type DarkPreset = "obsidian" | "pine" | "indigo" | "moss" | "rosewood" | "warmbrown" | "classicgold";
-export type LightPreset = "paper" | "ivory";
-export type ButtonStyle = "raised" | "hairline" | "pill" | "ghost";
+import {
+  parseExtSkinId,
+  type BuiltInButtonStyle,
+  type BuiltInDarkPreset,
+  type BuiltInLightPreset,
+  type ButtonStyle,
+  type DarkPreset,
+  type LightPreset,
+  type ThemePresetMeta
+} from "../shared/skins";
 
-export interface ThemePresetMeta<T extends string> {
-  id: T;
-  name: string;
-  desc: string;
-  bg: string;
-  bg2: string;
-  surfaceRaised: string;
-  surfaceSunken: string;
-  line: string;
-  line2: string;
-  fg: string;
-  fg2: string;
-  acc: string;
-  acc2: string;
-  accSoft: string;
-  accFg: string;
-}
+export type { BuiltInButtonStyle, BuiltInDarkPreset, BuiltInLightPreset, ButtonStyle, DarkPreset, LightPreset, ThemePresetMeta };
 
-export const DARK_PRESETS: ThemePresetMeta<DarkPreset>[] = [
+export const DARK_PRESETS: ThemePresetMeta<BuiltInDarkPreset>[] = [
   {
     id: "obsidian",
     name: "曜石纯黑",
@@ -142,7 +133,7 @@ export const DARK_PRESETS: ThemePresetMeta<DarkPreset>[] = [
   }
 ];
 
-export const LIGHT_PRESETS: ThemePresetMeta<LightPreset>[] = [
+export const LIGHT_PRESETS: ThemePresetMeta<BuiltInLightPreset>[] = [
   {
     id: "paper",
     name: "宣纸朱砂",
@@ -179,21 +170,36 @@ export const LIGHT_PRESETS: ThemePresetMeta<LightPreset>[] = [
   }
 ];
 
-export const BUTTON_STYLES: { id: ButtonStyle; name: string; desc: string }[] = [
+export const BUTTON_STYLES: { id: BuiltInButtonStyle; name: string; desc: string }[] = [
   { id: "raised", name: "纸笺轻浮", desc: "微凸质感配细边框与轻投影" },
   { id: "hairline", name: "素雅描边", desc: "半透轻底配清晰细线描边" },
   { id: "pill", name: "柔囊印记", desc: "全圆角胶囊造型，柔和亲和" },
   { id: "ghost", name: "微感扁平", desc: "无边框轻色块填充，简洁专注" }
 ];
 
-export function normalizeDarkPreset(v: string): DarkPreset {
-  return DARK_PRESETS.some((x) => x.id === v) ? (v as DarkPreset) : "obsidian";
+export function normalizeDarkPreset(v: string, allowExternal = false): DarkPreset {
+  if (DARK_PRESETS.some((x) => x.id === v)) return v as BuiltInDarkPreset;
+  if (allowExternal) {
+    const ext = parseExtSkinId(v);
+    if (ext?.kind === "theme" && ext.mode === "dark") return v;
+  }
+  return "obsidian";
 }
 
-export function normalizeLightPreset(v: string): LightPreset {
-  return LIGHT_PRESETS.some((x) => x.id === v) ? (v as LightPreset) : "paper";
+export function normalizeLightPreset(v: string, allowExternal = false): LightPreset {
+  if (LIGHT_PRESETS.some((x) => x.id === v)) return v as BuiltInLightPreset;
+  if (allowExternal) {
+    const ext = parseExtSkinId(v);
+    if (ext?.kind === "theme" && ext.mode === "light") return v;
+  }
+  return "paper";
 }
 
-export function normalizeButtonStyle(v: string): ButtonStyle {
-  return BUTTON_STYLES.some((x) => x.id === v) ? (v as ButtonStyle) : "raised";
+export function normalizeButtonStyle(v: string, allowExternal = false): ButtonStyle {
+  if (BUTTON_STYLES.some((x) => x.id === v)) return v as BuiltInButtonStyle;
+  if (allowExternal) {
+    const ext = parseExtSkinId(v);
+    if (ext?.kind === "controls") return v;
+  }
+  return "raised";
 }

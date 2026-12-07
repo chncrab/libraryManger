@@ -1,35 +1,16 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { categoryTagStyle } from "./CategoryTagDialog";
-import { stateTagStyle } from "./stateColors";
 import { loadJson, saveJson } from "../store";
 import SettingsStorageTab from "./SettingsStorageTab";
 import SettingsBackupTab from "./SettingsBackupTab";
 import SettingsAboutTab from "./SettingsAboutTab";
-import {
-  BUTTON_STYLES,
-  DARK_PRESETS,
-  LIGHT_PRESETS,
-  type ButtonStyle,
-  type DarkPreset,
-  type LightPreset,
-  type ThemePresetMeta
-} from "../themes";
+import SettingsSkinTab, { TAG_SCHEMES, type TagScheme } from "./SettingsSkinTab";
+import type { InstalledSkinPack } from "../../shared/skins";
+import type { ButtonStyle, DarkPreset, LightPreset } from "../themes";
 
-export type TagScheme = "soft" | "morandi" | "dot" | "spine";
+export { TAG_SCHEMES, type TagScheme };
 export type StartupViewPref = "all" | "firstShelf" | "last";
 export type SettingsTab = "general" | "library" | "backup" | "skin" | "about";
-
-export const TAG_SCHEMES: {
-  id: TagScheme;
-  name: string;
-  desc: string;
-}[] = [
-  { id: "soft", name: "雅致柔印", desc: "半透柔底配细边框，与工具栏高亮标签同系" },
-  { id: "morandi", name: "莫兰迪矿石", desc: "低饱和实底胶囊，随深浅主题调校明度" },
-  { id: "dot", name: "极简彩点", desc: "素雅底座融入主题，仅以左侧彩点区分属性" },
-  { id: "spine", name: "藏书左竖条", desc: "极淡染底配左侧竖向色条，呼应左栏高亮条" }
-];
 
 export function normalizeTagScheme(v: string): TagScheme {
   return v === "morandi" || v === "dot" || v === "spine" ? v : "soft";
@@ -50,6 +31,11 @@ interface Props {
   onChangeButtonStyle: (b: ButtonStyle) => void;
   tagScheme: TagScheme;
   onChangeTagScheme: (s: TagScheme) => void;
+  skinPacks: InstalledSkinPack[];
+  skinWarnings: string[];
+  skinSafeMode: boolean;
+  skinsDir: string;
+  onRefreshSkins: () => Promise<unknown>;
   motionPref: "auto" | "1" | "0";
   onChangeMotionPref: (m: "auto" | "1" | "0") => void;
   startupView: StartupViewPref;
@@ -66,15 +52,6 @@ interface Props {
   onOpenFields: () => void;
   onClose: () => void;
 }
-
-const PREVIEW_CATEGORIES: { name: string; color?: string }[] = [
-  { name: "推理", color: "#4e8a52" },
-  { name: "悬疑", color: "#3c79a8" },
-  { name: "社会派", color: "#b6533e" },
-  { name: "日常" }
-];
-
-const PREVIEW_STATES = ["实体", "私印", "电子书", "预定中"];
 
 const NAV_TABS: { id: SettingsTab; label: string }[] = [
   { id: "general", label: "常规" },
@@ -102,26 +79,6 @@ function initialRect() {
   };
 }
 
-function themeSwatchVars(p: ThemePresetMeta<string>): CSSProperties {
-  return {
-    background: p.bg,
-    color: p.fg,
-    "--bg": p.bg,
-    "--bg2": p.bg2,
-    "--bg4": p.line,
-    "--surface-raised": p.surfaceRaised,
-    "--surface-sunken": p.surfaceSunken,
-    "--line": p.line,
-    "--line2": p.line2,
-    "--fg": p.fg,
-    "--fg2": p.fg2,
-    "--acc": p.acc,
-    "--acc2": p.acc2,
-    "--acc-soft": p.accSoft,
-    "--acc-fg": p.accFg
-  } as CSSProperties;
-}
-
 export default function SettingsDialog({
   theme,
   onChangeTheme,
@@ -133,6 +90,11 @@ export default function SettingsDialog({
   onChangeButtonStyle,
   tagScheme,
   onChangeTagScheme,
+  skinPacks,
+  skinWarnings,
+  skinSafeMode,
+  skinsDir,
+  onRefreshSkins,
   motionPref,
   onChangeMotionPref,
   startupView,
@@ -158,6 +120,7 @@ export default function SettingsDialog({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        if (document.querySelector(".cfm")) return;
         e.stopPropagation();
         onClose();
       }
@@ -317,190 +280,25 @@ export default function SettingsDialog({
             ) : tab === "about" ? (
               <SettingsAboutTab libraryPath={libraryPath} stats={stats} onSay={onSay} />
             ) : (
-              <>
-                <section className="settings-sec">
-                  <div className="settings-sec-h">
-                    <b>主题外观</b>
-                    <span className="dim">分别保存深色与浅色所选配色，快捷键 Ctrl+Shift+L 来回切换</span>
-                    <span className="spacer" />
-                    <button type="button" className="mini xs" onClick={resetAppearance}>
-                      恢复默认外观
-                    </button>
-                  </div>
-                  <div className="seg">
-                    <button
-                      type="button"
-                      className={theme === "dark" ? "on" : ""}
-                      onClick={() => onChangeTheme("dark")}
-                    >
-                      深色模式
-                    </button>
-                    <button
-                      type="button"
-                      className={theme === "light" ? "on" : ""}
-                      onClick={() => onChangeTheme("light")}
-                    >
-                      浅色模式
-                    </button>
-                  </div>
-                </section>
-
-                {theme === "dark" ? (
-                  <section className="settings-sec">
-                    <div className="settings-sec-h">
-                      <b>深色配色</b>
-                    </div>
-                    <div className="theme-grid" role="radiogroup" aria-label="深色配色">
-                      {DARK_PRESETS.map((p) => {
-                        const active = darkPreset === p.id;
-                        return (
-                          <button
-                            key={p.id}
-                            type="button"
-                            role="radio"
-                            aria-checked={active}
-                            data-dark-option={p.id}
-                            className={"skin-card" + (active ? " on" : "")}
-                            onClick={() => onChangeDarkPreset(p.id)}
-                          >
-                            <div className="skin-card-head">
-                              <b>{p.name}</b>
-                              {active ? <span className="skin-badge">使用中</span> : null}
-                            </div>
-                            <div className="skin-card-desc">{p.desc}</div>
-                            <div className="theme-swatch-bar" style={themeSwatchVars(p)}>
-                              <span className="theme-swatch-side" style={{ background: p.bg2, color: p.fg2 }}>边栏</span>
-                              <span>正文</span>
-                              <div className="btn-preview compact" data-btn-preview={buttonStyle}>
-                                <span className="mini">普通</span>
-                                <span className="mini primary">主按钮</span>
-                              </div>
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </section>
-                ) : (
-                  <section className="settings-sec">
-                    <div className="settings-sec-h">
-                      <b>浅色配色</b>
-                    </div>
-                    <div className="theme-grid" role="radiogroup" aria-label="浅色配色">
-                      {LIGHT_PRESETS.map((p) => {
-                        const active = lightPreset === p.id;
-                        return (
-                          <button
-                            key={p.id}
-                            type="button"
-                            role="radio"
-                            aria-checked={active}
-                            data-light-option={p.id}
-                            className={"skin-card" + (active ? " on" : "")}
-                            onClick={() => onChangeLightPreset(p.id)}
-                          >
-                            <div className="skin-card-head">
-                              <b>{p.name}</b>
-                              {active ? <span className="skin-badge">使用中</span> : null}
-                            </div>
-                            <div className="skin-card-desc">{p.desc}</div>
-                            <div className="theme-swatch-bar" style={themeSwatchVars(p)}>
-                              <span className="theme-swatch-side" style={{ background: p.bg2, color: p.fg2 }}>边栏</span>
-                              <span>正文</span>
-                              <div className="btn-preview compact" data-btn-preview={buttonStyle}>
-                                <span className="mini">普通</span>
-                                <span className="mini primary">主按钮</span>
-                              </div>
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </section>
-                )}
-
-                <section className="settings-sec">
-                  <div className="settings-sec-h">
-                    <b>按钮样式</b>
-                    <span className="dim">同步当前主题配色，作用于顶栏、工具栏与弹窗按钮</span>
-                  </div>
-                  <div className="skin-grid" role="radiogroup" aria-label="按钮样式">
-                    {BUTTON_STYLES.map((b) => {
-                      const active = buttonStyle === b.id;
-                      return (
-                        <button
-                          key={b.id}
-                          type="button"
-                          role="radio"
-                          aria-checked={active}
-                          data-btn-option={b.id}
-                          className={"skin-card" + (active ? " on" : "")}
-                          onClick={() => onChangeButtonStyle(b.id)}
-                        >
-                          <div className="skin-card-head">
-                            <b>{b.name}</b>
-                            {active ? <span className="skin-badge">使用中</span> : null}
-                          </div>
-                          <div className="skin-card-desc">{b.desc}</div>
-                          <div className="btn-preview" data-btn-preview={b.id}>
-                            <span className="mini">普通按钮</span>
-                            <span className="seg">
-                              <span className="pseg-btn on">书库</span>
-                              <span className="pseg-btn">书评</span>
-                            </span>
-                            <span className="mini primary">确认</span>
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </section>
-
-                <section className="settings-sec">
-                  <div className="settings-sec-h">
-                    <b>分类与拥有配色</b>
-                    <span className="dim">作用于左栏、表格、详情页与分类管理</span>
-                  </div>
-                  <div className="skin-grid" role="radiogroup" aria-label="分类与拥有配色">
-                    {TAG_SCHEMES.map((s) => {
-                      const active = tagScheme === s.id;
-                      return (
-                        <button
-                          key={s.id}
-                          type="button"
-                          role="radio"
-                          aria-checked={active}
-                          data-skin-option={s.id}
-                          className={"skin-card" + (active ? " on" : "")}
-                          onClick={() => onChangeTagScheme(s.id)}
-                        >
-                          <div className="skin-card-head">
-                            <b>{s.name}</b>
-                            {active ? <span className="skin-badge">使用中</span> : null}
-                          </div>
-                          <div className="skin-card-desc">{s.desc}</div>
-                          <div className="skin-preview" data-skin={s.id}>
-                            <div className="skin-preview-row">
-                              {PREVIEW_CATEGORIES.map((c) => (
-                                <span key={c.name} className="skin-tag" style={categoryTagStyle(c.color)}>
-                                  {c.name}
-                                </span>
-                              ))}
-                            </div>
-                            <div className="skin-preview-row">
-                              {PREVIEW_STATES.map((st) => (
-                                <span key={st} className="skin-tag" style={stateTagStyle(st)}>
-                                  {st}
-                                </span>
-                              ))}
-                            </div>
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </section>
-              </>
+              <SettingsSkinTab
+                theme={theme}
+                onChangeTheme={onChangeTheme}
+                darkPreset={darkPreset}
+                onChangeDarkPreset={onChangeDarkPreset}
+                lightPreset={lightPreset}
+                onChangeLightPreset={onChangeLightPreset}
+                buttonStyle={buttonStyle}
+                onChangeButtonStyle={onChangeButtonStyle}
+                tagScheme={tagScheme}
+                onChangeTagScheme={onChangeTagScheme}
+                skinPacks={skinPacks}
+                skinWarnings={skinWarnings}
+                skinSafeMode={skinSafeMode}
+                skinsDir={skinsDir}
+                onRefreshSkins={onRefreshSkins}
+                onResetAppearance={resetAppearance}
+                onSay={onSay}
+              />
             )}
           </div>
         </div>

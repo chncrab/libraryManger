@@ -1516,7 +1516,8 @@ button {
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--acc) 35%, transparent);
 }
 .skin-card-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; width: 100%; }
-.skin-card-head b { font-size: 12.5px; font-weight: 600; color: var(--fg); }
+.skin-card-head b { font-size: 12.5px; font-weight: 600; color: var(--fg); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.skin-card-badges { display: inline-flex; align-items: center; gap: 4px; flex: none; }
 .skin-badge {
   font-size: 10.5px;
   padding: 1px 6px;
@@ -1524,7 +1525,56 @@ button {
   background: var(--acc-soft);
   color: var(--acc2);
   font-weight: 600;
+  white-space: nowrap;
 }
+.skin-badge.ext {
+  background: var(--bg3);
+  color: var(--fg2);
+  border: 1px solid var(--line);
+  font-weight: 500;
+}
+.skin-card-del {
+  font-size: 10.5px;
+  line-height: 1.3;
+  padding: 1px 6px;
+  border-radius: 99px;
+  border: 1px solid color-mix(in srgb, var(--red) 45%, var(--line));
+  background: transparent;
+  color: var(--red);
+  cursor: pointer;
+}
+.skin-card-del:hover {
+  background: color-mix(in srgb, var(--red) 14%, transparent);
+  border-color: var(--red);
+}
+.skin-dropzone {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 9px 12px;
+  border: 1px dashed var(--line2);
+  border-radius: var(--r-md);
+  background: var(--bg2);
+  color: var(--fg2);
+  font-size: 11.5px;
+  transition: border-color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out);
+}
+.skin-dropzone.over {
+  border-color: var(--acc);
+  background: var(--acc-soft);
+  color: var(--fg);
+}
+.settings-warn {
+  padding: 8px 10px;
+  border-radius: var(--r-md);
+  border: 1px solid color-mix(in srgb, var(--red) 45%, var(--line));
+  background: color-mix(in srgb, var(--red) 10%, var(--bg2));
+  color: var(--red);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+.skin-cfm-portal .mask.on { z-index: 95; }
+.skin-cfm-portal .cfm { z-index: 96; }
 .skin-card-desc { font-size: 11.5px; color: var(--fg3); width: 100%; }
 .skin-preview {
   display: flex;

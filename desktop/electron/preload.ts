@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from "electron";
+import { contextBridge, ipcRenderer, webUtils } from "electron";
 import type { CategoryDraftResult } from "../shared/categoryDraft";
 import type {
   BooklibApi,
@@ -160,7 +160,23 @@ const api: BooklibApi = {
   addFieldOption: (fieldId: number, name: string) => ipcRenderer.invoke("fields:addOption", fieldId, name),
   renameFieldOption: (id: number, name: string) => ipcRenderer.invoke("fields:renameOption", id, name),
   removeFieldOption: (id: number) => ipcRenderer.invoke("fields:removeOption", id),
-  pickFieldImage: (fieldKey: string, bookId: string) => ipcRenderer.invoke("fields:pickImage", fieldKey, bookId)
+  pickFieldImage: (fieldKey: string, bookId: string) => ipcRenderer.invoke("fields:pickImage", fieldKey, bookId),
+
+  pathForFile: (file: File) => {
+    try {
+      return webUtils.getPathForFile(file) || "";
+    } catch {
+      return "";
+    }
+  },
+  listSkins: () => ipcRenderer.invoke("skins:list"),
+  installSkinZip: () => ipcRenderer.invoke("skins:installZip"),
+  installSkinDir: () => ipcRenderer.invoke("skins:installDir"),
+  installSkinPath: (sourcePath: string, overwrite?: boolean) =>
+    ipcRenderer.invoke("skins:installPath", sourcePath, !!overwrite),
+  uninstallSkin: (id: string) => ipcRenderer.invoke("skins:uninstall", id),
+  openSkinsDir: () => ipcRenderer.invoke("skins:openDir"),
+  exportSkinTemplate: () => ipcRenderer.invoke("skins:exportTemplate")
 };
 
 contextBridge.exposeInMainWorld("api", api);
