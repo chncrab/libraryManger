@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type DragEvent } from "react";
 import type { CategoryDraftRow } from "../../shared/categoryDraft";
 import api from "../api";
-import { categoryTagStyle } from "./CategoryTagDialog";
+import { CATEGORY_PRESET_COLORS, categoryTagStyle } from "./CategoryTagDialog";
 import "./CategoryAdmin.css";
 
 interface Props {
@@ -171,8 +171,22 @@ export default function CategoryAdmin({ onClose, onChanged }: Props) {
         )}
         {colorId === entry.id ? (
           <div className="cad-color">
-            <input type="color" aria-label="分类背景色" value={entry.color || "#856142"} disabled={busy}
+            <input type="color" aria-label="分类背景色" value={entry.color || "#4e8a52"} disabled={busy}
               onChange={(e) => updateRow(entry.id, { color: e.target.value })} />
+            <div className="tag-swatches" role="group" aria-label="推荐配色">
+              {CATEGORY_PRESET_COLORS.map((preset) => (
+                <button
+                  key={preset.value}
+                  type="button"
+                  className={"tag-swatch" + ((entry.color || "").toLowerCase() === preset.value ? " on" : "")}
+                  title={preset.name}
+                  aria-label={preset.name}
+                  style={{ backgroundColor: preset.value }}
+                  disabled={busy}
+                  onClick={() => updateRow(entry.id, { color: preset.value })}
+                />
+              ))}
+            </div>
             <button type="button" className="mini" onClick={() => updateRow(entry.id, { color: "" })} disabled={busy || !entry.color}>恢复默认</button>
             <button type="button" className="mini" onClick={() => setColorId(null)}>完成</button>
           </div>

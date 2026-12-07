@@ -477,6 +477,15 @@ function saveWinState(w: BrowserWindow): void {
   }
 }
 
+interface SavedThemeState {
+  theme: "light" | "dark";
+  bg: string;
+  color: string;
+  symbolColor: string;
+}
+
+const themeStateFile = () => path.join(userData(), "theme.json");
+
 function windowTitleBar(theme: "light" | "dark"): Electron.TitleBarOverlayOptions {
   return {
     height: 36,
@@ -485,8 +494,36 @@ function windowTitleBar(theme: "light" | "dark"): Electron.TitleBarOverlayOption
   };
 }
 
+function loadThemeState(): SavedThemeState {
+  const fallback: SavedThemeState = { theme: "dark", bg: "#141416", color: "#1b1b1e", symbolColor: "#f0f0f2" };
+  try {
+    const raw = JSON.parse(fs.readFileSync(themeStateFile(), "utf8")) as Partial<SavedThemeState>;
+    const theme = raw.theme === "light" ? "light" : "dark";
+    const base = windowTitleBar(theme);
+    const hex = (v: unknown, def: string) => (typeof v === "string" && /^#[\da-f]{6}$/i.test(v) ? v : def);
+    return {
+      theme,
+      bg: hex(raw.bg, theme === "light" ? "#f4eee2" : "#141416"),
+      color: hex(raw.color, String(base.color)),
+      symbolColor: hex(raw.symbolColor, String(base.symbolColor))
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+function saveThemeState(st: SavedThemeState): void {
+  try {
+    fs.mkdirSync(userData(), { recursive: true });
+    fs.writeFileSync(themeStateFile(), JSON.stringify(st), "utf8");
+  } catch {
+    /* 记不住主题色不影响启动 */
+  }
+}
+
 function createWindow(): void {
   const st = loadWinState();
+  const ts = loadThemeState();
   winReady = false;
   const w = new BrowserWindow({
     width: st.width,
@@ -496,11 +533,11 @@ function createWindow(): void {
     minWidth: 1040,
     minHeight: 640,
     show: false,
-    backgroundColor: "#141416",
+    backgroundColor: ts.bg,
     title: "藏书库",
     autoHideMenuBar: true,
     ...(process.platform === "win32"
-      ? { titleBarStyle: "hidden" as const, titleBarOverlay: windowTitleBar("dark") }
+      ? { titleBarStyle: "hidden" as const, titleBarOverlay: { height: 36, color: ts.color, symbolColor: ts.symbolColor } }
       : {}),
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
@@ -864,9 +901,33 @@ function registerIpc(): void {
     return { hasLibrary: !!db && !!lib, error };
   });
 
-  ipcMain.handle("app:windowTheme", (event, theme: unknown) => {
-    if (process.platform !== "win32" || !win || event.sender !== win.webContents) return;
-    if (theme === "light" || theme === "dark") win.setTitleBarOverlay(windowTitleBar(theme));
+  ipcMain.handle("app:windowTheme", (event, payload: unknown) => {
+    if (!win || event.sender !== win.webContents) return;
+    const hex = (v: unknown, def: string) => (typeof v === "string" && /^#[\da-f]{6}$/i.test(v) ? v : def);
+    let next: SavedThemeState;
+    if (payload === "light" || payload === "dark") {
+      const base = windowTitleBar(payload);
+      next = {
+        theme: payload,
+        bg: payload === "light" ? "#f4eee2" : "#141416",
+        color: String(base.color),
+        symbolColor: String(base.symbolColor)
+      };
+    } else if (payload && typeof payload === "object") {
+      const p = payload as { theme?: unknown; bg?: unknown; color?: unknown; symbolColor?: unknown };
+      const theme = p.theme === "light" ? "light" : "dark";
+      const base = windowTitleBar(theme);
+      next = {
+        theme,
+        bg: hex(p.bg, theme === "light" ? "#f4eee2" : "#141416"),
+        color: hex(p.color, String(base.color)),
+        symbolColor: hex(p.symbolColor, String(base.symbolColor))
+      };
+    } else {
+      return;
+    }
+    saveThemeState(next);
+    if (process.platform === "win32") win.setTitleBarOverlay({ height: 36, color: next.color, symbolColor: next.symbolColor });
   });
 
   ipcMain.handle("app:isMaximized", (event) => {

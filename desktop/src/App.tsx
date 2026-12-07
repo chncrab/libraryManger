@@ -20,6 +20,17 @@ import SeriesPanel from "./components/SeriesPanel";
 import ViewTabs from "./components/ViewTabs";
 import ViewEditor from "./components/ViewEditor";
 import LibraryGate from "./components/LibraryGate";
+import SettingsDialog, { normalizeTagScheme, type TagScheme } from "./components/SettingsDialog";
+import {
+  DARK_PRESETS,
+  LIGHT_PRESETS,
+  normalizeButtonStyle,
+  normalizeDarkPreset,
+  normalizeLightPreset,
+  type ButtonStyle,
+  type DarkPreset,
+  type LightPreset
+} from "./themes";
 import NewBookDrawer from "./components/NewBookDrawer";
 import NewBookDialog from "./components/NewBookDialog";
 import useTableZoom from "./components/TableZoom";
@@ -122,6 +133,10 @@ export default function App({ startupError, onStartupReady }: { startupError: st
   const [sorts, setSorts] = useState<SortSpec[]>(() => normalizeSorts(loadJson<unknown>("sorts", DEFAULT_SORTS)));
   const [hidden, setHidden] = useState<string[]>(() => loadJson<string[]>("cols", DEFAULT_HIDDEN));
   const [theme, setTheme] = useState(() => loadStr("theme", "dark"));
+  const [darkPreset, setDarkPreset] = useState<DarkPreset>(() => normalizeDarkPreset(loadStr("darkPreset", "obsidian")));
+  const [lightPreset, setLightPreset] = useState<LightPreset>(() => normalizeLightPreset(loadStr("lightPreset", "paper")));
+  const [buttonStyle, setButtonStyle] = useState<ButtonStyle>(() => normalizeButtonStyle(loadStr("buttonStyle", "raised")));
+  const [tagScheme, setTagScheme] = useState<TagScheme>(() => normalizeTagScheme(loadStr("tagScheme", "soft")));
   const [motionPref, setMotionPref] = useState<"auto" | "1" | "0">(() => {
     const v = loadStr("reduceMotion", "auto");
     return v === "1" || v === "0" ? v : "auto";
@@ -163,6 +178,7 @@ export default function App({ startupError, onStartupReady }: { startupError: st
   const [cadmin, setCadmin] = useState(false);
   const [fadmin, setFadmin] = useState(false);
   const [cbatch, setCbatch] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [colOpen, setColOpen] = useState(false);
   const [advOpen, setAdvOpen] = useState(false);
   const [panelPos, setPanelPos] = useState<{ x: number; y: number } | null>(null);
@@ -364,9 +380,27 @@ export default function App({ startupError, onStartupReady }: { startupError: st
   useEffect(() => saveJson("seriesSorts", serSorts), [serSorts]);
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
+    document.documentElement.dataset.darkPreset = darkPreset;
+    document.documentElement.dataset.lightPreset = lightPreset;
+    document.documentElement.dataset.btnStyle = buttonStyle;
     saveStr("theme", theme);
-    void api.setWindowTheme(theme === "light" ? "light" : "dark").catch(() => undefined);
-  }, [theme]);
+    saveStr("darkPreset", darkPreset);
+    saveStr("lightPreset", lightPreset);
+    saveStr("buttonStyle", buttonStyle);
+    const meta = theme === "light"
+      ? LIGHT_PRESETS.find((p) => p.id === lightPreset) || LIGHT_PRESETS[0]
+      : DARK_PRESETS.find((p) => p.id === darkPreset) || DARK_PRESETS[0];
+    void api.setWindowTheme({
+      theme: theme === "light" ? "light" : "dark",
+      bg: meta.bg,
+      color: meta.bg2,
+      symbolColor: meta.fg
+    }).catch(() => undefined);
+  }, [theme, darkPreset, lightPreset, buttonStyle]);
+  useEffect(() => {
+    document.documentElement.dataset.tagScheme = tagScheme;
+    saveStr("tagScheme", tagScheme);
+  }, [tagScheme]);
 
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
@@ -1020,9 +1054,11 @@ export default function App({ startupError, onStartupReady }: { startupError: st
     { key: "fields", label: "字段管理…" },
     { key: "cats", label: "分类管理…" },
     { key: "switch", label: "切换书库…" },
+    { key: "s2", label: "", sep: true },
+    { key: "settings", label: "设置…" },
     { key: "theme", label: theme === "dark" ? "切换到浅色主题" : "切换到深色主题" },
     { key: "reduceMotion", label: motionReduced ? "恢复界面动效" : "减少动效" },
-    { key: "s2", label: "", sep: true },
+    { key: "s3", label: "", sep: true },
     { key: "dbPath", label: "复制书库路径" },
     { key: "about", label: "快捷键与说明" }
   ];
@@ -1044,6 +1080,7 @@ export default function App({ startupError, onStartupReady }: { startupError: st
     if (k === "batchAdd") setBatchAddOpen(true);
     if (k === "fields") setFadmin(true);
     if (k === "cats") setCadmin(true);
+    if (k === "settings") setSettingsOpen(true);
     if (k === "theme") setTheme((t) => (t === "dark" ? "light" : "dark"));
     if (k === "reduceMotion") setMotionPref(motionReduced ? "0" : "1");
     if (k === "copyLib") {
@@ -1542,6 +1579,24 @@ export default function App({ startupError, onStartupReady }: { startupError: st
       {cadmin ? <CategoryAdmin onClose={() => setCadmin(false)} onChanged={bump} /> : null}
       {fadmin ? <FieldAdmin onClose={() => setFadmin(false)} onChanged={bump} /> : null}
       {cbatch ? <CoverBatch onClose={() => setCbatch(false)} onChanged={bump} /> : null}
+      {settingsOpen ? (
+        <SettingsDialog
+          theme={theme}
+          onChangeTheme={setTheme}
+          darkPreset={darkPreset}
+          onChangeDarkPreset={setDarkPreset}
+          lightPreset={lightPreset}
+          onChangeLightPreset={setLightPreset}
+          buttonStyle={buttonStyle}
+          onChangeButtonStyle={setButtonStyle}
+          tagScheme={tagScheme}
+          onChangeTagScheme={setTagScheme}
+          motionPref={motionPref}
+          onChangeMotionPref={setMotionPref}
+          libraryPath={dinfo?.dir || info?.libraryRoot || ""}
+          onClose={() => setSettingsOpen(false)}
+        />
+      ) : null}
 
       {editor ? (
         <ViewEditor

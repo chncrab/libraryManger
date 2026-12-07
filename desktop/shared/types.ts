@@ -707,7 +707,7 @@ export interface BooklibApi {
   startLibrary(): Promise<{ hasLibrary: boolean; error: string }>;
   onStartupProgress(cb: (progress: StartupProgress) => void): () => void;
   info(): Promise<AppInfo>;
-  setWindowTheme(theme: "light" | "dark"): Promise<void>;
+  setWindowTheme(theme: "light" | "dark" | { theme: "light" | "dark"; bg?: string; color?: string; symbolColor?: string }): Promise<void>;
   isWindowMaximized(): Promise<boolean>;
   onWindowMaximized(cb: (maximized: boolean) => void): () => void;
 

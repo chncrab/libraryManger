@@ -2,11 +2,35 @@ import { useState, type CSSProperties, type FormEvent } from "react";
 import { createPortal } from "react-dom";
 import api from "../api";
 
+export const CATEGORY_PRESET_COLORS = [
+  { name: "松绿", value: "#4e8a52" },
+  { name: "黛碧", value: "#2f8580" },
+  { name: "霁青", value: "#3c79a8" },
+  { name: "藤紫", value: "#8c5c9c" },
+  { name: "朱陶", value: "#b6533e" },
+  { name: "秋香", value: "#a67832" },
+  { name: "胭脂", value: "#a85168" },
+  { name: "烟灰", value: "#7a766e" }
+] as const;
+
+function mixRgb(a: [number, number, number], b: [number, number, number], weightA: number): string {
+  const r = Math.round(a[0] * weightA + b[0] * (1 - weightA));
+  const g = Math.round(a[1] * weightA + b[1] * (1 - weightA));
+  const bl = Math.round(a[2] * weightA + b[2] * (1 - weightA));
+  return `rgb(${r}, ${g}, ${bl})`;
+}
+
 export function categoryTagStyle(color?: string): CSSProperties | undefined {
   if (!color || !/^#[\da-f]{6}$/i.test(color)) return;
-  const rgb = Number.parseInt(color.slice(1), 16);
-  const luminance = ((rgb >> 16) * 299 + ((rgb >> 8) & 255) * 587 + (rgb & 255) * 114) / 1000;
-  return { backgroundColor: color, color: luminance >= 145 ? "#181818" : "#fff" };
+  const rgbVal = Number.parseInt(color.slice(1), 16);
+  const rgb: [number, number, number] = [(rgbVal >> 16) & 255, (rgbVal >> 8) & 255, rgbVal & 255];
+  const luminance = (rgb[0] * 299 + rgb[1] * 587 + rgb[2] * 114) / 1000;
+  return {
+    "--tag-color": color,
+    "--tag-ink-light": mixRgb(rgb, [26, 21, 16], luminance > 155 ? 0.44 : 0.78),
+    "--tag-ink-dark": mixRgb(rgb, [244, 244, 248], luminance < 90 ? 0.36 : 0.62),
+    "--tag-morandi-light-ink": luminance > 180 ? "#2b2620" : "#faf7f2"
+  } as CSSProperties;
 }
 
 interface Props {
@@ -55,8 +79,22 @@ export default function CategoryTagDialog({ tag, onClose, onSaved }: Props) {
               <input className="vp-in" value={name} onChange={(e) => setName(e.target.value)} autoFocus disabled={busy} required />
             </label>
             <div className="vp-row">
-              <label className="vp-l" htmlFor="category-tag-color">背景色</label>
-              <input id="category-tag-color" type="color" value={color || "#856142"} onChange={(e) => setColor(e.target.value)} disabled={busy} />
+              <label className="vp-l" htmlFor="category-tag-color">标签色</label>
+              <input id="category-tag-color" type="color" value={color || "#4e8a52"} onChange={(e) => setColor(e.target.value)} disabled={busy} />
+              <div className="tag-swatches" role="group" aria-label="推荐配色">
+                {CATEGORY_PRESET_COLORS.map((preset) => (
+                  <button
+                    key={preset.value}
+                    type="button"
+                    className={"tag-swatch" + (color.toLowerCase() === preset.value ? " on" : "")}
+                    title={preset.name}
+                    aria-label={preset.name}
+                    style={{ backgroundColor: preset.value }}
+                    disabled={busy}
+                    onClick={() => setColor(preset.value)}
+                  />
+                ))}
+              </div>
               <button type="button" className="mini" disabled={busy || !color} onClick={() => setColor("")}>恢复默认颜色</button>
             </div>
             {error ? <div className="vp-err" role="alert">{error}</div> : null}

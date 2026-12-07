@@ -1,16 +1,16 @@
 import type { CSSProperties } from "react";
 import { categoryTagStyle } from "./CategoryTagDialog";
 
-/* 拥有选项的固定底色。已知的六项按截图取值，
-   库里若另有名字不在表内的选项，才用给出的 fallback 兜底；
-   表格、编辑器、详情和左栏筛选都从这里取色 */
+/* 拥有选项的固定底色（方案 A · 雅致柔印基准色）。
+   实际展示时会由主题变量与 categoryTagStyle 自动派生半透柔底、细边框与适配字色；
+   库里若另有名字不在表内的选项，才用给出的 fallback 兜底 */
 const STATE_COLORS: Record<string, string> = {
-  实体: "#3F6F54",
-  私印: "#3F6F54",
-  电子书: "#3B6591",
-  预定中: "#824E67",
-  购物车: "#686762",
-  无: "#373736"
+  实体: "#3f8f64",
+  私印: "#2c8a85",
+  电子书: "#3b7cc4",
+  预定中: "#9b5ca8",
+  购物车: "#b87a2e",
+  无: "#7a766e"
 };
 
 export function stateColor(name: string, fallback?: string): string | undefined {

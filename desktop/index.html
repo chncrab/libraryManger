@@ -7,11 +7,40 @@
     <link rel="preload" as="image" href="./build/icon.png" />
     <script>
       try {
-        var t = localStorage.getItem("booklib.theme");
+        var DARK_BOOT = {
+          obsidian: { bg: "#141416", bg2: "#1b1b1e", fg: "#f0f0f2", line: "#2d2d32" },
+          pine: { bg: "#161615", bg2: "#1d1c1b", fg: "#ece7de", line: "#302e2b" },
+          indigo: { bg: "#13171f", bg2: "#191f2a", fg: "#e6ebf2", line: "#293242" },
+          moss: { bg: "#131917", bg2: "#19211e", fg: "#e6ece7", line: "#283630" },
+          rosewood: { bg: "#16151c", bg2: "#1e1c26", fg: "#ece8f4", line: "#302c3d" },
+          warmbrown: { bg: "#1d1915", bg2: "#241f1a", fg: "#e8dcc6", line: "#3b332b" },
+          classicgold: { bg: "#12100e", bg2: "#181613", fg: "#eae6df", line: "#2f2b25" }
+        };
+        var LIGHT_BOOT = {
+          paper: { bg: "#f4eee2", bg2: "#ede5d5", fg: "#2b2620", line: "#d6cbb5" },
+          ivory: { bg: "#faf8f4", bg2: "#f3f0e9", fg: "#211d18", line: "#e3ded5" }
+        };
+        var t = localStorage.getItem("booklib.theme") === "light" ? "light" : "dark";
         if (t === "light") document.documentElement.dataset.theme = "light";
+        var dp = localStorage.getItem("booklib.darkPreset") || "obsidian";
+        var lp = localStorage.getItem("booklib.lightPreset") || "paper";
+        document.documentElement.dataset.darkPreset = dp;
+        document.documentElement.dataset.lightPreset = lp;
+        var bs = localStorage.getItem("booklib.buttonStyle");
+        if (bs) document.documentElement.dataset.btnStyle = bs;
+        var ts = localStorage.getItem("booklib.tagScheme");
+        if (ts) document.documentElement.dataset.tagScheme = ts;
         var m = localStorage.getItem("booklib.reduceMotion");
         if (m === "1") document.documentElement.setAttribute("data-reduce-motion", "");
         else if (m === "0") document.documentElement.dataset.motionPref = "0";
+        var boot = t === "light" ? (LIGHT_BOOT[lp] || LIGHT_BOOT.paper) : (DARK_BOOT[dp] || DARK_BOOT.obsidian);
+        document.documentElement.style.setProperty("--boot-bg", boot.bg);
+        document.documentElement.style.setProperty("--boot-bg2", boot.bg2);
+        document.documentElement.style.setProperty("--boot-fg", boot.fg);
+        document.documentElement.style.setProperty("--boot-line", boot.line);
+        if (window.booklib && window.booklib.setWindowTheme) {
+          window.booklib.setWindowTheme({ theme: t, bg: boot.bg, color: boot.bg2, symbolColor: boot.fg });
+        }
       } catch {}
     </script>
     <style>
@@ -25,10 +54,10 @@
 
       body {
         overflow: hidden;
-        background: #141416;
+        background: var(--boot-bg, #141416);
       }
       [data-theme="light"] body {
-        background: #f4eee2;
+        background: var(--boot-bg, #f4eee2);
       }
 
       /* 轻量启动画面：固定遮盖应用根节点，应用就绪后短暂淡出 */
@@ -41,10 +70,11 @@
         overflow: hidden;
         background:
           radial-gradient(ellipse at 50% 36%, rgba(216, 98, 77, 0.10), transparent 62%),
-          #141416;
+          var(--boot-bg, #141416);
         color: #a3a3ad;
         font-family: "PingFang SC", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
         user-select: none;
+        -webkit-app-region: no-drag;
         -webkit-user-select: none;
         opacity: 1;
         transition: opacity 280ms cubic-bezier(.2, .8, .2, 1);
@@ -52,7 +82,7 @@
       [data-theme="light"] .startup-screen {
         background:
           radial-gradient(ellipse at 50% 36%, rgba(168, 67, 47, 0.08), transparent 62%),
-          #f4eee2;
+          var(--boot-bg, #f4eee2);
         color: #5d5449;
       }
 
@@ -61,15 +91,21 @@
         pointer-events: none;
       }
 
-      /* 顶部 36px 拖动区，不遮挡系统窗口按钮 */
+      /* 顶部 36px 拖动条：整条铺同色 --boot-bg2，与右上角原生窗口三枚按钮完全融为一体 */
       .startup-drag {
         position: absolute;
-        top: env(titlebar-area-y, 0px);
-        left: env(titlebar-area-x, 0px);
-        width: env(titlebar-area-width, 100%);
-        height: env(titlebar-area-height, 36px);
+        top: 0;
+        left: 0;
+        right: 0;
+        height: calc(env(titlebar-area-y, 0px) + env(titlebar-area-height, 36px));
+        background: var(--boot-bg2, #1b1b1e);
+        border-bottom: 1px solid var(--boot-line, #2d2d32);
         -webkit-app-region: drag;
         app-region: drag;
+      }
+      [data-theme="light"] .startup-drag {
+        background: var(--boot-bg2, #ede5d5);
+        border-bottom-color: var(--boot-line, #d6cbb5);
       }
 
       .startup-body {
