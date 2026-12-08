@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import api from "../api";
-import { loadJson, saveJson } from "../store";
+import { loadJson, loadStr, saveJson, saveStr } from "../store";
 import ReadAxis from "./ReadAxis";
 import ReadCalendar from "./ReadCalendar";
 import ReadFeed from "./ReadFeed";
@@ -35,9 +35,9 @@ interface Props {
   onPick: (id: string) => void;
 }
 
-const LAYOUT_KEY = "booklib.readLayout";
-const MODE_KEY = "booklib.readMode";
-const RANGE_KEY = "booklib.readRange";
+const LAYOUT_KEY = "readLayout";
+const MODE_KEY = "readMode";
+const RANGE_KEY = "readRange";
 const AXIS_ZOOM_KEY = "readAxisZoom";
 const FEED_ZOOM_KEY = "readFeedZoom";
 
@@ -160,13 +160,13 @@ export default function ReadView({ ver, onPick }: Props) {
   const [error, setError] = useState("");
   const [reload, setReload] = useState(0);
   const [mode, setMode] = useState<"timeline" | "calendar">(() =>
-    localStorage.getItem(MODE_KEY) === "calendar" ? "calendar" : "timeline"
+    loadStr(MODE_KEY, "timeline") === "calendar" ? "calendar" : "timeline"
   );
   const [layout, setLayout] = useState<"feed" | "axis">(() =>
-    localStorage.getItem(LAYOUT_KEY) === "axis" ? "axis" : "feed"
+    loadStr(LAYOUT_KEY, "feed") === "axis" ? "axis" : "feed"
   );
   const [range, setRange] = useState<{ y0: number; y1: number } | null>(() =>
-    parseRange(localStorage.getItem(RANGE_KEY))
+    parseRange(loadStr(RANGE_KEY, ""))
   );
   const [focusDay, setFocusDay] = useState(today);
   const [axisZoom, setAxisZoom] = useState(() => readStoredZoom(AXIS_ZOOM_KEY, 0.08, 7, 1));
@@ -184,13 +184,13 @@ export default function ReadView({ ver, onPick }: Props) {
   const calendarSeen = useRef(mode === "calendar");
 
   useEffect(() => {
-    localStorage.setItem(MODE_KEY, mode);
+    saveStr(MODE_KEY, mode);
   }, [mode]);
   useEffect(() => {
-    localStorage.setItem(LAYOUT_KEY, layout);
+    saveStr(LAYOUT_KEY, layout);
   }, [layout]);
   useEffect(() => {
-    localStorage.setItem(RANGE_KEY, range ? range.y0 + "-" + range.y1 : "");
+    saveStr(RANGE_KEY, range ? range.y0 + "-" + range.y1 : "");
   }, [range]);
 
   useEffect(() => {

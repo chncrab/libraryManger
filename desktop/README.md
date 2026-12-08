@@ -22,6 +22,8 @@ npx electron .
 
 书库是一个独立文件夹，默认由启动时选择决定，路径记在 `%APPDATA%/booklib/config.json`。开发时可用环境变量直接指过去。
 
+同一文件中的 `viewPreferences` 保存桌面端的列宽、列顺序、书架大小和各页面缩放。本地书库和各 NAS 账号的上次使用视图分别记录。
+
 ```bash
 BOOKLIB_ROOT=/path/to/我的书库 npm run dev
 ```

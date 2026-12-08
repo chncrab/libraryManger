@@ -3,7 +3,7 @@
  * 自己生成一份小合成书库，起独立 Electron 实例，跑完连同 profile 一起删掉，不碰真实书库。
  * 覆盖：默认标签与「全部」、四个预设范围、新增表格/书架、系列名与成员筛选、
  * 预设与临时关键词 AND、临时条件隔离、编辑/拖动/确认删除与取消、顺序与删除持久化、
- * 删空只剩「全部」、以及两个书库的配置互不影响。
+ * 列宽和书架/表格缩放落盘、删空只剩「全部」、以及两个书库的配置互不影响。
  */
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -229,6 +229,14 @@ async function smoke() {
   const until = (label, read, timeout) => app.until(label, read, timeout);
   const query = (selector) => run((sel) => Boolean(document.querySelector(sel)), selector);
   const count = (selector) => run((sel) => document.querySelectorAll(sel).length, selector);
+  const profileConfig = path.join(work, "profile", "config.json");
+  const readConfig = () => JSON.parse(fs.readFileSync(profileConfig, "utf8"));
+  const bookTitleHandle = '.table:not(.sertable) th[data-col="title"] .col-resize';
+  const readTitleWidth = () => run((sel) => Number(document.querySelector(sel)?.getAttribute("aria-valuenow")), bookTitleHandle);
+  const readZoom = (selector, property) => run((sel, name) => document.querySelector(sel)?.style.getPropertyValue(name), selector, property);
+  const zoomIn = (selector) => run((sel) => document.querySelector(sel).dispatchEvent(
+    new WheelEvent("wheel", { bubbles: true, cancelable: true, ctrlKey: true, deltaY: -120 })
+  ), selector);
 
   const check = (label, value, extra = "") => {
     assert(value, "断言失败：" + label + (extra ? "（" + extra + "）" : ""));
@@ -478,6 +486,36 @@ async function smoke() {
     const allTitles = await run(() => [...document.querySelectorAll(".table:not(.sertable) tbody td.title")].map((e) => e.textContent.trim()));
     check("「全部」表格含所有媒介", allTitles.includes("银河英雄传说 1 黎明篇") && allTitles.includes("苍蓝钢铁 1"));
     check("「全部」工具栏计数一致", (await totalText()).includes("共 11 本"), await totalText());
+
+    // 模拟旧版升级，书库路径和旧的浏览器偏好都已存在。
+    await run(() => {
+      localStorage.setItem("booklib.bookColumnWidths", JSON.stringify({ title: 284 }));
+      localStorage.setItem("booklib.tableZoomSize", "14");
+      localStorage.setItem("booklib.sorts", JSON.stringify("title"));
+    });
+    const legacyConfig = readConfig();
+    delete legacyConfig.viewPreferences;
+    fs.writeFileSync(profileConfig, JSON.stringify(legacyConfig), "utf8");
+    await reload();
+    await until("原列宽和表格缩放迁移到配置", async () =>
+      (await readTitleWidth()) === 284 && (await readZoom(".table-zoom", "--table-zoom-size")) === "14px");
+    check("迁移保留原书库路径", readConfig().root === library);
+    check("旧列宽从 localStorage 落入 JSON", readConfig().viewPreferences.bookColumnWidths.title === 284);
+    await until("旧单项排序键继续可用", async () => readConfig().viewPreferences.sorts?.[0]?.key === "title");
+
+    const handle = await run((sel) => {
+      const rect = document.querySelector(sel).getBoundingClientRect();
+      return { x: Math.round(rect.x + rect.width / 2), y: Math.round(rect.y + rect.height / 2) };
+    }, bookTitleHandle);
+    await app.call("Input.dispatchMouseEvent", { type: "mousePressed", ...handle, button: "left", buttons: 1, clickCount: 1 });
+    const dragEnd = { x: handle.x + 56, y: handle.y };
+    await app.call("Input.dispatchMouseEvent", { type: "mouseMoved", ...dragEnd, button: "left", buttons: 1 });
+    await app.call("Input.dispatchMouseEvent", { type: "mouseReleased", ...dragEnd, button: "left", buttons: 0, clickCount: 1 });
+    await until("拖拽列宽后立即写入配置", async () => readConfig().viewPreferences.bookColumnWidths.title === 340);
+    check("拖拽改变实际表格列宽", (await readTitleWidth()) === 340);
+    await zoomIn(".table-zoom");
+    await until("新表格缩放写入配置", async () => readConfig().viewPreferences.tableZoomSize === 15);
+
     await run(() =>
       document.querySelector(".vt-all .vt-tab").dispatchEvent(
         new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 30, clientY: 90 })
@@ -501,6 +539,9 @@ async function smoke() {
     /* ---- 二、四个预设范围 ---- */
     await clickTab("小说");
     await until("小说书架 8 张卡", async () => (await count(".card")) === 8, 10000);
+    await zoomIn(".grid.shelf-zoom");
+    await until("书架封面尺寸写入配置", async () => readConfig().viewPreferences["shelfZoom.book"] > 1);
+    const shelfTrack = await readZoom(".grid.shelf-zoom", "--shelf-track");
     const novels = await cardTitles();
     check("小说预设含系列里的单册", novels.includes("银河英雄传说 1 黎明篇"));
     check("小说预设不含漫画", !novels.some((t) => t.includes("苍蓝")));
@@ -655,16 +696,41 @@ async function smoke() {
     /* ---- 八、顺序与删除落到配置 ---- */
     const namesBefore = await tabNames();
     const orderBefore = (await viewsApi()).views.map((v) => v.name);
+    await until("当前视图写入配置", async () =>
+      readConfig().viewPreferences.lastViewId === (await viewsApi()).views.find((v) => v.name === "乙系列表格").id);
+    await run(() => {
+      for (const key of ["bookColumnWidths", "tableZoomSize", "shelfZoom.book", "lastViewId", "startupView"]) {
+        localStorage.removeItem("booklib." + key);
+      }
+    });
     checkNoExceptions();
     await app.close();
     app = await launch();
     await waitForApp();
-    await until("重启后全部表格", async () => (await count(BOOK_ROWS)) === 11, 15000);
+    await until("重启后恢复上次的系列表格", async () => (await count(SERIES_ROWS)) === 3, 15000);
     check("重启后标签顺序不变", (await tabNames()).join("|") === namesBefore.join("|"), (await tabNames()).join(" / "));
     check("重启后配置顺序不变", (await viewsApi()).views.map((v) => v.name).join("|") === orderBefore.join("|"));
-    check("重启默认打开全部", (await activeTab()) === "全部");
-    await clickTab("乙系列表格");
-    await until("重启后系列表格仍可用", async () => (await count(SERIES_ROWS)) === 3, 10000);
+    check("重启默认打开上次的视图", (await activeTab()) === "乙系列表格");
+    await clickTab("全部");
+    await until("重启后恢复拖动后的列宽和表格缩放", async () =>
+      (await readTitleWidth()) === 340 && (await readZoom(".table-zoom", "--table-zoom-size")) === "15px");
+    await clickTab("小说");
+    await until("重启后恢复书架封面尺寸", async () =>
+      (await readZoom(".grid.shelf-zoom", "--shelf-track")) === shelfTrack);
+    await run(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: ",", ctrlKey: true, bubbles: true })));
+    await until("打开布局设置", () => query(".settings-dlg"));
+    await run(() => {
+      const resetLabels = ["重置各视图缩放比例", "重置列宽与侧栏宽度"];
+      for (const button of document.querySelectorAll(".settings-dlg button")) {
+        if (resetLabels.includes(button.textContent.trim())) button.click();
+      }
+    });
+    await until("重置删除配置里的自定义值", async () => {
+      const prefs = readConfig().viewPreferences;
+      return !Object.hasOwn(prefs, "bookColumnWidths") && !Object.hasOwn(prefs, "tableZoomSize")
+        && !Object.hasOwn(prefs, "shelfZoom.book");
+    });
+    await run(() => document.querySelector(".settings-dlg .xbtn").click());
 
     /* ---- 九、两个书库的配置互不影响 ---- */
     const switched = await run(async (rootPath) => JSON.stringify(await window.api.openLibrary(rootPath)), empty);

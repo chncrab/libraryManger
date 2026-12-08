@@ -1,5 +1,6 @@
 import api from "./api";
 import type { StartupProgress } from "../shared/types";
+import { initializeViewPreferences } from "./store";
 
 function prefersReducedMotion(): boolean {
   const root = document.documentElement;
@@ -104,7 +105,8 @@ async function boot() {
     // 界面模块与开库同时进行；启动层始终先于二者可见。
     const [appModule, library] = await Promise.allSettled([
       import("./renderApp"),
-      api.startLibrary()
+      api.startLibrary(),
+      initializeViewPreferences()
     ]);
 
     if (library.status === "fulfilled") {

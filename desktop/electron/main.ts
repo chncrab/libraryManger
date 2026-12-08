@@ -37,6 +37,8 @@ import {
   libraryEmpty,
   survey,
   readConfig,
+  loadViewPreferences,
+  setViewPreference,
   rememberRoot,
   forgetRecent,
   getAutoBackupConfig,
@@ -879,6 +881,16 @@ function registerIpc(): void {
     return handleNasChannel(channel, args, { win, openLocal: openLibrary, runLocal: () => run(event, ...args) });
   });
   const D = requireDb;
+
+  // 界面偏好属于当前 Windows 客户端，连接 NAS 时也在本机读写。
+  ipcMain.handle("viewPrefs:load", (event, legacy: unknown) => {
+    if (event.sender !== win?.webContents || event.senderFrame?.parent !== null) throw new Error("窗口无法读取视图配置");
+    return loadViewPreferences(userData(), legacy);
+  });
+  ipcMain.handle("viewPrefs:set", (event, key: unknown, value: unknown) => {
+    if (event.sender !== win?.webContents || event.senderFrame?.parent !== null) throw new Error("窗口无法保存视图配置");
+    return setViewPreference(userData(), key, value);
+  });
 
   handle("startup:open", async ({ sender }) => {
     if (sender !== win?.webContents) throw new Error("未找到启动窗口");

@@ -44,6 +44,7 @@ import {
   syncExternalSkinStyles
 } from "./skinRuntime";
 import type { InstalledSkinPack } from "../shared/skins";
+import type { ViewLocation } from "../shared/viewPreferences";
 import NewBookDrawer from "./components/NewBookDrawer";
 import NewBookDialog from "./components/NewBookDialog";
 import useTableZoom from "./components/TableZoom";
@@ -175,7 +176,8 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
   const [skinsDir, setSkinsDir] = useState("");
   const [skinsLoaded, setSkinsLoaded] = useState(false);
   const [tagScheme, setTagScheme] = useState<TagScheme>(() => normalizeTagScheme(loadStr("tagScheme", "soft")));
-  const [startupView, setStartupView] = useState<StartupViewPref>(() => normalizeStartupView(loadStr("startupView", "all")));
+  const [startupView, setStartupView] = useState<StartupViewPref>(() => normalizeStartupView(loadStr("startupView", "last")));
+  const nasViewKey = nasAccount ? JSON.stringify([nasAccount.address, nasAccount.id || nasAccount.username]) : "";
   const [confirmBookDelete, setConfirmBookDelete] = useState<boolean>(() => loadStr("confirmBookDelete", "1") !== "0");
   const [viewPrefsGen, setViewPrefsGen] = useState(0);
   const startupApplied = useRef(false);
@@ -394,10 +396,14 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
             const first = r.views.find((v) => v.layout === "shelf");
             if (first) setViewId(first.id);
           } else if (startupView === "last") {
-            const lp = loadStr("lastPage", "library");
+            const last = nasViewKey ? loadJson<Record<string, ViewLocation>>("nasViewLocations", {})[nasViewKey] : {
+              page: loadStr("lastPage", "library"),
+              viewId: loadStr("lastViewId", FIXED_VIEW_ID)
+            };
+            const lp = last?.page;
             if (lp === "review" || lp === "read" || lp === "library") setPage(lp);
-            const lv = loadStr("lastViewId", FIXED_VIEW_ID);
-            if (lv === FIXED_VIEW_ID || r.views.some((v) => v.id === lv)) setViewId(lv);
+            const lv = last?.viewId;
+            if (lv && (lv === FIXED_VIEW_ID || r.views.some((v) => v.id === lv))) setViewId(lv);
           }
         }
         if (r.msg) say(r.msg);
@@ -413,9 +419,14 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
 
   useEffect(() => {
     if (!viewsLoaded) return;
-    saveStr("lastPage", page);
-    saveStr("lastViewId", viewId);
-  }, [viewsLoaded, page, viewId]);
+    if (nasViewKey) {
+      const locations = loadJson<Record<string, ViewLocation>>("nasViewLocations", {});
+      saveJson("nasViewLocations", { ...locations, [nasViewKey]: { page, viewId } });
+    } else {
+      saveStr("lastPage", page);
+      saveStr("lastViewId", viewId);
+    }
+  }, [viewsLoaded, page, viewId, nasViewKey]);
 
   useEffect(() => saveStr("startupView", startupView), [startupView]);
   useEffect(() => saveStr("confirmBookDelete", confirmBookDelete ? "1" : "0"), [confirmBookDelete]);

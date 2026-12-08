@@ -1,5 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
+import { isViewPreferenceKey, normalizeViewPreferences, type ViewPreferences } from "../../shared/viewPreferences";
 
 /**
  * 一个书库就是一个普通文件夹，里面装着自己全部的用户数据。
@@ -87,13 +89,14 @@ export function survey(root: string): { db: boolean; books: number; covers: numb
   return { db: fs.existsSync(p.dbFile), books: 0, covers: count(p.coverDir), reviews: count(p.reviewDir, /\.md$/i) };
 }
 
-/* ---- 软件自己的配置：只记「上次开的是哪个书库」，不记书 ---- */
+/* ---- 软件自己的配置：书库位置、备份与界面偏好 ---- */
 
 export interface AppConfig {
   root: string;
   recent: string[];
   autoBackup?: boolean;
   backupKeep?: number;
+  viewPreferences?: ViewPreferences;
 }
 
 export function clampBackupKeep(v: unknown): number {
@@ -109,20 +112,50 @@ export function readConfig(userData: string): AppConfig {
       root: typeof c.root === "string" ? c.root : "",
       recent: Array.isArray(c.recent) ? c.recent.filter((x) => typeof x === "string").slice(0, 8) : [],
       autoBackup: typeof c.autoBackup === "boolean" ? c.autoBackup : true,
-      backupKeep: clampBackupKeep(c.backupKeep)
+      backupKeep: clampBackupKeep(c.backupKeep),
+      ...(c.viewPreferences !== undefined ? { viewPreferences: normalizeViewPreferences(c.viewPreferences) } : {})
     };
   } catch {
     return { root: "", recent: [], autoBackup: true, backupKeep: 8 };
   }
 }
 
-export function writeConfig(userData: string, cfg: AppConfig): void {
+export function writeConfig(userData: string, cfg: AppConfig): boolean {
+  const temporary = path.join(userData, "config." + randomUUID() + ".tmp");
   try {
     fs.mkdirSync(userData, { recursive: true });
-    fs.writeFileSync(path.join(userData, "config.json"), JSON.stringify(cfg, null, 2), "utf8");
+    fs.writeFileSync(temporary, JSON.stringify(cfg, null, 2) + "\n", { encoding: "utf8", flag: "wx" });
+    fs.renameSync(temporary, path.join(userData, "config.json"));
+    return true;
   } catch (e) {
     console.error("[config] 写不进去", e);
+    try { fs.rmSync(temporary, { force: true }); } catch { /* 保留原配置 */ }
+    return false;
   }
+}
+
+export function loadViewPreferences(userData: string, legacy: unknown): ViewPreferences {
+  const config = readConfig(userData);
+  if (config.viewPreferences) return config.viewPreferences;
+  const viewPreferences = normalizeViewPreferences(legacy);
+  writeConfig(userData, { ...config, viewPreferences });
+  return viewPreferences;
+}
+
+export function setViewPreference(userData: string, key: unknown, value: unknown): boolean {
+  if (!isViewPreferenceKey(key)) return false;
+  const config = readConfig(userData);
+  const viewPreferences = config.viewPreferences ?? {};
+  if (value === null) {
+    if (!Object.hasOwn(viewPreferences, key)) return true;
+    delete viewPreferences[key];
+  } else {
+    const clean = normalizeViewPreferences({ [key]: value })[key];
+    if (clean === undefined) return false;
+    if (JSON.stringify(viewPreferences[key]) === JSON.stringify(clean)) return true;
+    viewPreferences[key] = clean;
+  }
+  return writeConfig(userData, { ...config, viewPreferences });
 }
 
 export function rememberRoot(userData: string, root: string): AppConfig {

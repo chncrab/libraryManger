@@ -4,6 +4,7 @@ import type { BookSearchField } from "./bookSearch";
 import type { BookFilterGroup } from "./filterRules";
 import type { NewBookInput, NewBookOptions, NewBookResult } from "./bookCreation";
 import type { SkinInstallResult, SkinListResult } from "./skins";
+import type { ViewPreferenceKey, ViewPreferences } from "./viewPreferences";
 
 export type MediaType = "小说" | "漫画";
 
@@ -706,6 +707,8 @@ export interface StartupProgress {
 
 export interface BooklibApi {
   startLibrary(): Promise<{ hasLibrary: boolean; error: string; nasError?: string }>;
+  loadViewPreferences(legacy: ViewPreferences): Promise<ViewPreferences>;
+  setViewPreference(key: ViewPreferenceKey, value: unknown): Promise<boolean>;
   onStartupProgress(cb: (progress: StartupProgress) => void): () => void;
   info(): Promise<AppInfo>;
   setWindowTheme(theme: "light" | "dark" | { theme: "light" | "dark"; bg?: string; color?: string; symbolColor?: string }): Promise<void>;

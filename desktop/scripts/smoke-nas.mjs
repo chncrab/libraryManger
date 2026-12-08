@@ -219,8 +219,10 @@ try {
     await closeNormally();
   }
   await launch();
-  await until("The application did not reopen the remembered NAS", () => has(".body", "冬夜列车"));
+  await until("The remembered NAS account did not restore its last page", () => has(".topbar .seg .on", "阅读记录"));
   assert.equal(await evaluate(async () => (await window.nasApi.current())?.address), new URL(server).origin);
+  await click("书库", ".topbar");
+  await until("The application did not reopen the remembered NAS library", () => has(".body", "冬夜列车"));
   await evaluate(() => document.querySelector(".nas-more-trigger")?.click());
   for (const hidden of ["切换书库", "目录与路径"]) assert.equal(await has("#nas-account-panel", hidden), false);
   await click("合成管理员", "#nas-account-panel");
@@ -278,6 +280,7 @@ try {
   assert.ok(await filled('input[name="password"]', firstPassword));
   await click("登录", ".nas-connect");
   await until("New reader did not enter the shared library", () => has(".body", "冬夜列车"));
+  assert.equal(await has(".topbar .seg .on", "书库"), true);
   assert.equal(await evaluate(async () => (await window.api.getBook("demo-winter")).book.readDate), "");
   assert.equal(await evaluate(async () => (await window.nasApi.current()).profile.nickname), "桌面烟测读者");
 
