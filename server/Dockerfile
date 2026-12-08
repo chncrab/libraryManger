@@ -13,6 +13,7 @@ FROM node:22-bookworm-slim
 WORKDIR /app
 ENV NODE_ENV=production BOOKLIB_DATA=/data BOOKLIB_CONFIG=/config BOOKLIB_PORT=8080
 RUN install -d -o node -g node /data /config
+COPY --from=build /app/package.json ./package.json
 COPY --from=build /app/node_modules/ node_modules/
 COPY --from=build /app/server/dist/ dist/
 USER node

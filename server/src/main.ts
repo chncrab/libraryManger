@@ -30,6 +30,7 @@ import type { NasProfilePatch } from "../../desktop/shared/nas";
 
 const COMMAND_LIMIT = 82 * 1024 * 1024;
 const LOGIN_WINDOW = 60 * 1000;
+const { version: serverVersion } = JSON.parse(fs.readFileSync(path.join(__dirname, "../../../package.json"), "utf8")) as { version: string };
 
 function missing(): never {
   throw new RequestError(404, "找不到请求的资源");
@@ -238,7 +239,7 @@ async function start(): Promise<void> {
     }
     if (await web.handle(req, res, route)) return;
     if (method === "GET" && route === NAS_API_PATH) {
-      return json(res, 200, { version: NAS_API_VERSION });
+      return json(res, 200, { version: NAS_API_VERSION, serverVersion });
     }
     if (method === "POST" && route === NAS_API_PATH + "/session") {
       const account = await authenticate(req);

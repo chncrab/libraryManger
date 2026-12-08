@@ -20,6 +20,9 @@ import type {
 
 const api: BooklibApi = {
   startLibrary: () => ipcRenderer.invoke("startup:open"),
+  checkUpdates: (refresh) => ipcRenderer.invoke("updates:check", refresh),
+  installUpdate: () => ipcRenderer.invoke("updates:install"),
+  openUpdateReleases: () => ipcRenderer.invoke("updates:releases"),
   loadViewPreferences: (legacy) => ipcRenderer.invoke("viewPrefs:load", legacy),
   setViewPreference: (key, value) => ipcRenderer.invoke("viewPrefs:set", key, value),
   onStartupProgress: (cb) => {

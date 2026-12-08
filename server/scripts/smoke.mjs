@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
+import fs from "node:fs";
 
 const origin = process.env.BOOKLIB_TEST_URL || "http://127.0.0.1:18080";
 const username = process.env.BOOKLIB_USERNAME || "booklib";
@@ -29,7 +30,8 @@ async function login(candidate, status) {
 }
 
 assert.deepEqual(await get("/healthz"), { status: "ok" });
-assert.deepEqual(await get(path), { version: 1 });
+const { version: serverVersion } = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+assert.deepEqual(await get(path), { version: 1, serverVersion });
 await get(path + "/books", 401);
 await get(path + "/reviews", 401);
 await login(password + "-incorrect", 401);

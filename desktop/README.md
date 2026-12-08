@@ -11,6 +11,10 @@ npm run dev             # 起 Vite 再起 Electron，改界面热更新
 
 首次启动是选择书库的页面。要导入数据，改 `scripts/import-demo-data.mjs` 的源路径后 `npm run import:demo`。
 
+「更多 → 版本与更新」与「设置 → 快捷键与关于」显示当前客户端、已连接的服务端和 GitHub 上两者的最新正式版本。Windows x64 发行版可下载并校验新安装包，确认后打开安装向导。从 ZIP 启动时，更新按钮同样打开安装向导。服务端继续通过 Docker Compose 更新。
+
+发布 Windows 新版本时，将 `booklib-<版本>-windows-x64-setup.exe` 作为 Release 附件上传，并保留 GitHub 为该附件提供的 SHA-256 摘要。服务端版本按同版号的 `booklib-server-<版本>-linux-amd64.tar.gz` 或 `arm64` 镜像附件识别。
+
 生产形态：
 
 ```bash

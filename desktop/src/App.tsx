@@ -1611,7 +1611,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
           bump();
           void loadViews().then((result) => putViews(result.views)).catch(() => undefined);
         }}>刷新</button> : null}
-        <NasAccount account={nasAccount} status={nasStatus} items={moreItems} syncedAt={syncedAt}
+        <NasAccount account={nasAccount} status={nasStatus} items={moreItems} syncedAt={syncedAt} clientVersion={info.version}
           onPick={(key) => { void pickMore(key); }} connect={() => { void leaveAccount(true); }}
           exit={() => { void leaveAccount(false); }} useOffline={onUseOfflineNas} />
       </header>
@@ -1829,6 +1829,8 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
             say("已重置列宽与侧栏宽度");
           }}
           libraryPath={dinfo?.dir || info?.libraryRoot || ""}
+          clientVersion={info.version}
+          serverVersion={nasAccount ? nasAccount.serverVersion ?? null : undefined}
           stats={dinfo ? { books: dinfo.books, covers: dinfo.covers, reviews: dinfo.reviews } : null}
           onSay={say}
           onChanged={bump}

@@ -2,8 +2,9 @@ import { app, BrowserWindow, dialog, ipcMain, protocol, net, shell } from "elect
 import path from "node:path";
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
-import { fetchNasCover, nasConnection, nasSelected, registerNasIpc, restoreNasOnStartup, suspendNas } from "./nasClient";
+import { callNasCommand, fetchNasCover, nasConnection, nasSelected, nasSyncInProgress, registerNasIpc, restoreNasOnStartup, suspendNas } from "./nasClient";
 import { handleNasChannel } from "./nasBridge";
+import { registerUpdateIpc } from "./updateIpc";
 import { nasLocalLibrary, synchronizeLibrary, type LocalSyncLibrary } from "./nasSync";
 import { applySyncSnapshot, captureSync, inspectSyncSnapshot, recoverLibrarySync, SyncError } from "./services/syncSnapshot";
 import { openDb, closeDb } from "./db";
@@ -875,6 +876,22 @@ async function runCoverBatch(backfill: boolean): Promise<void> {
 }
 
 function registerIpc(): void {
+  registerUpdateIpc(() => win, async () => {
+    if (libraryBusy || syncing || nasSyncInProgress()) return { ok: false, msg: "请等待书库切换或同步完成，再安装更新" };
+    const saved = await flushReviews("update");
+    if (!saved.ok) return saved;
+    const remote = nasConnection();
+    if (remote && remote.grants?.metadata !== false) {
+      try {
+        const flushed = await callNasCommand<{ ok: boolean; msg?: string }>("reviews:flush");
+        if (!flushed.ok) return flushed;
+      } catch {
+        return { ok: false, msg: "暂时无法确认 NAS 书评已保存，请恢复连接后重试" };
+      }
+    }
+    if (autoBackupTask) await autoBackupTask.catch(() => undefined);
+    return saved;
+  });
   const handle: typeof ipcMain.handle = (channel, run) => ipcMain.handle(channel, (event, ...args) => {
     if (!nasSelected() || channel === "startup:open") return run(event, ...args);
     if (!win || event.sender !== win.webContents || event.senderFrame?.parent !== null) throw new Error("窗口无法访问 NAS 书库");

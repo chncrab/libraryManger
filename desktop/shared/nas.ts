@@ -21,6 +21,7 @@ export interface NasLibrary {
 export interface NasConnection extends NasLibrary {
   address: string;
   username: string;
+  serverVersion?: string;
   id?: string;
   profile?: NasProfile;
   grants?: NasGrants;
@@ -94,7 +95,7 @@ export type NasResult<T> =
   | { ok: false; code: "auth" | "connection" | "request" | "version"; message: string };
 
 export interface NasApi {
-  probe(address: string): Promise<NasResult<{ version: number }>>;
+  probe(address: string): Promise<NasResult<{ version: number; serverVersion?: string }>>;
   login(address: string, username: string, password: string): Promise<NasResult<NasConnection>>;
   logout(): Promise<void>;
   current(): Promise<NasConnection | null>;

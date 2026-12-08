@@ -1,0 +1,29 @@
+.version-panel .version-rows {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 8px 14px;
+  margin: 0 0 12px;
+}
+
+.version-rows dt {
+  font-weight: 600;
+}
+
+.version-rows dd {
+  margin: 0;
+  line-height: 1.5;
+}
+
+.version-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.version-panel .version-note {
+  margin: 8px 0 0;
+}
+
+.nas-account-panel .version-panel {
+  padding: 10px 12px;
+}

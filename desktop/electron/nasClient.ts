@@ -2,6 +2,7 @@ import { app, ipcMain, type IpcMainInvokeEvent, type WebContents } from "electro
 import { createHash, randomUUID } from "node:crypto";
 import { isIP } from "node:net";
 import { NAS_API_PATH, NAS_API_VERSION } from "../shared/nas";
+import { releaseVersion } from "../shared/version";
 import type { NasAppearance, NasConnection, NasProfile, NasProfilePatch, NasResult, NasStatus, NasSyncDirection, NasSyncResult } from "../shared/nas";
 import { lastReadingSync, type SyncOutcome } from "./nasSync";
 import { SyncError } from "./services/syncSnapshot";
@@ -38,6 +39,7 @@ const EVENT_NAMES = new Set(["library:reviews-changed", "reviews:saveState", "ca
 
 export const nasSelected = () => selected;
 export const nasConnection = () => session?.details || null;
+export const nasSyncInProgress = () => session?.syncing === true;
 
 function privateHost(hostname: string): boolean {
   const host = hostname.replace(/^\[|\]$/g, "");
@@ -118,14 +120,17 @@ async function jsonResponse<T>(response: Response): Promise<T> {
   }
 }
 
-async function checkVersion(origin: string, signal?: AbortSignal): Promise<{ version: number }> {
+async function checkVersion(origin: string, signal?: AbortSignal): Promise<{ version: number; serverVersion?: string }> {
   const response = await fetchNas(origin, NAS_API_PATH, {}, signal);
   if (response.status === 404) throw new NasFailure("version", "服务端不支持 v1 接口");
-  const status = await jsonResponse<{ version?: number }>(response);
+  const status = await jsonResponse<{ version?: number; serverVersion?: unknown }>(response);
   if (status?.version !== NAS_API_VERSION) {
     throw new NasFailure("version", "服务端版本与当前 Windows 客户端不兼容");
   }
-  return { version: NAS_API_VERSION };
+  return {
+    version: NAS_API_VERSION,
+    serverVersion: releaseVersion(status.serverVersion)
+  };
 }
 
 function resetSession(cancelConnection = true): typeof session {
@@ -224,7 +229,7 @@ async function connectNas(window: WebContents, origin: string, username: string,
   const controller = new AbortController();
   connecting = controller;
   try {
-    await checkVersion(origin, controller.signal);
+    const { serverVersion } = await checkVersion(origin, controller.signal);
     const response = await fetchNas(origin, NAS_API_PATH + "/session", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -238,7 +243,7 @@ async function connectNas(window: WebContents, origin: string, username: string,
       throw new NasFailure("version", "服务端未返回有效的读写书库会话");
     }
     if (controller.signal.aborted) throw new NasFailure("connection", "连接已取消");
-    const details: NasConnection = { ...data.library, address: origin, username,
+    const details: NasConnection = { ...data.library, address: origin, username, serverVersion,
       profile: data.profile, grants: data.grants, admin: data.admin, owner: data.owner, appearance: data.appearance };
     details.lastSyncedAt = lastReadingSync(details);
     void revoke(resetSession(false));

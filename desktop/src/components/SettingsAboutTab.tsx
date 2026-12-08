@@ -1,11 +1,14 @@
 import { useEffect, useState } from "react";
 import api from "../api";
 import type { AppInfo } from "../../shared/types";
+import VersionPanel from "./VersionPanel";
 
 interface Props {
   libraryPath: string;
   stats: { books: number; covers: number; reviews: number } | null;
   onSay: (msg: string) => void;
+  clientVersion?: string;
+  serverVersion?: string | null;
 }
 
 const SHORTCUT_GROUPS: {
@@ -35,16 +38,17 @@ const SHORTCUT_GROUPS: {
   }
 ];
 
-export default function SettingsAboutTab({ libraryPath, stats, onSay }: Props) {
+export default function SettingsAboutTab({ libraryPath, stats, onSay, clientVersion, serverVersion }: Props) {
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
 
   useEffect(() => {
-    void api.info().then(setAppInfo);
+    void api.info().then(setAppInfo).catch(() => undefined);
   }, [libraryPath]);
 
   const copyDiagnostics = async () => {
     const lines = [
-      `书库管理（BookLib）版本：${appInfo?.version || "未知"}`,
+      `客户端版本：${appInfo?.version || clientVersion || "未知"}`,
+      `服务端版本：${serverVersion ?? "未获取"}`,
       `当前书库路径：${libraryPath || "未加载"}`,
       `书评目录：${appInfo?.reviewDir || "未设置"}`,
       `统计：${stats ? `${stats.books} 本书目 / ${stats.covers} 张封面 / ${stats.reviews} 篇书评` : "未获取"}`,
@@ -56,6 +60,10 @@ export default function SettingsAboutTab({ libraryPath, stats, onSay }: Props) {
 
   return (
     <>
+      <section className="settings-sec">
+        <div className="settings-sec-h"><b>版本与更新</b></div>
+        <VersionPanel clientVersion={clientVersion} serverVersion={serverVersion} />
+      </section>
       <section className="settings-sec">
         <div className="settings-sec-h">
           <b>快捷键一览</b>
@@ -82,7 +90,7 @@ export default function SettingsAboutTab({ libraryPath, stats, onSay }: Props) {
           <b>关于书库存储</b>
         </div>
         <div className="settings-note">
-          当前版本：{appInfo?.version ? "v" + appInfo.version : "读取中…"}（GPL-3.0 开源许可）。
+          藏书库采用 GPL-3.0 开源许可。
           <br />
           书目索引、封面图、Markdown 书评与历史备份全部存放在书库目录内，重装软件或迁移设备时整目录复制即可完整延续。
         </div>

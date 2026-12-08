@@ -1,6 +1,6 @@
 {
   "name": "booklib",
-  "version": "0.3.8",
+  "version": "0.3.9",
   "private": true,
   "license": "GPL-3.0-only",
   "description": "私人藏书管理",
@@ -77,6 +77,7 @@
       ]
     },
     "nsis": {
+      "artifactName": "booklib-${version}-windows-${arch}-setup.${ext}",
       "oneClick": false,
       "perMachine": false,
       "allowToChangeInstallationDirectory": true,

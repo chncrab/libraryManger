@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
 import type { NasConnection, NasProfile, NasStatus, NasSyncDirection } from "../../shared/nas";
 import type { CtxItem } from "../components/CtxMenu";
+import VersionPanel from "../components/VersionPanel";
 import "./nas.css";
 
 const logo = new URL("../../build/icon.png", import.meta.url).href;
@@ -30,7 +31,7 @@ async function avatarOf(file: File): Promise<string> {
   } finally { bitmap.close(); }
 }
 
-export default function NasAccount({ account, status, items, onPick, connect, exit, useOffline, syncedAt }: {
+export default function NasAccount({ account, status, items, onPick, connect, exit, useOffline, syncedAt, clientVersion }: {
   account: NasConnection | null;
   status: NasStatus;
   items: CtxItem[];
@@ -39,6 +40,7 @@ export default function NasAccount({ account, status, items, onPick, connect, ex
   exit: () => void;
   useOffline: () => Promise<string>;
   syncedAt?: number;
+  clientVersion?: string;
 }) {
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
@@ -75,7 +77,8 @@ export default function NasAccount({ account, status, items, onPick, connect, ex
   const displayName = profile?.nickname || account?.username || "连接账号";
   const avatar = () => <img className="nas-menu-avatar" src={profile?.avatar || logo} alt="" draggable={false} />;
   const menuButton = (label: string, action: () => void, options?: { disabled?: boolean; arrow?: boolean; hint?: string }) =>
-    <button className="nas-menu-row" type="button" onClick={action} disabled={options?.disabled}>
+    <button className="nas-menu-row" type="button" onClick={action} disabled={options?.disabled}
+      aria-label={options?.arrow || options?.hint ? label : undefined}>
       <span>{label}</span>{options?.arrow ? <span aria-hidden="true">›</span> : options?.hint ? <small>{options.hint}</small> : null}
     </button>;
 
@@ -112,7 +115,7 @@ export default function NasAccount({ account, status, items, onPick, connect, ex
   }
 
   const section = items.find(({ key }) => key === page);
-  const title = { account: "账号", profile: "管理账号", password: "修改密码", sync: "同步" }[page] || section?.label;
+  const title = { account: "账号", profile: "管理账号", password: "修改密码", sync: "同步", versions: "版本与更新" }[page] || section?.label;
   const lastSync = syncedAt || account?.lastSyncedAt;
   return <>
     <button className="mini nas-more-trigger" type="button" ref={trigger} title="更多" aria-label="更多"
@@ -127,7 +130,7 @@ export default function NasAccount({ account, status, items, onPick, connect, ex
     {anchor ? createPortal(<div className="nas-account-panel" id="nas-account-panel" ref={panel} role="region"
       aria-label={title || "更多菜单"} style={anchor}>
       {page !== "main" ? <div className="nas-menu-header">
-        <button type="button" className="nas-menu-back" aria-label="返回" onClick={() => go(page === "account" || section ? "main" : page === "password" ? "profile" : "account")}>‹</button>
+        <button type="button" className="nas-menu-back" aria-label="返回" onClick={() => go(page === "account" || page === "versions" || section ? "main" : page === "password" ? "profile" : "account")}>‹</button>
         <strong>{title}</strong>
       </div> : null}
       {page === "main" ? <>
@@ -142,7 +145,10 @@ export default function NasAccount({ account, status, items, onPick, connect, ex
           {menuButton(item.label, () => item.children ? go(item.key) : pick(item.key),
             { disabled: item.disabled, arrow: !!item.children?.length, hint: item.shortcut })}
         </div>)}
+        {menuButton("版本与更新", () => go("versions"), { arrow: true })}
       </> : null}
+      {page === "versions" ? <VersionPanel clientVersion={clientVersion}
+        serverVersion={account ? account.serverVersion ?? null : undefined} /> : null}
       {section?.children ? section.children.map((item) => <div key={item.key}>
         {item.sep ? <hr /> : null}{menuButton(item.label, () => pick(item.key), { disabled: item.disabled, hint: item.shortcut })}
       </div>) : null}

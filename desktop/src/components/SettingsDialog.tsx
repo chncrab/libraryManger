@@ -45,6 +45,8 @@ interface Props {
   onResetZoom: () => void;
   onResetLayout: () => void;
   libraryPath: string;
+  clientVersion?: string;
+  serverVersion?: string | null;
   stats: { books: number; covers: number; reviews: number } | null;
   onSay: (msg: string) => void;
   onChanged: () => void;
@@ -104,6 +106,8 @@ export default function SettingsDialog({
   onResetZoom,
   onResetLayout,
   libraryPath,
+  clientVersion,
+  serverVersion,
   stats,
   onSay,
   onChanged,
@@ -278,7 +282,8 @@ export default function SettingsDialog({
             ) : tab === "backup" ? (
               <SettingsBackupTab onSay={onSay} onChanged={onChanged} />
             ) : tab === "about" ? (
-              <SettingsAboutTab libraryPath={libraryPath} stats={stats} onSay={onSay} />
+              <SettingsAboutTab libraryPath={libraryPath} stats={stats} onSay={onSay}
+                clientVersion={clientVersion} serverVersion={serverVersion} />
             ) : (
               <SettingsSkinTab
                 theme={theme}

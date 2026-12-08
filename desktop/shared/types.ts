@@ -5,6 +5,7 @@ import type { BookFilterGroup } from "./filterRules";
 import type { NewBookInput, NewBookOptions, NewBookResult } from "./bookCreation";
 import type { SkinInstallResult, SkinListResult } from "./skins";
 import type { ViewPreferenceKey, ViewPreferences } from "./viewPreferences";
+import type { UpdateInstallResult, UpdateStatus } from "./updates";
 
 export type MediaType = "小说" | "漫画";
 
@@ -707,6 +708,9 @@ export interface StartupProgress {
 
 export interface BooklibApi {
   startLibrary(): Promise<{ hasLibrary: boolean; error: string; nasError?: string }>;
+  checkUpdates(refresh?: boolean): Promise<UpdateStatus>;
+  installUpdate(): Promise<UpdateInstallResult>;
+  openUpdateReleases(): Promise<void>;
   loadViewPreferences(legacy: ViewPreferences): Promise<ViewPreferences>;
   setViewPreference(key: ViewPreferenceKey, value: unknown): Promise<boolean>;
   onStartupProgress(cb: (progress: StartupProgress) => void): () => void;

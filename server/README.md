@@ -67,7 +67,7 @@ BOOKLIB_CONFIG_DIR=./config
 
 ## HTTP 接口
 
-`GET /healthz` 返回 `{"status":"ok"}`。`GET /api/v1` 返回 `{"version":1}`。`POST /api/v1/session` 接收 JSON 的 `username` 和 `password`，返回不透明的 `token` 及当前书库信息。下表的请求及 `DELETE /api/v1/session` 均使用 `Authorization: Bearer <token>`。
+`GET /healthz` 返回 `{"status":"ok"}`。`GET /api/v1` 返回接口协议号 `version` 和服务端发行版本 `serverVersion`，例如 `{"version":1,"serverVersion":"0.3.9"}`。`POST /api/v1/session` 接收 JSON 的 `username` 和 `password`，返回不透明的 `token` 及当前书库信息。下表的请求及 `DELETE /api/v1/session` 均使用 `Authorization: Bearer <token>`。
 
 网页通过 `/web/setup` 完成首次设置，通过 `/web/session` 登录和退出并使用 HttpOnly 会话 Cookie。`/web/accounts` 和 `/web/accounts/:id` 供管理员创建、查看、更新和删除账号。
 
