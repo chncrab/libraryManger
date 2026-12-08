@@ -38,7 +38,12 @@ export function bookAssets(book: BookRow, fields: FieldDef[]): BookRow {
   return { ...withCover(book), custom };
 }
 
-export function openAsset(coverDir: string, id: string): { bytes: Buffer; type: string } | undefined {
+type CoverContent = { etag: string; bytes: Buffer; type: string };
+type CoverAsset = CoverContent | { etag: string; unchanged: true };
+
+export function openAsset(coverDir: string, id: string): CoverContent | undefined;
+export function openAsset(coverDir: string, id: string, previousTag: string | undefined): CoverAsset | undefined;
+export function openAsset(coverDir: string, id: string, previousTag?: string): CoverAsset | undefined {
   if (!/^[A-Za-z0-9_-]{1,340}$/.test(id)) return;
   const name = Buffer.from(id, "base64url").toString("utf8");
   if (!validName(name) || resource(name) !== id) return;
@@ -53,10 +58,13 @@ export function openAsset(coverDir: string, id: string): { bytes: Buffer; type: 
       const after = fs.lstatSync(coverDir);
       if (!after.isDirectory() || root.ino !== after.ino || root.dev !== after.dev ||
           !opened.isFile() || opened.ino !== before.ino || opened.dev !== before.dev || opened.size > MAX_IMAGE) return;
+      // 包含文件身份和修改信息，换封面后即使文件名相同也会得到新标签。
+      const etag = 'W/"' + [opened.dev, opened.ino, opened.size, opened.mtimeMs, opened.ctimeMs].join("-") + '"';
+      if (previousTag === etag) return { etag, unchanged: true };
       const bytes = Buffer.alloc(opened.size);
       if (fs.readSync(fd, bytes, 0, bytes.length, 0) !== bytes.length) return;
       const type = imageMime(bytes);
-      if (type) return { bytes, type };
+      if (type) return { etag, bytes, type };
     } finally {
       fs.closeSync(fd);
     }

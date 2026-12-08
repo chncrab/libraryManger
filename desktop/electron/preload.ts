@@ -191,6 +191,7 @@ const nasApi: NasApi = {
   login: (address, username, password) => ipcRenderer.invoke("nas:login", address, username, password),
   logout: () => ipcRenderer.invoke("nas:logout"),
   current: () => ipcRenderer.invoke("nas:current"),
+  refresh: () => ipcRenderer.invoke("nas:refresh"),
   savedLogin: () => ipcRenderer.invoke("nas:savedLogin"),
   savedAccounts: () => ipcRenderer.invoke("nas:savedAccounts"),
   changePassword: (current, next) => ipcRenderer.invoke("nas:changePassword", current, next),
@@ -203,6 +204,11 @@ const nasApi: NasApi = {
     const listener: Parameters<typeof ipcRenderer.on>[1] = (_event, value) => cb(value);
     ipcRenderer.on("nas:status", listener);
     return () => ipcRenderer.removeListener("nas:status", listener);
+  },
+  onRefreshRequired: (cb) => {
+    const listener = () => cb();
+    ipcRenderer.on("nas:refreshRequired", listener);
+    return () => ipcRenderer.removeListener("nas:refreshRequired", listener);
   },
   onExpired: (cb) => {
     const listener = () => cb();

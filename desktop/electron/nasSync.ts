@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
 import path from "node:path";
 import { app, dialog, type BrowserWindow } from "electron";
 import { openLibraryDb, type DB } from "./db";
@@ -11,8 +12,10 @@ import { SyncError, writeSyncJson } from "./services/syncSnapshot";
 export type LocalSyncLibrary = { db: DB; paths: LibraryPaths; pristine?: boolean };
 export type SyncOutcome = NasSyncResult & { generation?: number };
 type RecordMap = ReadonlyMap<string, NasReadingRecord>;
-type Remote = { records: NasReadingRecord[]; bookIds: string[]; revision: string; generation: number };
-type Baseline = { records: NasReadingRecord[]; at: number };
+type ReadingState = { records: NasReadingRecord[]; revision: string; generation: number; stamp?: string };
+type Remote = ReadingState & { bookIds: string[] };
+type Unchanged = { unchanged: true; stamp: string; generation: number };
+type Baseline = { records: NasReadingRecord[]; at: number; remoteStamp?: string; localStamp?: string };
 
 export const nasLocalRoot = () => path.join(app.getPath("userData"), "nas-libraries");
 
@@ -35,6 +38,21 @@ function baseline(root: string): Baseline | undefined {
 export function lastReadingSync(account: NasConnection): number | undefined {
   try { return account.id ? baseline(nasLocalLibrary(account))?.at : undefined; }
   catch { return undefined; }
+}
+
+async function saveBaseline(root: string, value: Baseline): Promise<void> {
+  const file = path.join(root, "reading-sync.json");
+  for (let attempt = 0; ; attempt++) {
+    try {
+      writeSyncJson(file, value);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (process.platform !== "win32" || attempt >= 4 || !["EPERM", "EBUSY", "EACCES"].includes(code || "")) throw error;
+      // Windows 的索引或文件同步可能暂时占用目标，原子替换时短暂重试。
+      await delay(40 * 2 ** attempt);
+    }
+  }
 }
 
 async function createCache(root: string, source: LocalSyncLibrary, seedReading: boolean): Promise<void> {
@@ -65,6 +83,10 @@ function localRecords(db: DB): NasReadingRecord[] {
   return rows.map(({ isRead, isReading, ...row }) => ({ bookId: row.bookId, isRead: Boolean(isRead),
     isReading: Boolean(isReading) && !isRead, readStart: row.readStart, readDate: row.readDate, rating: row.rating }));
 }
+
+const localBookIds = (db: DB): string[] => db.prepare("SELECT id FROM books ORDER BY id").pluck().all() as string[];
+const localStamp = (records: NasReadingRecord[], ids: string[]): string =>
+  createHash("sha256").update(JSON.stringify([records, ids])).digest("hex");
 
 const entries = (records: NasReadingRecord[]) => new Map(records.map((record) => [record.bookId, record]));
 const equal = (a?: NasReadingRecord, b?: NasReadingRecord) => !a || !b ? a === b :
@@ -116,17 +138,30 @@ export async function synchronizeLibrary(win: BrowserWindow, account: NasConnect
   }
   const db = openLibraryDb(dbFile);
   try {
-    const request = (body?: unknown) => {
+    const request = <T>(suffix: string, body?: unknown) => {
       if (nasConnection() !== account) throw new SyncError("NAS 账号已切换，请重新同步");
-      return nasSessionRequest<Remote>("/reading", body);
+      return nasSessionRequest<T>(suffix, body);
     };
+    const fetchReading = (stamp?: string) => request<Remote | Unchanged>(
+      "/reading" + (stamp && /^[a-f\d]{64}$/.test(stamp) ? "?ifStamp=" + stamp : "")
+    );
     const original = localRecords(db);
-    const remote = await request();
-    const sharedIds = new Set(remote.bookIds);
-    const hereIds = new Set(db.prepare("SELECT id FROM books").pluck().all() as string[]);
-    const matched = new Set([...sharedIds].filter((id) => hereIds.has(id)));
-    if (!matched.size && sharedIds.size) throw new SyncError("本地副本和 NAS 没有相同书目。请使用同一书库的本地副本。");
+    const hereIds = localBookIds(db);
+    const originalStamp = localStamp(original, hereIds);
+    const unchanged = () => localStamp(localRecords(db), localBookIds(db)) === originalStamp;
     const prior = baseline(root);
+    const remote = await fetchReading(direction === "auto" && prior?.localStamp === originalStamp ? prior.remoteStamp : undefined);
+    if ("unchanged" in remote) {
+      if (!prior || remote.stamp !== prior.remoteStamp || !unchanged()) {
+        throw new SyncError("同步期间阅读记录已变化，请重新同步");
+      }
+      const syncedAt = Date.now();
+      await saveBaseline(root, { ...prior, at: syncedAt });
+      return { synced: true, syncedAt, changedNas: false, generation: remote.generation, message: "个人阅读记录没有变化" };
+    }
+    const sharedIds = new Set(remote.bookIds);
+    const matched = new Set(hereIds.filter((id) => sharedIds.has(id)));
+    if (!matched.size && sharedIds.size) throw new SyncError("本地副本和 NAS 没有相同书目。请使用同一书库的本地副本。");
     const subset = (rows: NasReadingRecord[]) => entries(rows.filter((row) => matched.has(row.bookId)));
     const here = subset(original);
     const there = subset(remote.records);
@@ -146,16 +181,27 @@ export async function synchronizeLibrary(win: BrowserWindow, account: NasConnect
       if (confirm.response !== 1) return { message: "已取消同步", synced: false };
       desired = push ? here : there;
     }
-    const unchanged = () => JSON.stringify(localRecords(db)) === JSON.stringify(original);
     if (!unchanged()) throw new SyncError("本地阅读记录已变化，请重新同步");
     const changedNas = [...new Set([...there.keys(), ...desired.keys()])].some((id) => !equal(there.get(id), desired.get(id)));
-    const next = changedNas ? await request({ expected: remote.revision,
-      records: [...remote.records.filter(({ bookId }) => !matched.has(bookId)), ...desired.values()] }) : await request();
-    if (!changedNas && next.revision !== remote.revision) throw new SyncError("NAS 阅读记录已变化，请重新同步");
+    let next: { stamp?: string; generation: number };
+    if (changedNas) {
+      next = await request<ReadingState>("/reading", { expected: remote.revision, expectedStamp: remote.stamp,
+        records: [...remote.records.filter(({ bookId }) => !matched.has(bookId)), ...desired.values()] });
+    } else {
+      const verified = await fetchReading(remote.stamp);
+      if (!("unchanged" in verified) && (verified.revision !== remote.revision ||
+          verified.bookIds.length !== sharedIds.size || verified.bookIds.some((id) => !sharedIds.has(id)))) {
+        throw new SyncError("NAS 阅读记录或书目已变化，请重新同步");
+      }
+      next = verified;
+    }
     if (!unchanged()) throw new SyncError("本地阅读记录已变化，仍保留当前修改。请重新同步。");
     replaceLocal(db, root, entries(original), desired, matched);
     const syncedAt = Date.now();
-    writeSyncJson(path.join(root, "reading-sync.json"), { records: [...desired.values()], at: syncedAt });
+    await saveBaseline(root, {
+      records: [...desired.values()], at: syncedAt, remoteStamp: next.stamp,
+      localStamp: localStamp(localRecords(db), hereIds)
+    });
     return { synced: true, syncedAt, changedNas, generation: next.generation, message: "个人阅读记录已同步" };
   } finally { db.close(); }
 }

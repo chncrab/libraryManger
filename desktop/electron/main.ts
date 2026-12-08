@@ -1488,9 +1488,10 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(() => {
     protocol.handle("cover", (req) => {
       const url = new URL(req.url);
-      if (url.hostname === "nas") return fetchNasCover(url.pathname.slice(1));
+      const version = url.searchParams.get("v")?.slice(0, 100) || "";
+      if (url.hostname === "nas") return fetchNasCover(url.pathname.slice(1), version);
       const name = decodeURIComponent(url.pathname.replace(/^\//, ""));
-      if (nasSelected()) return fetchNasCover(Buffer.from(name).toString("base64url"));
+      if (nasSelected()) return fetchNasCover(Buffer.from(name).toString("base64url"), version);
       const base = lib ? lib.coverDir : "";
       if (!base) return new Response("", { status: 404 });
       const file = path.join(base, path.basename(name));

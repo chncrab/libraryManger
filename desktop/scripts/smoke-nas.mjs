@@ -7,17 +7,51 @@ import { spawn, spawnSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
+import http from "node:http";
 
 const require = createRequire(import.meta.url);
 const root = fs.realpathSync(fileURLToPath(new URL("../", import.meta.url)));
 const port = Number(process.env.CDP_PORT || 9346);
 const debug = "http://127.0.0.1:" + port;
-const server = process.env.BOOKLIB_TEST_URL || "http://127.0.0.1:18080";
+const backend = new URL(process.env.BOOKLIB_TEST_URL || "http://127.0.0.1:18080");
 const username = process.env.BOOKLIB_USERNAME || "booklib";
 const password = process.env.BOOKLIB_PASSWORD;
 assert.ok(password, "Set the synthetic library password as BOOKLIB_PASSWORD");
 const occupied = await fetch(debug + "/json/version", { signal: AbortSignal.timeout(1200) }).catch(() => null);
 assert.ok(!occupied, "The CDP test port is already in use");
+
+// A loopback proxy counts requests and can fail one poll without touching the NAS container.
+const observed = { events: 0, failEvents: 0, assets: new Map(), conditional: 0,
+  assetsBySession: new Map(), firstRequestValidators: 0 };
+const proxy = backend.protocol === "http:" && backend.hostname === "127.0.0.1" ? http.createServer((req, res) => {
+  const route = new URL(req.url, backend);
+  if (route.pathname === "/api/v1/events") {
+    observed.events++;
+    if (observed.failEvents > 0) {
+      observed.failEvents--;
+      res.writeHead(503, { "content-type": "application/json" }).end('{"error":"synthetic transient failure"}');
+      return;
+    }
+  }
+  if (route.pathname.startsWith("/api/v1/assets/")) {
+    observed.assets.set(route.pathname, (observed.assets.get(route.pathname) || 0) + 1);
+    if (req.headers["if-none-match"]) observed.conditional++;
+    const session = req.headers.authorization;
+    if (!observed.assetsBySession.has(session)) observed.assetsBySession.set(session, new Set());
+    const requested = observed.assetsBySession.get(session);
+    if (!requested.has(route.pathname) && req.headers["if-none-match"]) observed.firstRequestValidators++;
+    requested.add(route.pathname);
+  }
+  const upstream = http.request(route, { method: req.method, headers: req.headers }, (response) => {
+    res.writeHead(response.statusCode, response.headers);
+    response.pipe(res);
+  });
+  upstream.on("error", () => { if (!res.headersSent) res.writeHead(502); res.end(); });
+  res.on("close", () => upstream.destroy());
+  req.pipe(upstream);
+}) : undefined;
+if (proxy) await new Promise((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+const server = proxy ? "http://127.0.0.1:" + proxy.address().port : backend.origin;
 
 const work = fs.mkdtempSync(path.join(root, ".smoke-nas-"));
 const profile = path.join(work, "profile");
@@ -103,6 +137,14 @@ const filled = (selector, value) => evaluate((sel, text) => {
   return input.value === text;
 }, selector, value);
 
+const readCover = (url) => evaluate((src) => new Promise((resolve, reject) => {
+  const image = new Image();
+  const timer = setTimeout(() => reject(new Error("封面请求未完成")), 10_000);
+  image.onload = () => { clearTimeout(timer); resolve(image.naturalWidth > 0); };
+  image.onerror = () => { clearTimeout(timer); reject(new Error("封面请求失败")); };
+  image.src = src;
+}), url);
+
 async function launch(appEnv = env) {
   logs = "";
   child = spawn(require("electron"), [
@@ -183,13 +225,34 @@ try {
     return book.cover ? "cover://c/" + encodeURIComponent(book.cover) + "?v=" + encodeURIComponent(book.coverV) : "";
   });
   assert.ok(cover);
-  assert.ok(await evaluate((url) => new Promise((resolve, reject) => {
-    const img = new Image();
-    const timer = setTimeout(() => reject(new Error("封面请求未完成")), 10_000);
-    img.onload = () => { clearTimeout(timer); resolve(img.naturalWidth > 0); };
-    img.onerror = () => { clearTimeout(timer); reject(new Error("封面请求失败")); };
-    img.src = url;
-  }), cover));
+  const assetPath = "/api/v1/assets/" + Buffer.from(decodeURIComponent(new URL(cover).pathname.slice(1))).toString("base64url");
+  const coverHits = () => observed.assets.get(assetPath) || 0;
+  const coverRequestsBefore = coverHits();
+  assert.ok(await readCover(cover));
+  assert.ok(await readCover(cover));
+  if (proxy) {
+    assert.ok(coverHits() - coverRequestsBefore <= 1, "The same cover missed the session cache");
+    const conditionalBefore = observed.conditional;
+    const coverCheck = new URL(cover);
+    coverCheck.searchParams.set("v", "revalidate-test");
+    assert.ok(await readCover(coverCheck.href));
+    assert.equal(observed.conditional - conditionalBefore, 1, "Changed cover revision did not revalidate");
+    phase = "轮询失败退避与重连补查";
+    await evaluate(() => {
+      window.__pollTest = { status: "", refreshes: 0 };
+      window.nasApi.onStatus((value) => { window.__pollTest.status = value; });
+      window.nasApi.onRefreshRequired(() => { window.__pollTest.refreshes++; });
+    });
+    const start = observed.events;
+    observed.failEvents = 1;
+    await evaluate(() => Promise.all([window.nasApi.refresh(), window.nasApi.refresh()]));
+    assert.equal(observed.events - start, 1, "Simultaneous refreshes should share one request");
+    assert.equal(await evaluate(() => window.__pollTest.status), "offline");
+    await delay(300);
+    assert.equal(observed.events - start, 1, "Transient failure was retried immediately");
+    await until("The recovered connection did not reconcile the library", () =>
+      evaluate(() => window.__pollTest.refreshes > 0 && window.__pollTest.status === "connected"), 10_000);
+  }
   phase = "原有 NAS 功能";
   await click("刷新", ".topbar");
   await until("Refresh lost NAS catalog", () => has(".body", "冬夜列车"));
@@ -299,10 +362,21 @@ try {
   assert.equal(await has(".topbar .seg .on", "书库"), true);
   assert.equal(await evaluate(async () => (await window.api.getBook("demo-winter")).book.readDate), "");
   assert.equal(await evaluate(async () => (await window.nasApi.current()).profile.nickname), "桌面烟测读者");
+  if (proxy) {
+    const previousHits = coverHits();
+    const readerCover = new URL(cover);
+    readerCover.searchParams.set("v", "reader-cache-test");
+    assert.ok(await readCover(readerCover.href));
+    assert.equal(coverHits() - previousHits, 1, "Reader did not fetch the cover in its own session");
+    assert.equal(observed.firstRequestValidators, 0, "A new session reused a cached validator");
+  }
 
   phase = "推送与拉取";
   const initial = await evaluate(async () => window.nasApi.sync("auto"));
   assert.ok(initial.ok && initial.value.synced, JSON.stringify(initial));
+  const unchanged = await evaluate(async () => window.nasApi.sync("auto"));
+  assert.ok(unchanged.ok && unchanged.value.synced, JSON.stringify(unchanged));
+  assert.match(unchanged.value.message, /没有变化/);
   const caches = path.join(profile, "nas-libraries");
   const copy = path.join(caches, fs.readdirSync(caches)[0], "library.db");
   const localDate = (next) => {
@@ -331,11 +405,27 @@ try {
   assert.equal(localDate(), "2026-05-03");
   assert.equal(await evaluate(async () => (await window.api.getBook("demo-winter")).book.readDate), "2026-05-04");
   assert.ok(fs.readdirSync(path.join(path.dirname(copy), "backups", "reading")).length);
-  console.log("Windows NAS 冒烟通过：两级账号菜单、书库读写、自动重连、个人同步和冲突保留");
+  phase = "轮询识别失效会话";
+  const users = await fetch(server + "/web/accounts", { headers: { ...headers, cookie } });
+  assert.equal(users.status, 200);
+  const profileUser = (await users.json()).accounts.find(({ username }) => username === personal);
+  assert.ok(profileUser);
+  const disabled = await fetch(server + "/web/accounts/" + profileUser.id, {
+    method: "PATCH", headers: { ...headers, cookie }, body: JSON.stringify({
+      permissions: { role: profileUser.role, enabled: false, grants: profileUser.grants },
+      expected: { role: profileUser.role, enabled: profileUser.enabled, grants: profileUser.grants }
+    })
+  });
+  assert.equal(disabled.status, 200);
+  await evaluate(() => window.nasApi.refresh());
+  await until("Expired NAS session did not return to sign-in", () => has(".nas-connect", "NAS 登录已失效"));
+  console.log("Windows NAS 冒烟通过：菜单、书库读写、封面缓存、断线补查、会话失效、空同步与冲突保留");
 } catch (error) {
   console.error("Windows 测试阶段：" + phase + "\n" + logs);
   throw error;
 } finally {
+  proxy?.closeAllConnections();
+  proxy?.close();
   socket?.close();
   if (child?.pid && child.exitCode == null) {
     if (process.platform === "win32") {

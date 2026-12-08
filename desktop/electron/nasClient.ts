@@ -1,4 +1,4 @@
-import { app, ipcMain, type IpcMainInvokeEvent, type WebContents } from "electron";
+import { app, BrowserWindow, ipcMain, type IpcMainInvokeEvent, type WebContents } from "electron";
 import { createHash, randomUUID } from "node:crypto";
 import { isIP } from "node:net";
 import { NAS_API_PATH, NAS_API_VERSION } from "../shared/nas";
@@ -8,6 +8,7 @@ import { lastReadingSync, type SyncOutcome } from "./nasSync";
 import { SyncError } from "./services/syncSnapshot";
 import { NAS_READ_COMMANDS, type NasEvent } from "../shared/nasCommands";
 import { disableNasResume, nasLoginPassword, readNasLogin, rememberNasLogin, rememberNasNickname, savedNasAccounts } from "./nasCredentials";
+import { makePollSchedule, nasPollInterval } from "./pollSchedule";
 
 type FailureCode = Extract<NasResult<unknown>, { ok: false }>["code"];
 
@@ -17,7 +18,8 @@ class NasFailure extends Error {
   }
 }
 
-let session: {
+type CachedCover = { bytes: Uint8Array<ArrayBuffer>; type: string; version: string; etag?: string; checkedAt: number };
+type NasSession = {
   origin: string;
   token: string;
   controller: AbortController;
@@ -27,13 +29,19 @@ let session: {
   online: boolean;
   syncing: boolean;
   synced: boolean;
+  covering: boolean;
+  needsRefresh: boolean;
+  coverBytes: number;
+  covers: Map<string, CachedCover>;
+  coverRequests: Map<string, Promise<CachedCover | undefined>>;
+  poller?: ReturnType<typeof makePollSchedule>;
+  stopWatchingWindow?: () => void;
   syncGeneration?: number;
   observedGeneration?: number;
-} | undefined;
+};
+let session: NasSession | undefined;
 let connecting: AbortController | undefined;
 let selected = false;
-let polling: ReturnType<typeof setInterval> | undefined;
-let pollBusy = false;
 let restoring: Promise<string> | undefined;
 const EVENT_NAMES = new Set(["library:reviews-changed", "reviews:saveState", "cats:changed", "backup:changed", "covers:batchProgress"]);
 
@@ -140,9 +148,10 @@ function resetSession(cancelConnection = true): typeof session {
   }
   const previous = session;
   session = undefined;
+  previous?.poller?.stop();
+  previous?.stopWatchingWindow?.();
   previous?.controller.abort();
-  if (polling) clearInterval(polling);
-  polling = undefined;
+  previous?.covers.clear();
   return previous;
 }
 
@@ -156,6 +165,7 @@ function emit(current: NonNullable<typeof session>, events: NasEvent[] = []): vo
   if (current !== session || current.window.isDestroyed() || !Array.isArray(events)) return;
   for (const event of events) {
     if (event && EVENT_NAMES.has(event.type) && Array.isArray(event.args)) {
+      if (event.type === "covers:batchProgress") updateCoverActivity(current, event.args[0]);
       current.window.send(event.type, ...event.args);
     }
   }
@@ -167,26 +177,67 @@ function sendStatus(current: NonNullable<typeof session>): void {
   current.window.send("nas:status", status);
 }
 
-function poll(current: NonNullable<typeof session>) {
-  polling = setInterval(async () => {
-    if (pollBusy || current !== session) return;
-    pollBusy = true;
+function updateCoverActivity(current: NasSession, value: unknown): void {
+  if (!value || typeof value !== "object" || !("running" in value) || typeof value.running !== "boolean") return;
+  if (current.covering !== value.running) {
+    current.covering = value.running;
+    current.poller?.reschedule();
+  }
+}
+
+function offline(current: NasSession): void {
+  current.online = false;
+  current.synced = false;
+  current.needsRefresh = true;
+}
+
+function refreshNas(current: NasSession): Promise<void> | undefined {
+  if (current !== session) return;
+  current.needsRefresh = true;
+  return current.poller?.trigger();
+}
+
+function poll(current: NasSession): void {
+  const browser = BrowserWindow.fromWebContents(current.window);
+  const interval = () => nasPollInterval(current.syncing || current.covering,
+    !!browser && !browser.isDestroyed() && browser.isFocused() && browser.isVisible() && !browser.isMinimized());
+  current.poller = makePollSchedule(async () => {
+    if (current !== session) return true;
     try {
       const response = await fetchNas(current.origin, NAS_API_PATH + "/events", {
         headers: { authorization: "Bearer " + current.token }
       }, current.controller.signal);
-      if (response.status === 401) return expire(current);
+      if (response.status === 401) { expire(current); return true; }
       const data = await jsonResponse<{ events: NasEvent[]; generation?: number }>(response);
+      if (current !== session || current.window.isDestroyed()) return true;
       emit(current, data.events);
       if (typeof data.generation === "number") {
         current.observedGeneration = Math.max(data.generation, current.observedGeneration ?? 0);
         if (current.syncGeneration !== undefined && current.observedGeneration > current.syncGeneration) current.synced = false;
       }
       current.online = true;
-    } catch { current.online = false; current.synced = false; }
-    finally { pollBusy = false; sendStatus(current); }
-  }, 1400);
-  polling.unref();
+      if (current.needsRefresh) {
+        current.needsRefresh = false;
+        current.books.clear();
+        for (const cover of current.covers.values()) cover.checkedAt = 0;
+        current.window.send("nas:refreshRequired");
+      }
+      return true;
+    } catch {
+      offline(current);
+      return false;
+    } finally { sendStatus(current); }
+  }, interval);
+  const focus = () => { void refreshNas(current); };
+  const reschedule = () => current.poller?.reschedule();
+  browser?.on("focus", focus);
+  browser?.on("blur", reschedule).on("minimize", reschedule).on("restore", reschedule)
+    .on("hide", reschedule).on("show", reschedule);
+  current.stopWatchingWindow = () => {
+    if (!browser || browser.isDestroyed()) return;
+    browser.removeListener("focus", focus).removeListener("blur", reschedule).removeListener("minimize", reschedule)
+      .removeListener("restore", reschedule).removeListener("hide", reschedule).removeListener("show", reschedule);
+  };
 }
 
 async function revoke(previous: typeof session): Promise<void> {
@@ -247,7 +298,8 @@ async function connectNas(window: WebContents, origin: string, username: string,
       profile: data.profile, grants: data.grants, admin: data.admin, owner: data.owner, appearance: data.appearance };
     details.lastSyncedAt = lastReadingSync(details);
     void revoke(resetSession(false));
-    session = { origin, token: data.token, controller, details, window, books: new Map(), online: true, syncing: false, synced: false };
+    session = { origin, token: data.token, controller, details, window, books: new Map(), online: true, syncing: false, synced: false,
+      covering: false, needsRefresh: false, covers: new Map(), coverRequests: new Map(), coverBytes: 0 };
     selected = true;
     poll(session);
     return details;
@@ -339,6 +391,7 @@ async function sendNasCommand<T = unknown>(name: string, args: unknown[]): Promi
     if (name === "backup:restore") current.books.clear();
     if (!NAS_READ_COMMANDS.has(name) && !/^(files:|reviews:flush)/.test(name)) current.synced = false;
     rememberBooks(current, data.value);
+    if (/^covers:batch(?:Start|Stop|State)$/.test(name)) updateCoverActivity(current, data.value);
     emit(current, data.events);
     current.online = true;
     sendStatus(current);
@@ -348,8 +401,7 @@ async function sendNasCommand<T = unknown>(name: string, args: unknown[]): Promi
     if (!(error instanceof NasFailure)) {
       const failure = error as { name?: string; cause?: { code?: string } };
       console.warn("[nas] 请求失败", name, failure.name, failure.cause?.code || "");
-      current.online = false;
-      current.synced = false;
+      offline(current);
       sendStatus(current);
     }
     if (session === current && !current.window.isDestroyed()) current.window.send("nas:notice", message);
@@ -442,6 +494,9 @@ export function registerNasIpc(ownsWindow: (event: IpcMainInvokeEvent) => boolea
     if (allow(event)) await disconnectNas();
   });
   ipcMain.handle("nas:current", (event) => allow(event) ? nasConnection() : null);
+  ipcMain.handle("nas:refresh", async (event) => {
+    if (allow(event) && session) await refreshNas(session);
+  });
   ipcMain.handle("nas:savedLogin", (event) => {
     const saved = allow(event) && readNasLogin();
     return saved ? { address: saved.address, username: saved.username } : null;
@@ -453,6 +508,7 @@ export function registerNasIpc(ownsWindow: (event: IpcMainInvokeEvent) => boolea
     if (direction !== "auto" && direction !== "push" && direction !== "pull") throw new SyncError("请选择同步方向");
     if (current.syncing) throw new SyncError("正在同步，请稍候");
     current.syncing = true;
+    current.poller?.reschedule();
     sendStatus(current);
     try {
       const { generation, ...value } = await synchronize(current.details, direction);
@@ -467,6 +523,7 @@ export function registerNasIpc(ownsWindow: (event: IpcMainInvokeEvent) => boolea
       throw new SyncError("同步未完成。" + (error instanceof Error ? error.message : "请重试"));
     } finally {
       current.syncing = false;
+      current.poller?.reschedule();
       sendStatus(current);
     }
   }));
@@ -545,47 +602,90 @@ export async function nasSessionRequest<T>(pathname: string, data?: unknown): Pr
     return value;
   } catch (error) {
     if (error instanceof NasFailure) throw error;
-    current.online = false;
-    current.synced = false;
+    offline(current);
     throw new NasFailure("connection", "连接 NAS 失败，请检查服务后重试");
   } finally { sendStatus(current); }
 }
 
-export async function fetchNasCover(id: string): Promise<Response> {
+const COVER_CACHE_LIMIT = 32 * 1024 * 1024;
+
+function rememberCover(current: NasSession, id: string, cover: CachedCover): void {
+  const previous = current.covers.get(id);
+  if (previous) {
+    current.coverBytes -= previous.bytes.byteLength;
+    current.covers.delete(id);
+  }
+  current.covers.set(id, cover);
+  current.coverBytes += cover.bytes.byteLength;
+  for (const [oldId, item] of current.covers) {
+    if (current.coverBytes <= COVER_CACHE_LIMIT) break;
+    current.covers.delete(oldId);
+    current.coverBytes -= item.bytes.byteLength;
+  }
+}
+
+function coverResponse(cover: CachedCover): Response {
+  return new Response(cover.bytes, {
+    headers: {
+      "content-type": cover.type, "content-length": String(cover.bytes.byteLength),
+      "cache-control": "no-store", "x-content-type-options": "nosniff"
+    }
+  });
+}
+
+async function loadCover(current: NasSession, id: string, version: string, cached?: CachedCover): Promise<CachedCover | undefined> {
+  const response = await fetchNas(current.origin, NAS_API_PATH + "/assets/" + id, {
+    headers: { authorization: "Bearer " + current.token, ...(cached?.etag ? { "if-none-match": cached.etag } : {}) }
+  }, current.controller.signal);
+  if (response.status === 401) expire(current);
+  if (response.status === 304 && cached) return { ...cached, version, checkedAt: Date.now() };
+  const type = response.headers.get("content-type");
+  const size = Number(response.headers.get("content-length"));
+  if (!response.ok || !response.body || !type || !/^image\/(png|jpeg|gif|webp|bmp)$/.test(type) ||
+      !Number.isSafeInteger(size) || size < 1 || size > 12 * 1024 * 1024) {
+    if (response.body) void response.body.cancel().catch(() => undefined);
+    return;
+  }
+  const bytes = new Uint8Array(size);
+  const reader = response.body.getReader();
+  let offset = 0;
+  try {
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      if (offset + chunk.value.byteLength > size) {
+        await reader.cancel();
+        return;
+      }
+      bytes.set(chunk.value, offset);
+      offset += chunk.value.byteLength;
+    }
+  } finally { reader.releaseLock(); }
+  if (offset !== size) return;
+  return { bytes, type, version, etag: response.headers.get("etag") || undefined, checkedAt: Date.now() };
+}
+
+export async function fetchNasCover(id: string, version = ""): Promise<Response> {
   const current = session;
   if (!current || !/^[A-Za-z0-9_-]{1,340}$/.test(id)) return new Response(null, { status: 404 });
+  const cached = current.covers.get(id);
+  const ageLimit = version && version !== "0" ? 5 * 60_000 : 15_000;
+  if (current.online && cached?.version === version && Date.now() - cached.checkedAt < ageLimit) {
+    rememberCover(current, id, cached);
+    return coverResponse(cached);
+  }
+  const key = id + ":" + version;
+  let request = current.coverRequests.get(key);
+  if (!request) {
+    request = loadCover(current, id, version, cached).then((cover) => {
+      if (cover && current === session) rememberCover(current, id, cover);
+      return cover;
+    }).finally(() => current.coverRequests.delete(key));
+    current.coverRequests.set(key, request);
+  }
   try {
-    const response = await fetchNas(current.origin, NAS_API_PATH + "/assets/" + id, {
-      headers: { authorization: "Bearer " + current.token }
-    }, current.controller.signal);
-    const type = response.headers.get("content-type");
-    const size = Number(response.headers.get("content-length"));
-    if (!response.ok || !response.body || !type || !/^image\/(png|jpeg|gif|webp|bmp)$/.test(type) ||
-        !Number.isSafeInteger(size) || size < 1 || size > 12 * 1024 * 1024) {
-      if (response.body) void response.body.cancel().catch(() => undefined);
-      return new Response(null, { status: 404 });
-    }
-    const bytes = new Uint8Array(size);
-    const reader = response.body.getReader();
-    let offset = 0;
-    try {
-      for (;;) {
-        const chunk = await reader.read();
-        if (chunk.done) break;
-        if (offset + chunk.value.byteLength > size) {
-          await reader.cancel();
-          return new Response(null, { status: 502 });
-        }
-        bytes.set(chunk.value, offset);
-        offset += chunk.value.byteLength;
-      }
-    } finally { reader.releaseLock(); }
-    if (offset !== size) return new Response(null, { status: 502 });
-    return new Response(bytes, {
-      headers: {
-        "content-type": type, "content-length": String(size), "cache-control": "no-store", "x-content-type-options": "nosniff"
-      }
-    });
+    const cover = await request;
+    return cover && current === session ? coverResponse(cover) : new Response(null, { status: 404 });
   } catch {
     return new Response(null, { status: 502 });
   }

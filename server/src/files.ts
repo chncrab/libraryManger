@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
+import { pipeline } from "node:stream/promises";
 import Database from "better-sqlite3";
 import { openLibraryDb, type DB } from "../../desktop/electron/db";
 import { setCoverFromFile } from "../../desktop/electron/services/coverService";
@@ -12,6 +13,7 @@ import { prepareReviewIndex } from "../../desktop/electron/services/reviewStartu
 import { reconcileReviewFiles } from "../../desktop/electron/services/reviewFiles";
 import { imageMime } from "./assets";
 import { CommandError } from "./requestError";
+import { databaseStamp } from "./databaseStamp";
 
 const CHUNK_SIZE = 1024 * 1024;
 const TRANSFER_TTL = 10 * 60 * 1000;
@@ -54,12 +56,26 @@ function readEntries(dir: string, relative = ""): Entry[] {
   return files;
 }
 
-function cloneFiles(from: string, to: string): void {
+async function cloneFiles(from: string, to: string): Promise<void> {
   fs.mkdirSync(to, { recursive: true });
   for (const entry of readEntries(from)) {
     const target = path.join(to, entry.name);
     fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.copyFileSync(path.join(from, entry.name), target);
+    const source = path.join(from, entry.name);
+    const before = await fs.promises.lstat(source);
+    if (!before.isFile() || before.size !== entry.size) throw new CommandError(409, "导出时文件已变化，请重试");
+    const file = await fs.promises.open(source, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+    try {
+      const opened = await file.stat();
+      if (!opened.isFile() || opened.ino !== before.ino || opened.dev !== before.dev || opened.size !== before.size) {
+        throw new CommandError(409, "导出时文件已变化，请重试");
+      }
+      await pipeline(file.createReadStream({ autoClose: false }), fs.createWriteStream(target, { flags: "wx" }));
+      const after = await file.stat();
+      if (after.mtimeMs !== opened.mtimeMs || after.ctimeMs !== opened.ctimeMs || after.size !== opened.size) {
+        throw new CommandError(409, "导出时文件已变化，请重试");
+      }
+    } finally { await file.close(); }
   }
 }
 
@@ -97,13 +113,15 @@ export function libraryFiles(D: () => DB, paths: LibraryPaths, configRoot: strin
         result = exportFileReviews(D(), paths.reviewDir, dir);
       } else if (scope === "library" || scope === "installation") {
         lifecycle.flush();
+        const db = D();
+        const stamp = databaseStamp(db);
         const full = scope === "installation";
         const data = full ? path.join(dir, "library") : dir;
         fs.mkdirSync(data, { recursive: true });
-        await D().backup(path.join(data, "library.db"));
+        await db.backup(path.join(data, "library.db"));
         fs.copyFileSync(paths.markFile, path.join(data, ".booklib.json"));
-        cloneFiles(paths.reviewDir, path.join(data, "reviews"));
-        cloneFiles(paths.coverDir, path.join(data, "covers"));
+        await cloneFiles(paths.reviewDir, path.join(data, "reviews"));
+        await cloneFiles(paths.coverDir, path.join(data, "covers"));
         if (full) {
           // The transfer manifest lists files. Preserve required directories even when empty.
           for (const name of ["reviews", "covers"]) {
@@ -118,12 +136,13 @@ export function libraryFiles(D: () => DB, paths: LibraryPaths, configRoot: strin
           fs.mkdirSync(path.join(config, ".accounts"), { recursive: true, mode: 0o700 });
           fs.copyFileSync(path.join(configRoot, ".accounts", "accounts.json"), path.join(config, ".accounts", "accounts.json"));
           const skins = path.join(configRoot, "skins");
-          if (fs.existsSync(skins)) cloneFiles(skins, path.join(config, "skins"));
+          if (fs.existsSync(skins)) await cloneFiles(skins, path.join(config, "skins"));
         }
+        if (databaseStamp(D()) !== stamp) throw new CommandError(409, "导出期间书库已变化，请重试");
       } else if (scope === "backup") {
         const src = backupPath(backupRef);
         if (path.dirname(src) === paths.backupDir) fs.copyFileSync(src, path.join(dir, "library.db"));
-        else cloneFiles(path.dirname(src), dir);
+        else await cloneFiles(path.dirname(src), dir);
       } else {
         throw new CommandError(400, "导出范围无效");
       }

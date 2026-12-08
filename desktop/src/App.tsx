@@ -344,6 +344,15 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
   /* 在书库的 reviews 文件夹里改了 md，主进程同步完会喊一声，界面这边重取 */
   useEffect(() => api.onReviewsChanged(() => setTick((t) => t + 1)), []);
   useEffect(() => nas ? window.nasApi.onNotice((message) => say(message)) : undefined, [nas]);
+  useEffect(() => {
+    if (!nas) return;
+    let active = true;
+    const unsubscribe = window.nasApi.onRefreshRequired(() => {
+      setTick((t) => t + 1);
+      void loadViews().then((result) => { if (active) putViews(result.views); }).catch(() => undefined);
+    });
+    return () => { active = false; unsubscribe(); };
+  }, [nas, putViews]);
   useEffect(() => { if (nasNotice) say(nasNotice); }, [nasNotice]);
   useEffect(() => {
     let active = true;
@@ -1607,10 +1616,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
             阅读记录
           </button>
         </div>
-        {nas ? <button className="mini" type="button" onClick={() => {
-          bump();
-          void loadViews().then((result) => putViews(result.views)).catch(() => undefined);
-        }}>刷新</button> : null}
+        {nas ? <button className="mini" type="button" onClick={() => void window.nasApi.refresh()}>刷新</button> : null}
         <NasAccount account={nasAccount} status={nasStatus} items={moreItems} syncedAt={syncedAt} clientVersion={info.version}
           onPick={(key) => { void pickMore(key); }} connect={() => { void leaveAccount(true); }}
           exit={() => { void leaveAccount(false); }} useOffline={onUseOfflineNas} />

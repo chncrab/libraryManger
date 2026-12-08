@@ -74,6 +74,12 @@ assert.equal((await request(asset)).status, 401);
 const cover = await request(asset, { headers: headers(token) });
 assert.equal(cover.status, 200);
 assert.equal(cover.headers.get("content-type"), "image/png");
+const coverTag = cover.headers.get("etag");
+assert.ok(coverTag);
+const revalidated = await request(asset, { headers: { ...headers(token), "if-none-match": coverTag } });
+assert.equal(revalidated.status, 304);
+assert.equal((await revalidated.arrayBuffer()).byteLength, 0);
+assert.equal((await request(asset, { headers: { "if-none-match": coverTag } })).status, 401);
 assert.deepEqual(Buffer.from(await cover.arrayBuffer()).subarray(0, 8), Buffer.from("89504e470d0a1a0a", "hex"));
 const fieldImage = await request(path + "/assets/" + detail.book.custom["demo-image"][0], { headers: headers(token) });
 assert.equal(fieldImage.status, 200);
@@ -114,6 +120,17 @@ const uploadedBook = await get(path + "/books/" + id, 200, second.token);
 const image = await request(path + "/assets/" + uploadedBook.book.cover, { headers: headers(second.token) });
 assert.equal(image.status, 200);
 assert.deepEqual(Buffer.from(await image.arrayBuffer()), coverBytes);
+const previousTag = image.headers.get("etag");
+const replacement = await command(token, "covers:upload", [id, {
+  name: "替换.png", data: Buffer.concat([coverBytes, Buffer.from("replacement")]).toString("base64")
+}]);
+assert.ok(replacement.ok);
+const latest = await get(path + "/books/" + id, 200, token);
+const latestImage = await request(path + "/assets/" + latest.book.cover,
+  { headers: { ...headers(second.token), "if-none-match": previousTag } });
+assert.equal(latestImage.status, 200);
+assert.notEqual(latestImage.headers.get("etag"), previousTag);
+await latestImage.arrayBuffer();
 
 const reviewCreated = await command(token, "reviews:create", [{ bookId: id, md: "版本一", grade: "normal" }]);
 assert.equal(reviewCreated.ok, true);

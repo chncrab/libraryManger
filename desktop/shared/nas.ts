@@ -99,6 +99,7 @@ export interface NasApi {
   login(address: string, username: string, password: string): Promise<NasResult<NasConnection>>;
   logout(): Promise<void>;
   current(): Promise<NasConnection | null>;
+  refresh(): Promise<void>;
   savedLogin(): Promise<NasSavedLogin | null>;
   savedAccounts(): Promise<NasSavedLogin[]>;
   changePassword(current: string, next: string): Promise<NasResult<{ notice?: string }>>;
@@ -108,6 +109,7 @@ export interface NasApi {
   openOffline(): Promise<NasResult<true>>;
   sync(direction: NasSyncDirection): Promise<NasResult<NasSyncResult>>;
   onStatus(cb: (status: NasStatus) => void): () => void;
+  onRefreshRequired(cb: () => void): () => void;
   onExpired(cb: () => void): () => void;
   onNotice(cb: (message: string) => void): () => void;
   read<K extends keyof NasReads>(operation: K, args: NasReads[K][0]): Promise<NasResult<NasReads[K][1]>>;

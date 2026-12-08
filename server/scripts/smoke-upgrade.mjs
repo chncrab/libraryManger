@@ -97,6 +97,19 @@ try {
 
   // Pull both halves of a complete backup and boot from those folders alone.
   const command = async (name, args) => (await request(origin, "/api/v1/commands", { name, args, key: randomUUID() }, admin.token)).value;
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8zwAAAgEBAY+e2ioAAAAASUVORK5CYII=";
+  const avatar = "data:image/png;base64," + png;
+  assert.ok((await command("covers:upload", ["legacy-book", { name: "synthetic.png", data: png }])).ok);
+  assert.ok((await command("reviews:create", [{ bookId: "legacy-book", md: "验证成对恢复的合成书评" }])).ok);
+  await request(origin, "/api/v1/account/profile", { nickname: "合成读者", avatar }, reader.token);
+  const appearance = { theme: "dark", darkPreset: "obsidian", lightPreset: "paper", buttonStyle: "ghost" };
+  await request(origin, "/api/v1/account/appearance", appearance, reader.token);
+  const skin = { schemaVersion: 1, id: "restore-smoke", name: "恢复测试皮肤", version: "1.0.0",
+    provides: { controls: { tokens: { ctrlR: "8px" } } } };
+  const installed = await request(origin, "/api/v1/skins", {
+    files: [{ path: "manifest.json", data: Buffer.from(JSON.stringify(skin)).toString("base64") }]
+  }, admin.token);
+  assert.ok(installed.ok, installed.msg);
   const backup = await command("files:export", ["installation"]);
   const restored = path.join(root, "restored");
   for (const [index, entry] of backup.entries.entries()) {
@@ -118,7 +131,21 @@ try {
   admin = await request(origin, "/api/v1/session", { username: "new-admin", password: newPassword });
   assert.equal(admin.library.id, originalId);
   assert.equal((await request(origin, "/api/v1/reading", undefined, admin.token)).records[0].readDate, "2025-01-03");
-  console.log("v0.3.6 旧卷升级、初始管理员改名、个人记录迁移及双目录备份搬迁通过");
+  const restoredReader = await request(origin, "/api/v1/session", { username: "old-reader", password: priorPassword });
+  assert.equal(restoredReader.library.id, memberId);
+  assert.deepEqual(restoredReader.grants, reader.grants);
+  assert.deepEqual(restoredReader.profile, { nickname: "合成读者", avatar });
+  assert.deepEqual(restoredReader.appearance, appearance);
+  const restoredBook = await request(origin, "/api/v1/books/legacy-book", undefined, restoredReader.token);
+  assert.equal(restoredBook.book.title, "旧版书目");
+  assert.match(restoredBook.review.md, /验证成对恢复的合成书评/);
+  const restoredCover = await fetch(origin + "/api/v1/assets/" + restoredBook.book.cover, {
+    headers: { authorization: "Bearer " + restoredReader.token }, signal: AbortSignal.timeout(5_000)
+  });
+  assert.equal(restoredCover.status, 200);
+  assert.deepEqual(Buffer.from(await restoredCover.arrayBuffer()), Buffer.from(png, "base64"));
+  assert.ok((await request(origin, "/api/v1/skins", undefined, restoredReader.token)).packs.some((pack) => pack.id === skin.id));
+  console.log("旧卷升级及双目录恢复通过：书目、封面、书评、阅读记录、账号、权限、头像和皮肤");
 } finally {
   await stop();
   assert.equal(path.dirname(root), path.resolve(os.tmpdir()));

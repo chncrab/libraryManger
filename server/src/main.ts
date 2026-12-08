@@ -9,6 +9,7 @@ import { listFields } from "../../desktop/electron/services/fieldService";
 import { attachedReview, searchReviewText } from "../../desktop/electron/services/libraryReads";
 import { ensureStructure, pathsOf } from "../../desktop/electron/services/libraryService";
 import { readStats, readTimeline } from "../../desktop/electron/services/readService";
+import { databaseStamp } from "./databaseStamp";
 import { readIndexedReview } from "../../desktop/electron/services/reviewFileEdits";
 import { listReviews } from "../../desktop/electron/services/reviewService";
 import { prepareReviewIndex } from "../../desktop/electron/services/reviewStartup";
@@ -90,6 +91,8 @@ async function start(): Promise<void> {
   const port = number(process.env.BOOKLIB_PORT || "8080", 1, 65535);
   const name = (process.env.BOOKLIB_NAME || (demo ? "演示书库" : "藏书库")).slice(0, 100);
   const { paths, existing } = openPaths(process.env.BOOKLIB_DATA || "/data", demo);
+  const readingStamp = (db: ReturnType<typeof openLibraryDb>, accountId: string): string =>
+    createHash("sha256").update(databaseStamp(db) + ":" + accountId).digest("hex");
   const configRoot = path.resolve(process.env.BOOKLIB_CONFIG || paths.root);
   for (const dir of [configRoot, path.join(configRoot, ".accounts")]) {
     if (fs.existsSync(dir) && !fs.lstatSync(dir).isDirectory()) throw new Error("配置目录需要使用真实目录");
@@ -309,16 +312,23 @@ async function start(): Promise<void> {
     }
     if (route === NAS_API_PATH + "/reading" && (method === "GET" || method === "POST")) {
       if (method === "GET") {
-        const records = listReading(service.database(), peer.accountId);
-        const bookIds = service.database().prepare("SELECT id FROM books").pluck().all();
-        return json(res, 200, { records, bookIds, revision: readingRevision(records), generation: service.readingGeneration(peer.accountId) });
+        const db = service.database();
+        const stamp = readingStamp(db, peer.accountId);
+        const generation = service.readingGeneration(peer.accountId);
+        if (url.searchParams.get("ifStamp") === stamp) return json(res, 200, { unchanged: true, stamp, generation });
+        const records = listReading(db, peer.accountId);
+        const bookIds = db.prepare("SELECT id FROM books").pluck().all();
+        return json(res, 200, { records, bookIds, revision: readingRevision(records), stamp, generation });
       }
-      const value = await bodyJson(req, 12 * 1024 * 1024) as { expected?: unknown; records?: unknown } | null;
+      const value = await bodyJson(req, 12 * 1024 * 1024) as { expected?: unknown; expectedStamp?: unknown; records?: unknown } | null;
       const changes = parseReadingRecords(value?.records);
-      const records = await service.mutate((db) => {
+      const { records, stamp } = await service.mutate((db) => {
         const account = accounts.get(peer.accountId);
         if (!sessions.has(session) || !account) throw new RequestError(401, "请登录书库");
         if (!accountGrants(account).reading) throw new RequestError(403, "当前账号没有修改阅读记录的权限");
+        if (value?.expectedStamp !== undefined && value.expectedStamp !== readingStamp(db, account.id)) {
+          throw new RequestError(409, "NAS 阅读记录或书目已变化，请重新同步");
+        }
         const previous = listReading(db, account.id);
         if (value?.expected !== readingRevision(previous)) throw new RequestError(409, "NAS 阅读记录已变化，请重新同步");
         const available = db.prepare("SELECT 1 FROM books WHERE id = ?");
@@ -328,9 +338,9 @@ async function start(): Promise<void> {
         fs.writeFileSync(path.join(dir, Date.now() + "-" + randomUUID() + ".json"), JSON.stringify(previous), { flag: "wx", mode: 0o600 });
         db.prepare("DELETE FROM nas_reading WHERE account_id = ?").run(account.id);
         for (const record of changes) putReading(db, account.id, record);
-        return listReading(db, account.id);
+        return { records: listReading(db, account.id), stamp: readingStamp(db, account.id) };
       }, peer.accountId);
-      return json(res, 200, { records, revision: readingRevision(records), generation: service.readingGeneration(peer.accountId) });
+      return json(res, 200, { records, revision: readingRevision(records), stamp, generation: service.readingGeneration(peer.accountId) });
     }
     if (method === "GET" && route === NAS_API_PATH + "/events") {
       return json(res, 200, { events: peer.commands.events(), generation: service.readingGeneration(peer.accountId) });
@@ -338,6 +348,17 @@ async function start(): Promise<void> {
     if (method !== "GET") throw new RequestError(405, "请通过书库命令接口提交修改");
     const parts = route.slice(NAS_API_PATH.length + 1).split("/").map(decodeURIComponent);
     const [resource, id, kindId] = parts;
+    if (parts.length === 2 && resource === "assets" && id) {
+      const asset = openAsset(paths.coverDir, id, req.headers["if-none-match"]);
+      if (!asset) missing();
+      const headers = { etag: asset.etag, "cache-control": "private, no-cache" };
+      if ("unchanged" in asset) {
+        res.writeHead(304, headers).end();
+      } else {
+        res.writeHead(200, { ...headers, "content-type": asset.type, "content-length": asset.bytes.length }).end(asset.bytes);
+      }
+      return;
+    }
     const db = peer.commands.readDb();
     const fields = listFields(db);
     if (parts.length === 1) {
@@ -383,12 +404,6 @@ async function start(): Promise<void> {
             books: seriesBooks(db, seriesId).map((book) => bookAssets(book, fields)),
             review: attachedReview(db, paths.reviewDir, { seriesId })
           });
-        }
-        case "assets": {
-          const asset = openAsset(paths.coverDir, id);
-          if (!asset) missing();
-          res.writeHead(200, { "content-type": asset.type, "content-length": asset.bytes.length }).end(asset.bytes);
-          return;
         }
       }
     }

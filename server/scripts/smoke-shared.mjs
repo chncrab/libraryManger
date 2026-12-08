@@ -85,6 +85,16 @@ if (process.argv.includes("--after-recreate")) {
   await command(a.token, "backup:now", [], 403);
   await command(view.token, "books:setRead", [id, true], 403);
   const state = await get(api + "/reading", a.token);
+  const compact = await get(api + "/reading?ifStamp=" + state.stamp, a.token);
+  assert.deepEqual(compact, { unchanged: true, stamp: state.stamp, generation: state.generation });
+  assert.ok(Array.isArray((await get(api + "/reading?ifStamp=" + state.stamp, b.token)).records));
+  const changedCatalog = await command(admin.token, "books:createDraft", [{ title: "同步目录变更测试", mediaType: "小说" }]);
+  assert.ok(changedCatalog.ok);
+  const afterChange = await get(api + "/reading?ifStamp=" + state.stamp, a.token);
+  assert.ok(afterChange.bookIds.includes(changedCatalog.book.id));
+  assert.notEqual(state.stamp, afterChange.stamp);
+  await send(api + "/reading", { expected: state.revision, expectedStamp: state.stamp, records: [] }, { token: a.token, status: 409 });
+  await command(admin.token, "books:delete", [changedCatalog.book.id]);
   const next = state.records.map((record) => ({ ...record, readDate: "2026-02-03" }));
   await send(api + "/reading", { expected: state.revision, records: next }, { token: a.token });
   await send(api + "/reading", { expected: state.revision, records: [] }, { token: a.token, status: 409 });

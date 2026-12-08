@@ -73,6 +73,8 @@ BOOKLIB_CONFIG_DIR=./config
 
 已登录客户端可通过 `/api/v1/account/profile` 更新资料，通过 `/api/v1/account/password` 改密。`GET /api/v1/reading` 返回当前账号记录及版本摘要，`POST /api/v1/reading` 在目标版本匹配时备份并替换该账号的记录。`/api/v1/skins` 提供皮肤列表和管理员上传入口。
 
+v0.3.10 的 `GET /api/v1/reading` 还返回快照标识 `stamp`。下一次读取带 `?ifStamp=<stamp>` 时，如果同一账号的快照仍有效，服务端只返回 `unchanged`、`stamp` 和 `generation`。封面接口支持 `ETag` 和 `If-None-Match`，条件验证仍要求有效会话。
+
 | GET 路径 | 用途 |
 | --- | --- |
 | `/api/v1/library`、`/api/v1/metadata` | 书库名称、只读状态、分类、分面、字段定义和已保存视图。 |
