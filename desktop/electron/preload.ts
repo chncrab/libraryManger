@@ -80,7 +80,7 @@ const api: BooklibApi = {
   reviewFileName: (kind: string, id: number) => ipcRenderer.invoke("reviews:fileName", kind, id),
   setRead: (id: string, read: boolean) => ipcRenderer.invoke("books:setRead", id, read),
   setRating: (id: string, rating: number | null) => ipcRenderer.invoke("books:setRating", id, rating),
-  updateBook: (id: string, patch: BookPatch) => ipcRenderer.invoke("books:update", id, patch),
+  updateBook: (id: string, patch: BookPatch, expected) => ipcRenderer.invoke("books:update", id, patch, expected),
   deleteBook: (id: string) => ipcRenderer.invoke("books:delete", id),
   restoreBook: (id: string) => ipcRenderer.invoke("books:restore", id),
   copyBook: (id: string) => ipcRenderer.invoke("books:copy", id),
@@ -192,6 +192,13 @@ const nasApi: NasApi = {
   logout: () => ipcRenderer.invoke("nas:logout"),
   current: () => ipcRenderer.invoke("nas:current"),
   refresh: () => ipcRenderer.invoke("nas:refresh"),
+  onActivity: (cb) => {
+    const listener = (_event: Electron.IpcRendererEvent, value: Parameters<typeof cb>[0]) => cb(value);
+    ipcRenderer.on("nas:activity", listener);
+    return () => ipcRenderer.removeListener("nas:activity", listener);
+  },
+  setUnsaved: (value) => ipcRenderer.send("nas:unsaved", value),
+  hasLegacyCopy: () => ipcRenderer.invoke("nas:hasLegacyCopy"),
   savedLogin: () => ipcRenderer.invoke("nas:savedLogin"),
   savedAccounts: () => ipcRenderer.invoke("nas:savedAccounts"),
   changePassword: (current, next) => ipcRenderer.invoke("nas:changePassword", current, next),

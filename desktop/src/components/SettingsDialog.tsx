@@ -7,6 +7,7 @@ import SettingsAboutTab from "./SettingsAboutTab";
 import SettingsSkinTab, { TAG_SCHEMES, type TagScheme } from "./SettingsSkinTab";
 import type { InstalledSkinPack } from "../../shared/skins";
 import type { ButtonStyle, DarkPreset, LightPreset } from "../themes";
+import LegacySyncTools, { type LegacySyncOptions } from "../nas/LegacySyncTools";
 
 export { TAG_SCHEMES, type TagScheme };
 export type StartupViewPref = "all" | "firstShelf" | "last";
@@ -47,6 +48,7 @@ interface Props {
   libraryPath: string;
   clientVersion?: string;
   serverVersion?: string | null;
+  legacySync?: LegacySyncOptions;
   stats: { books: number; covers: number; reviews: number } | null;
   onSay: (msg: string) => void;
   onChanged: () => void;
@@ -58,7 +60,7 @@ interface Props {
 const NAV_TABS: { id: SettingsTab; label: string }[] = [
   { id: "general", label: "常规" },
   { id: "library", label: "书库" },
-  { id: "backup", label: "备份与同步" },
+  { id: "backup", label: "备份与迁移" },
   { id: "skin", label: "皮肤" },
   { id: "about", label: "快捷键与关于" }
 ];
@@ -108,6 +110,7 @@ export default function SettingsDialog({
   libraryPath,
   clientVersion,
   serverVersion,
+  legacySync,
   stats,
   onSay,
   onChanged,
@@ -280,7 +283,10 @@ export default function SettingsDialog({
                 onOpenFields={() => { onClose(); onOpenFields(); }}
               />
             ) : tab === "backup" ? (
-              <SettingsBackupTab onSay={onSay} onChanged={onChanged} />
+              <>
+                {!legacySync || legacySync.admin ? <SettingsBackupTab onSay={onSay} onChanged={onChanged} /> : null}
+                {legacySync ? <LegacySyncTools {...legacySync} /> : null}
+              </>
             ) : tab === "about" ? (
               <SettingsAboutTab libraryPath={libraryPath} stats={stats} onSay={onSay}
                 clientVersion={clientVersion} serverVersion={serverVersion} />

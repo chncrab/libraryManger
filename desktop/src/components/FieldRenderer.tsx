@@ -4,6 +4,7 @@ import { MultiPick, SinglePick, CountryPick, type PickItem } from "./Pickers";
 import { categoryTagStyle } from "./CategoryTagDialog";
 import { stateColor, stateTagStyle } from "./stateColors";
 import { coverUrl } from "../api";
+import { setNasDraftDirty } from "../nas/drafts";
 
 /**
  * 字段的取值、提交、控件三件事都在这里。
@@ -124,7 +125,8 @@ function toDate(v: string): string {
 interface EditProps {
   field: FieldDef;
   values: string[];
-  onCommit: (values: string[]) => void;
+  onCommit: (values: string[], expected?: BookRow) => void;
+  nasBook?: BookRow;
   /** 弹出型控件挂上之后自动展开，表格里点一下就编辑 */
   autoOpen?: boolean;
   onDismiss?: () => void;
@@ -140,16 +142,31 @@ interface EditProps {
  * 某个字段的编辑器，按类型分派。
  * 文本框一类用失焦提交，日期用选择即提交，开关点一下即提交。
  */
-export function FieldEditor({ field, values, onCommit, autoOpen, onDismiss, pickAll, bookId, inCell }: EditProps) {
+export function FieldEditor({ field, values, onCommit: commit, autoOpen, onDismiss, pickAll, bookId, inCell, nasBook }: EditProps) {
   const one = field.patchKey === "authors" ? values.join("、") : values[0] ?? "";
   const [draft, setDraft] = useState(one);
   const dateRef = useRef<HTMLInputElement>(null);
+  const expected = useRef<BookRow | undefined>(autoOpen ? nasBook : undefined);
+  const dirty = useRef({});
+  const focused = useRef(false);
+  const start = () => { focused.current = true; expected.current = nasBook; };
+  const openPicker = (event: React.PointerEvent) => {
+    if (event.target instanceof Element && event.target.closest(".mp-show")) start();
+  };
+  const track = (changed: boolean) => { if (nasBook) setNasDraftDirty(dirty.current, changed); };
+  const end = () => { focused.current = false; track(false); };
+  const onCommit = (next: string[]) => commit(next, expected.current || nasBook);
+  useEffect(() => {
+    const key = dirty.current;
+    return () => { if (nasBook) setNasDraftDirty(key, false); };
+  }, [!!nasBook]);
   /* 日期是一次提交一次，记下上次交出去的值，失焦时不再重复提交同一个 */
   const lastDay = useRef(field.type === "date" ? toDate(one) : "");
-  useEffect(() => setDraft(one), [one]);
+  useEffect(() => { if (!nasBook || !focused.current) setDraft(one); }, [one]);
   useEffect(() => {
     if (field.type !== "date") return;
     const next = toDate(one);
+    if (nasBook && focused.current) return;
     lastDay.current = next;
     if (dateRef.current && document.activeElement !== dateRef.current) {
       dateRef.current.value = next;
@@ -162,8 +179,12 @@ export function FieldEditor({ field, values, onCommit, autoOpen, onDismiss, pick
         className="fr-ta"
         rows={3}
         defaultValue={one}
+        onFocus={start}
+        onChange={(e) => track(e.target.value !== one)}
         onBlur={(e) => {
-          if (e.target.value !== one) onCommit([e.target.value]);
+          const initial = expected.current ? valuesOf(field, expected.current)[0] || "" : one;
+          if (e.target.value !== initial) onCommit([e.target.value]);
+          end();
         }}
       />
     );
@@ -181,12 +202,17 @@ export function FieldEditor({ field, values, onCommit, autoOpen, onDismiss, pick
         type="date"
         autoFocus={autoOpen}
         defaultValue={toDate(one)}
-        onChange={commitOnBlur ? undefined : (e) => send(e.target.value)}
+        onFocus={start}
+        onChange={(e) => {
+          if (commitOnBlur) track(e.target.value !== lastDay.current);
+          else send(e.target.value);
+        }}
         onKeyDown={(e) => {
           if (commitOnBlur && e.key === "Enter") e.currentTarget.blur();
         }}
         onBlur={(e) => {
           if (e.target.value !== lastDay.current) send(e.target.value);
+          end();
           onDismiss?.();
         }}
       />
@@ -205,9 +231,15 @@ export function FieldEditor({ field, values, onCommit, autoOpen, onDismiss, pick
         min={rating ? "0" : undefined}
         max={rating ? "10" : undefined}
         defaultValue={initial}
+        onFocus={start}
+        onChange={(e) => track(e.target.value !== initial)}
         onBlur={(e) => {
           const raw = e.target.value;
-          if (raw !== initial) onCommit(raw === "" ? [] : [raw]);
+          const prior = expected.current ? valuesOf(field, expected.current)[0] || "" : one;
+          const formattedPrior = rating ? ratingText(prior) : prior;
+          const before = Number(formattedPrior) === Number(prior) ? formattedPrior : prior;
+          if (raw !== before) onCommit(raw === "" ? [] : [raw]);
+          end();
         }}
         onKeyDown={(e) => {
           if (e.key === "Enter") (e.target as HTMLInputElement).blur();
@@ -227,15 +259,18 @@ export function FieldEditor({ field, values, onCommit, autoOpen, onDismiss, pick
   if (field.type === "select") {
     if (field.patchKey === "country") {
       return (
+        <div style={{ display: "contents" }} onPointerDownCapture={openPicker}>
         <CountryPick
           value={one || null}
           autoOpen={autoOpen}
           onDismiss={onDismiss}
           onCommit={(v) => onCommit([v])}
         />
+        </div>
       );
     }
     return (
+      <div style={{ display: "contents" }} onPointerDownCapture={openPicker}>
       <SinglePick
         options={optionsOf(field)}
         value={one || null}
@@ -243,6 +278,7 @@ export function FieldEditor({ field, values, onCommit, autoOpen, onDismiss, pick
         onDismiss={onDismiss}
         onCommit={(v) => onCommit([v])}
       />
+      </div>
     );
   }
   if (field.type === "multiselect") {
@@ -258,6 +294,7 @@ export function FieldEditor({ field, values, onCommit, autoOpen, onDismiss, pick
           color: isStates ? stateColor(o.name, o.color) : o.color
         }));
     return (
+      <div style={{ display: "contents" }} onPointerDownCapture={openPicker}>
       <MultiPick
         all={all}
         picked={values}
@@ -267,6 +304,7 @@ export function FieldEditor({ field, values, onCommit, autoOpen, onDismiss, pick
         staged={isStates}
         onCommit={(names) => onCommit(names)}
       />
+      </div>
     );
   }
   if (field.type === "image") {
@@ -281,14 +319,19 @@ export function FieldEditor({ field, values, onCommit, autoOpen, onDismiss, pick
       autoFocus={autoOpen}
       value={draft}
       placeholder={field.type === "ref" ? "名称或编号" : ""}
-      onChange={(e) => setDraft(e.target.value)}
+      onFocus={start}
+      onChange={(e) => { setDraft(e.target.value); track(e.target.value !== one); }}
       onBlur={() => {
-        if (draft !== one) onCommit(draft === "" ? [] : [draft]);
+        const before = expected.current ? valuesOf(field, expected.current) : values;
+        const initial = field.patchKey === "authors" ? before.join("、") : before[0] || "";
+        if (draft !== initial) onCommit(draft === "" ? [] : [draft]);
+        end();
       }}
       onKeyDown={(e) => {
         if (e.key === "Enter") (e.target as HTMLInputElement).blur();
         if (e.key === "Escape") {
           setDraft(one);
+          track(false);
           onDismiss?.();
         }
       }}
@@ -344,12 +387,14 @@ export function FieldCell({
   onPatch,
   editing,
   readOnly = false,
-  onDismiss
+  onDismiss,
+  nas
 }: {
   field: FieldDef;
   row: BookRow;
   pickAll?: PickItem[];
-  onPatch: (id: string, p: BookPatch) => void;
+  onPatch: (id: string, p: BookPatch, expected?: BookRow) => void;
+  nas?: boolean;
   /** 当前活动格由表格统一管理，同一时间只开一个编辑器 */
   editing: boolean;
   readOnly?: boolean;
@@ -373,7 +418,7 @@ export function FieldCell({
       <span
         className={"tc tick" + (values.length ? " on" : "")}
         title={readOnly ? text : values.length ? "点一下改成否" : "点一下改成是"}
-        onClick={readOnly ? undefined : () => onPatch(row.id, patchOf(field, values.length ? [] : ["1"]))}
+        onClick={readOnly ? undefined : () => onPatch(row.id, patchOf(field, values.length ? [] : ["1"]), nas ? row : undefined)}
       >
         {values.length ? "✓" : ""}
       </span>
@@ -419,11 +464,12 @@ export function FieldCell({
         values={values}
         autoOpen
         inCell
+        nasBook={nas ? row : undefined}
         pickAll={pickAll}
         onDismiss={onDismiss}
-        onCommit={(v) => {
+        onCommit={(v, expected) => {
           onDismiss();
-          onPatch(row.id, patchOf(field, v));
+          onPatch(row.id, patchOf(field, v), expected);
         }}
       />
     </div>

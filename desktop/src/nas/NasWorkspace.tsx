@@ -4,11 +4,12 @@ import "./nas.css";
 
 const ADDRESS_KEY = "booklib.nasAddress";
 
-function Connect({ notice, onConnect, onBack, switchingAccount }: {
+function Connect({ notice, onConnect, onBack, switchingAccount, beforeLogin }: {
   notice: string;
   onConnect: (connection: NasConnection) => void;
   onBack: () => Promise<void>;
   switchingAccount?: boolean;
+  beforeLogin?: (address: string, username: string) => boolean;
 }) {
   const [address, setAddress] = useState(() => localStorage.getItem(ADDRESS_KEY) || "");
   const [username, setUsername] = useState("booklib");
@@ -45,6 +46,7 @@ function Connect({ notice, onConnect, onBack, switchingAccount }: {
 
   async function login(event: FormEvent): Promise<void> {
     event.preventDefault();
+    if (beforeLogin && !beforeLogin(normalized, username.trim())) return;
     setBusy("正在登录…");
     setMessage(null);
     try {

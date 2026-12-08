@@ -21,6 +21,8 @@ interface Props {
   onSaved: () => void;
   canMaintain?: boolean;
   canEditField?: (field: FieldDef) => boolean;
+  refresh?: number;
+  saveNasBook?: (book: BookRow, patch: BookPatch) => Promise<BookRow | null>;
 }
 
 interface Loaded {
@@ -29,7 +31,7 @@ interface Loaded {
 }
 
 /* 详情是右侧抽屉，点外侧遮罩或按 Esc 收起，和 demo 一致；字段全部可直接改，改完自动落库 */
-export default function DetailPanel({ id, fields, cats, onClose, onSaved, canMaintain = true, canEditField }: Props) {
+export default function DetailPanel({ id, fields, cats, onClose, onSaved, canMaintain = true, canEditField, refresh, saveNasBook }: Props) {
   const [data, setData] = useState<Loaded | null>(null);
   /* 大图开着的时候，Esc 先收大图，别把整个抽屉一起收掉 */
   const [coverOpen, setCoverOpen] = useState(false);
@@ -46,11 +48,11 @@ export default function DetailPanel({ id, fields, cats, onClose, onSaved, canMai
     let alive = true;
     api.getBook(id).then((d) => {
       if (alive) setData(d);
-    });
+    }).catch(() => undefined);
     return () => {
       alive = false;
     };
-  }, [id, revTick]);
+  }, [id, revTick, refresh]);
 
   useEffect(() => {
     if (!id) return;
@@ -82,6 +84,7 @@ export default function DetailPanel({ id, fields, cats, onClose, onSaved, canMai
             onSaved={onSaved}
             canMaintain={canMaintain}
             canEditField={canEditField}
+            saveNasBook={saveNasBook}
             onPatched={(nb) => setData((d) => (d?.book.id === nb.id ? { ...d, book: nb } : d))}
           />
         ) : null}
@@ -100,7 +103,8 @@ function Body({
   onSaved,
   onPatched,
   canMaintain,
-  canEditField
+  canEditField,
+  saveNasBook
 }: {
   data: Loaded;
   fields: FieldDef[];
@@ -112,6 +116,7 @@ function Body({
   onPatched: (b: BookRow) => void;
   canMaintain: boolean;
   canEditField?: (field: FieldDef) => boolean;
+  saveNasBook?: Props["saveNasBook"];
 }) {
   const b = data.book;
   const [editingTag, setEditingTag] = useState<CatNode | null>(null);
@@ -129,8 +134,8 @@ function Body({
     msgTimer.current = window.setTimeout(() => setMsg(""), 1800);
   };
 
-  const commit = async (p: BookPatch) => {
-    const nb = await api.updateBook(b.id, p);
+  const commit = async (p: BookPatch, expected = b) => {
+    const nb = await (saveNasBook ? saveNasBook(expected, p) : api.updateBook(b.id, p)).catch(() => null);
     if (!nb) {
       flash("保存失败");
       return;
@@ -139,8 +144,6 @@ function Body({
     onSaved();
     flash("已保存");
   };
-
-  const put = (field: FieldDef, values: string[]) => void commit(patchOf(field, values));
 
   const changeCover = async () => {
     const r = await api.pickCover(b.id);
@@ -180,15 +183,17 @@ function Body({
       field={f}
       values={valuesOf(f, b)}
       bookId={b.id}
+      nasBook={saveNasBook ? b : undefined}
       pickAll={f.patchKey === "categories" ? cats : undefined}
-      onCommit={(v) => put(f, v)}
+      onCommit={(v, expected) => void commit(patchOf(f, v), expected)}
     />
   );
 
   const row = (key: string) => {
     const field = byKey.get(key);
     const body = () => {
-      if (!field) return canMaintain ? <SeriesNameField book={b} onPatched={onPatched} onSaved={onSaved} flash={flash} /> :
+      if (!field) return canMaintain ? <SeriesNameField book={b} onPatched={onPatched} onSaved={onSaved} flash={flash}
+        saveNasBook={saveNasBook} /> :
         <span>{b.seriesOriginal || "—"}</span>;
       if (canEditField && !canEditField(field)) return <FieldCell field={field} row={b} pickAll={cats}
         readOnly editing={false} onPatch={() => undefined} onDismiss={() => undefined} />;
@@ -350,12 +355,14 @@ function SeriesNameField({
   book,
   onPatched,
   onSaved,
-  flash
+  flash,
+  saveNasBook
 }: {
   book: BookRow;
   onPatched: (b: BookRow) => void;
   onSaved: () => void;
   flash: (t: string) => void;
+  saveNasBook?: Props["saveNasBook"];
 }) {
   const cur = book.seriesOriginal || "";
   const [draft, setDraft] = useState(cur);
@@ -364,9 +371,11 @@ function SeriesNameField({
   const [busy, setBusy] = useState(false);
   const saving = useRef(false);
   const nameInput = useRef<HTMLInputElement>(null);
+  const expected = useRef(book);
 
   /* 换书、或者改完重取回来，输入框跟着库里的值走 */
   useEffect(() => {
+    if (saveNasBook && document.activeElement === nameInput.current) return;
     setDraft(cur);
     setErr("");
   }, [cur, book.id]);
@@ -394,7 +403,8 @@ function SeriesNameField({
         message = result.msg;
         next = (await api.getBook(book.id))?.book ?? null;
       } else {
-        next = await api.updateBook(book.id, { seriesOriginal: v || null });
+        const patch = { seriesOriginal: v || null };
+        next = await (saveNasBook ? saveNasBook(expected.current, patch) : api.updateBook(book.id, patch));
       }
       if (!next) {
         setErr("保存系列原名失败");
@@ -423,6 +433,7 @@ function SeriesNameField({
           aria-label="系列原名"
           value={draft}
           disabled={busy}
+          onFocus={() => { expected.current = book; }}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter") e.currentTarget.blur();

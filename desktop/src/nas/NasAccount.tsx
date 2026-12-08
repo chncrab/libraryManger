@@ -1,19 +1,15 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
-import type { NasConnection, NasProfile, NasStatus, NasSyncDirection } from "../../shared/nas";
+import type { NasActivity, NasConnection, NasProfile, NasStatus } from "../../shared/nas";
 import type { CtxItem } from "../components/CtxMenu";
 import VersionPanel from "../components/VersionPanel";
 import "./nas.css";
 
 const logo = new URL("../../build/icon.png", import.meta.url).href;
 const labels: Record<NasStatus, string> = {
-  local: "本地书库", connected: "已连接 NAS", offline: "断线，可使用本地副本", syncing: "同步中", synced: "已同步"
+  local: "本地书库", connected: "已连接 NAS", offline: "连接中断", syncing: "旧版同步进行中", synced: "已连接 NAS"
 };
-const syncItems: { key: NasSyncDirection; label: string }[] = [
-  { key: "auto", label: "自动同步（根据上次同步后的改动）" },
-  { key: "push", label: "本地同步到 NAS" },
-  { key: "pull", label: "NAS 同步到本地" }
-];
+const saveLabels = { saving: "正在保存", pending: "保存待确认", saved: "已保存", error: "保存失败" };
 
 async function avatarOf(file: File): Promise<string> {
   if (!/^image\/(png|jpeg|gif|webp|bmp)$/.test(file.type) || file.size > 12 * 1024 * 1024) {
@@ -31,15 +27,14 @@ async function avatarOf(file: File): Promise<string> {
   } finally { bitmap.close(); }
 }
 
-export default function NasAccount({ account, status, items, onPick, connect, exit, useOffline, syncedAt, clientVersion }: {
+export default function NasAccount({ account, status, items, onPick, connect, exit, activity, clientVersion }: {
   account: NasConnection | null;
   status: NasStatus;
   items: CtxItem[];
   onPick: (key: string) => void;
   connect: () => void;
   exit: () => void;
-  useOffline: () => Promise<string>;
-  syncedAt?: number;
+  activity: NasActivity;
   clientVersion?: string;
 }) {
   const trigger = useRef<HTMLButtonElement>(null);
@@ -115,8 +110,7 @@ export default function NasAccount({ account, status, items, onPick, connect, ex
   }
 
   const section = items.find(({ key }) => key === page);
-  const title = { account: "账号", profile: "管理账号", password: "修改密码", sync: "同步", versions: "版本与更新" }[page] || section?.label;
-  const lastSync = syncedAt || account?.lastSyncedAt;
+  const title = { account: "账号", profile: "管理账号", password: "修改密码", versions: "版本与更新" }[page] || section?.label;
   return <>
     <button className="mini nas-more-trigger" type="button" ref={trigger} title="更多" aria-label="更多"
       aria-expanded={!!anchor} aria-controls={anchor ? "nas-account-panel" : undefined} onClick={(event) => {
@@ -157,19 +151,18 @@ export default function NasAccount({ account, status, items, onPick, connect, ex
           {avatar()}<span><strong>{displayName}</strong><small>管理账号</small></span><span aria-hidden="true">›</span>
         </button>
         <hr />
-        <button type="button" className="nas-menu-row nas-menu-identity" title="同步" onClick={() => go("sync")}>
+        <div className="nas-menu-row nas-menu-identity" role="status">
           <span className="nas-sync-indicator" data-status={status} aria-hidden="true" />
-          <span><strong>{labels[status]}</strong><small>{lastSync ? "上次同步 " + new Date(lastSync).toLocaleString() : "尚无成功同步记录"}</small></span>
-          <span aria-hidden="true">›</span>
-        </button>
+          <span><strong>{labels[status]}</strong>
+            {activity.save ? <small>{saveLabels[activity.save]}</small> : null}
+            {activity.error ? <small>{activity.error}</small> : null}
+            <small>{activity.refreshedAt ? "最近刷新 " + new Date(activity.refreshedAt).toLocaleString() : "尚无刷新记录"}</small>
+          </span>
+        </div>
         <hr />
-        {status === "offline" ? menuButton("打开本地副本", () => { void useOffline().then((error) => error ? setMessage(error) : close()); }) : null}
         {menuButton("切换账号", () => { close(); connect(); }, { disabled: blocked })}
         {menuButton("退出账号", () => { close(); exit(); }, { disabled: blocked })}
       </> : null}
-      {page === "sync" ? syncItems.map((item) => <div key={item.key}>
-        {menuButton(item.label, () => pick(item.key), { disabled: blocked || status === "offline" || account?.grants?.reading === false })}
-      </div>) : null}
       {page === "profile" && account ? <>
         <dl><dt>服务地址</dt><dd>{account.address}</dd><dt>登录账号</dt><dd>{account.username}</dd></dl>
         <form className="nas-account-password" onSubmit={(event) => { event.preventDefault(); void saveProfile(event.currentTarget); }}>

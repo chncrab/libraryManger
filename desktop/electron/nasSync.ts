@@ -40,6 +40,9 @@ export function lastReadingSync(account: NasConnection): number | undefined {
   catch { return undefined; }
 }
 
+export const hasNasLocalCopy = (account: NasConnection): boolean =>
+  fs.existsSync(path.join(nasLocalLibrary(account), "library.db"));
+
 async function saveBaseline(root: string, value: Baseline): Promise<void> {
   const file = path.join(root, "reading-sync.json");
   for (let attempt = 0; ; attempt++) {
@@ -171,15 +174,23 @@ export async function synchronizeLibrary(win: BrowserWindow, account: NasConnect
       if (result.conflicts.length) return { synced: false,
         message: `${result.conflicts.length} 本书的阅读记录在两边均有改动，已保留双方。请选择同步方向。` };
       desired = result.merged;
-    } else {
-      const push = direction === "push";
+    } else desired = direction === "push" ? here : there;
+    const differences = [...matched].filter((id) => !equal(here.get(id), there.get(id)));
+    if (differences.length || direction !== "auto") {
+      const describe = (row?: NasReadingRecord) => row
+        ? `${row.isRead ? "已读" : row.isReading ? "在读" : "未读"} · 开始 ${row.readStart || "—"} · 读完 ${row.readDate || "—"} · 评分 ${row.rating ?? "—"}`
+        : "无记录";
+      const title = db.prepare("SELECT title FROM books WHERE id = ?").pluck();
+      const preview = differences.slice(0, 5).map((id) =>
+        `${title.get(id) || id}\n本地 ${describe(here.get(id))}\nNAS ${describe(there.get(id))}`).join("\n\n");
       const confirm = await dialog.showMessageBox(win, {
-        type: "warning", title: "确认阅读记录同步", message: push ? "本地同步到 NAS" : "NAS 同步到本地",
-        detail: `账号 ${account.profile?.nickname || account.username} · ${account.address}\n仅同步 ${matched.size} 本共同书目的个人阅读记录。目标端的原记录会先备份。`,
+        type: "warning", title: "预览个人阅读记录差异",
+        message: direction === "auto" ? "自动同步阅读记录" : direction === "push" ? "本地同步到 NAS" : "NAS 同步到本地",
+        detail: `账号 ${account.profile?.nickname || account.username} · ${account.address}\n${matched.size} 本书目编号相同，${differences.length} 本阅读记录不同。目标端的原记录会先备份。` +
+          (preview ? `\n\n${preview}${differences.length > 5 ? "\n\n以上为前 5 条差异。" : ""}` : ""),
         buttons: ["取消", "备份并同步"], defaultId: 0, cancelId: 0, noLink: true
       });
       if (confirm.response !== 1) return { message: "已取消同步", synced: false };
-      desired = push ? here : there;
     }
     if (!unchanged()) throw new SyncError("本地阅读记录已变化，请重新同步");
     const changedNas = [...new Set([...there.keys(), ...desired.keys()])].some((id) => !equal(there.get(id), desired.get(id)));

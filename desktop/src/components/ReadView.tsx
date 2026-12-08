@@ -30,6 +30,7 @@ import "./readViews.css";
  * 月宽不再被某一天集中录入的书撑开。旧调用没传 fixedMonthW，仍是最密月定宽。
  */
 interface Props {
+  nas?: boolean;
   /** 写操作之后加一，用来重新取数 */
   ver: number;
   onPick: (id: string) => void;
@@ -149,7 +150,7 @@ function YearBox({
   );
 }
 
-export default function ReadView({ ver, onPick }: Props) {
+export default function ReadView({ ver, onPick, nas }: Props) {
   const todayStr = useMemo(localDay, []);
   const today = useMemo(() => dayNum(todayStr), [todayStr]);
   const currentY = dayParts(today).y;
@@ -206,6 +207,7 @@ export default function ReadView({ ver, onPick }: Props) {
       })
       .catch(() => {
         if (!alive) return;
+        if (nas && stats) return;
         setList([]);
         setStats(null);
         setError("读取阅读记录失败。请确认书库可用后重试。");

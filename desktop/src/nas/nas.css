@@ -74,3 +74,15 @@
 .nas-account-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .nas-account-password, .nas-account-password label { display: grid; gap: 6px; }
 .nas-account-password { padding: 7px 10px; }
+.nas-drafts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 12px;
+}
+.nas-draft-dialog {
+  max-height: 75vh;
+  overflow: auto;
+}
+.nas-draft-dialog dd { margin: 0 0 10px; }
+.nas-draft-dialog pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 4px 0; }

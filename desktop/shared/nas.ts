@@ -36,6 +36,11 @@ export interface NasConnection extends NasLibrary {
 export type NasSavedLogin = Pick<NasConnection, "address"> & { username: string; nickname?: string };
 export type NasSyncDirection = "auto" | "push" | "pull";
 export type NasStatus = "local" | "connected" | "offline" | "syncing" | "synced";
+export type NasActivity = {
+  refreshedAt?: number;
+  save?: "saving" | "pending" | "saved" | "error";
+  error?: string;
+};
 export type NasSyncResult = { message: string; synced: boolean; changedNas?: boolean; syncedAt?: number };
 
 export interface NasReadingRecord {
@@ -100,6 +105,9 @@ export interface NasApi {
   logout(): Promise<void>;
   current(): Promise<NasConnection | null>;
   refresh(): Promise<void>;
+  onActivity(cb: (activity: NasActivity) => void): () => void;
+  setUnsaved(unsaved: boolean): void;
+  hasLegacyCopy(): Promise<boolean>;
   savedLogin(): Promise<NasSavedLogin | null>;
   savedAccounts(): Promise<NasSavedLogin[]>;
   changePassword(current: string, next: string): Promise<NasResult<{ notice?: string }>>;

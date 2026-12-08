@@ -9,7 +9,9 @@ import ReviewLib from "./components/ReviewLib";
 import ReadView from "./components/ReadView";
 import CtxMenu, { type CtxItem } from "./components/CtxMenu";
 import NasAccount from "./nas/NasAccount";
-import type { NasConnection, NasStatus } from "../shared/nas";
+import type { NasActivity, NasConnection, NasStatus } from "../shared/nas";
+import { useBookDrafts } from "./nas/useBookDrafts";
+import { hasNasDrafts } from "./nas/drafts";
 import CategoryAdmin from "./components/CategoryAdmin";
 import FieldAdmin from "./components/FieldAdmin";
 import CoverBatch from "./components/CoverBatch";
@@ -142,7 +144,12 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
   const [rowsKey, setRowsKey] = useState("");
   const [loading, setLoading] = useState(false);
 
-  const [page, setPage] = useState<Page>("library");
+  const [page, setPageState] = useState<Page>("library");
+  function setPage(next: Page) {
+    if (nas && page === "review" && next !== page && hasNasDrafts() &&
+        !window.confirm("当前窗口还有未保存的草稿。确定离开书评页？")) return;
+    setPageState(next);
+  }
   const [reviewQuery, setReviewQuery] = useState("");
   const [views, setViews] = useState<LibraryView[]>([]);
   const [viewsLoaded, setViewsLoaded] = useState(false);
@@ -218,7 +225,8 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
 
   const [ctx, setCtx] = useState<CtxState | null>(null);
   const [vctx, setVctx] = useState<{ x: number; y: number; view: LibraryView } | null>(null);
-  const [syncedAt, setSyncedAt] = useState<number | undefined>();
+  const [nasActivity, setNasActivity] = useState<NasActivity>({});
+  useEffect(() => nas ? window.nasApi.onActivity(setNasActivity) : undefined, [nas]);
   const [cadmin, setCadmin] = useState(false);
   const [fadmin, setFadmin] = useState(false);
   const [cbatch, setCbatch] = useState(false);
@@ -245,6 +253,11 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
   /* 任何写操作之后 counter 加一，列表、分面、顶栏计数全部重取 */
   const [tick, setTick] = useState(0);
   const bump = () => setTick((t) => t + 1);
+  const bookDrafts = useBookDrafts(nas, fields, (book) => {
+    updateNewRow(book);
+    bump();
+    say("已保存");
+  });
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const offsetRef = useRef(0);
@@ -745,7 +758,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
         });
       })
       .catch(() => {
-        if (!alive || seq !== bookSeq.current) return;
+        if (!alive || seq !== bookSeq.current || nas) return;
         setRowsKey(bookKey);
         setRows([]);
         setTotal(0);
@@ -781,7 +794,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
         setSeriesRows(Array.isArray(list) ? list : []);
       })
       .catch(() => {
-        if (!alive || seq !== seriesSeq.current) return;
+        if (!alive || seq !== seriesSeq.current || nas) return;
         setSeriesRowsKey(seriesKey);
         setSeriesRows([]);
       })
@@ -1067,7 +1080,8 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
   };
 
   /* 表格里就地改字段走这条，落库后统一刷新，滚动位置由 keep 还原 */
-  const patchBook = async (id: string, p: BookPatch) => {
+  const patchBook = async (id: string, p: BookPatch, expected?: BookRow) => {
+    if (nas && expected) { await bookDrafts.save(expected, p); return; }
     try {
       const nb = await api.updateBook(id, p);
       if (!nb) { say("保存失败"); return; }
@@ -1247,6 +1261,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
 
   async function leaveAccount(switchAccount: boolean) {
     if (syncBusy) return;
+    if (hasNasDrafts() && !window.confirm("当前窗口还有未保存的修改。确定离开并丢弃草稿？")) return;
     try {
       const result = canMaintain ? await api.flushReviews() : { ok: true, msg: "" };
       if (!result.ok) { say(result.msg || "书评还没保存好，请先保存再继续"); return; }
@@ -1295,7 +1310,6 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
       try {
         const result = await window.nasApi.sync(k);
         say(result.ok ? result.value.message : result.message);
-        if (result.ok && result.value.syncedAt) setSyncedAt(result.value.syncedAt);
         if (result.ok && result.value.changedNas) {
           bump();
           void loadViews().then((views) => putViews(views.views)).catch(() => undefined);
@@ -1617,10 +1631,12 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
           </button>
         </div>
         {nas ? <button className="mini" type="button" onClick={() => void window.nasApi.refresh()}>刷新</button> : null}
-        <NasAccount account={nasAccount} status={nasStatus} items={moreItems} syncedAt={syncedAt} clientVersion={info.version}
+        <NasAccount account={nasAccount} status={nasStatus} items={moreItems} activity={nasActivity} clientVersion={info.version}
           onPick={(key) => { void pickMore(key); }} connect={() => { void leaveAccount(true); }}
-          exit={() => { void leaveAccount(false); }} useOffline={onUseOfflineNas} />
+          exit={() => { void leaveAccount(false); }} />
       </header>
+      {nas && nasStatus === "offline" ? <div className="nas-drafts" role="status">NAS 连接中断，恢复连接后可继续保存。</div> : null}
+      {bookDrafts.render}
 
       <div className="body" onMouseDownCapture={(e) => {
         if (page !== "library" || !e.shiftKey || e.button !== 0 || !(e.target instanceof Element)) return;
@@ -1629,11 +1645,12 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
         window.getSelection()?.removeAllRanges();
       }}>
         {page === "read" ? (
-          <ReadView key={"rv-" + viewPrefsGen} ver={tick} onPick={(id) => pickBook(id)} />
+          <ReadView key={"rv-" + viewPrefsGen} ver={tick} nas={nas} onPick={(id) => pickBook(id)} />
         ) : page === "review" ? (
           <ReviewLib
             key={"rl-" + viewPrefsGen}
             readOnly={!canMaintain}
+            nas={nas}
             reviews={reviews}
             q={reviewQuery}
             onOpenBook={pickBook}
@@ -1665,7 +1682,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
                     {pinned.length ? (
                       <section className="new-series-books" aria-label="新增书目">
                         <TableView rows={pinned} selected={picked} fields={fields} cats={cats} hidden={hidden}
-                          onSelect={pickBook} onCtx={openCtx} onPatch={patchBook} canEditField={canEditField} newBookId={pinned[0]?.id} />
+                          onSelect={pickBook} onCtx={openCtx} onPatch={patchBook} canEditField={canEditField} newBookId={pinned[0]?.id} nas={nas} />
                       </section>
                     ) : null}
                       <SeriesTable key={"st-" + viewPrefsGen} list={shownSeries} onOpen={setSerPanel} />
@@ -1705,6 +1722,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
                         onSelect={pickBook}
                         onCtx={openCtx}
                         onPatch={patchBook}
+                        nas={nas}
                         canEditField={canEditField}
                         newBookId={pinned[0]?.id}
                       />
@@ -1752,9 +1770,9 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
       </div>
 
       <DetailPanel id={selected} fields={fields} cats={cats} onClose={() => setPicked([])} onSaved={saveAndRefresh}
-        canEditField={canEditField} canMaintain={canMaintain} />
+        canEditField={canEditField} canMaintain={canMaintain} refresh={nas ? tick : undefined} saveNasBook={nas ? bookDrafts.save : undefined} />
       {page === "library" && newDraft ? (
-        <NewBookDrawer initial={newDraft} fields={fields} cats={cats} onSave={saveNewBook} onClose={() => setNewDraft(null)} />
+        <NewBookDrawer initial={newDraft} fields={fields} cats={cats} nas={nas} onSave={saveNewBook} onClose={() => setNewDraft(null)} />
       ) : null}
       {batchAddOpen ? <NewBookDialog onClose={() => setBatchAddOpen(false)} loadOptions={api.newBookOptions} onCreate={addBooks} /> : null}
 
@@ -1837,6 +1855,11 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
           libraryPath={dinfo?.dir || info?.libraryRoot || ""}
           clientVersion={info.version}
           serverVersion={nasAccount ? nasAccount.serverVersion ?? null : undefined}
+          legacySync={nasAccount ? { status: nasStatus, admin: !!nasAccount.admin, canWrite: canRead, start: (direction) => pickMore(direction),
+            openCopy: async () => {
+              if (hasNasDrafts()) return "请先处理未保存的草稿";
+              return onUseOfflineNas();
+            } } : undefined}
           stats={dinfo ? { books: dinfo.books, covers: dinfo.covers, reviews: dinfo.reviews } : null}
           onSay={say}
           onChanged={bump}

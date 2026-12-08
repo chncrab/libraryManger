@@ -1,0 +1,111 @@
+import { useEffect, useRef, useState } from "react";
+import type { BookPatch, BookRow, FieldDef } from "../../shared/types";
+import api from "../api";
+import { setNasDraftDirty } from "./drafts";
+import "./nas.css";
+
+type Draft = {
+  original: BookRow;
+  patch: BookPatch;
+  remote?: BookRow;
+  busy: boolean;
+  error?: string;
+};
+
+function print(value: unknown): string {
+  if (typeof value === "string") return value || "—";
+  if (value === undefined || value === null) return "—";
+  return JSON.stringify(value);
+}
+
+export function useBookDrafts(enabled: boolean, fields: FieldDef[], onSaved: (book: BookRow) => void) {
+  const pending = useRef(new Map<number, Draft>());
+  const nextId = useRef(0);
+  const active = useRef(true);
+  const marker = useRef({});
+  const [drafts, setDrafts] = useState<[number, Draft][]>([]);
+  const [opened, setOpened] = useState<number | null>(null);
+
+  useEffect(() => {
+    const key = marker.current;
+    active.current = true;
+    return () => {
+      active.current = false;
+      if (enabled) setNasDraftDirty(key, false);
+    };
+  }, [enabled]);
+
+  function publish() {
+    if (!active.current) return;
+    setDrafts([...pending.current]);
+    setNasDraftDirty(marker.current, pending.current.size > 0);
+  }
+
+  async function submit(key: number, draft: Draft, expected: BookRow): Promise<BookRow | null> {
+    pending.current.set(key, { ...draft, busy: true, error: undefined });
+    publish();
+    try {
+      const saved = await api.updateBook(expected.id, draft.patch, expected);
+      if (!saved) throw new Error("书目没有保存，请核对 NAS 上的记录");
+      pending.current.delete(key);
+      if (active.current) onSaved(saved);
+      return saved;
+    } catch (error) {
+      const message = error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': Error: /, "") : "保存失败";
+      const conflict = message.includes("这本书已被其他设备修改");
+      const remote = conflict ? await api.getBook(expected.id).then((data) => data?.book).catch(() => undefined) : undefined;
+      pending.current.set(key, { ...draft, busy: false, remote, error: message });
+      if (conflict && active.current) setOpened(key);
+      return null;
+    } finally { publish(); }
+  }
+
+  function save(original: BookRow, patch: BookPatch) {
+    return submit(++nextId.current, { original, patch, busy: false }, original);
+  }
+
+  function discard(key: number) {
+    pending.current.delete(key);
+    setOpened(null);
+    publish();
+  }
+
+  const selected = opened ? pending.current.get(opened) : undefined;
+  const rows = selected ? Object.entries(selected.patch).flatMap(([key, input]) => {
+    const remote = selected.remote;
+    if (key === "custom") return Object.entries(input).map(([field, value]) => ({
+      key: field, label: fields.find((entry) => entry.key === field)?.label || field, input: value, remote: remote?.custom[field]
+    }));
+    return [{ key, label: fields.find((field) => field.patchKey === key)?.label || key,
+      input, remote: remote?.[key as keyof BookRow] }];
+  }) : [];
+  return {
+    save,
+    render: enabled && drafts.length ? <>
+      <div className="nas-drafts" role="status">
+        {drafts.map(([key, draft]) => <button type="button" className="mini" key={key} onClick={() => setOpened(key)}>
+          {draft.original.title} · {draft.busy ? "正在确认保存" : draft.remote ? "保存冲突" : "未保存"}
+        </button>)}
+      </div>
+      {opened && selected ? <>
+        <div className="mask on" onClick={() => setOpened(null)} />
+        <div className="cfm nas-draft-dialog" role="dialog" aria-label="处理未保存修改">
+          <div className="cfm-t">{selected.original.title}</div>
+          {selected.error ? <p role="alert">{selected.error}</p> : null}
+          <dl>{rows.map((row) => <div key={row.key}>
+            <dt>{row.label}</dt>
+            <dd>{selected.remote ? <>NAS 已保存 <pre>{print(row.remote)}</pre></> : null}
+              当前输入 <pre>{print(row.input)}</pre></dd>
+          </div>)}</dl>
+          <div className="cfm-b">
+            <button type="button" className="mini" onClick={() => setOpened(null)}>保留草稿</button>
+            <button type="button" className="mini" disabled={selected.busy} onClick={() => discard(opened)}>丢弃草稿</button>
+            <button type="button" className="mini primary" disabled={selected.busy} onClick={() => {
+              void submit(opened, selected, selected.remote || selected.original);
+            }}>{selected.remote ? "确认提交当前输入" : "重试保存"}</button>
+          </div>
+        </div>
+      </> : null}
+    </> : null
+  };
+}

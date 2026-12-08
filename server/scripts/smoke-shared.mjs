@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 const origin = process.env.BOOKLIB_TEST_URL || "http://127.0.0.1:18081";
 const owner = process.env.BOOKLIB_USERNAME || "booklib";
@@ -63,6 +63,7 @@ if (process.argv.includes("--after-recreate")) {
 
   const admin = await login(owner, password);
   const a = await login("reader-a");
+  const sameAccount = await login("reader-a");
   const b = await login("reader-b");
   const view = await login("viewer");
   assert.equal(a.library.name, admin.library.name);
@@ -74,9 +75,26 @@ if (process.argv.includes("--after-recreate")) {
   assert.deepEqual(await get(api + "/timeline", b.token), []);
   assert.equal((await get(api + "/books?q=" + encodeURIComponent("林舟"), a.token)).total, 2);
   await command(a.token, "books:update", [id, { isRead: true, readStart: "2026-02-01", readDate: "2026-02-02" }]);
-  const generation = (await get(api + "/events", a.token)).generation;
+  const eventsA = await get(api + "/events", a.token);
+  const eventsTwin = await get(api + "/events", sameAccount.token);
+  assert.equal(eventsTwin.instance, a.instance);
+  assert.ok(eventsTwin.generation > sameAccount.generation);
+  assert.equal(eventsTwin.catalogGeneration, sameAccount.catalogGeneration);
+  assert.equal(eventsTwin.generation, eventsA.generation);
   await command(b.token, "books:update", [id, { isRead: true, readDate: "2026-03-05" }]);
-  assert.equal((await get(api + "/events", a.token)).generation, generation);
+  const afterB = await get(api + "/events", a.token);
+  assert.equal(afterB.generation, eventsA.generation);
+  assert.equal(afterB.catalogGeneration, eventsA.catalogGeneration);
+  const current = (await command(sameAccount.token, "books:get", [id])).book;
+  const bookVersion = createHash("sha256").update(JSON.stringify(current)).digest("base64url");
+  const operation = { name: "books:update", args: [id, { rating: 8.1 }], bookVersion, key: randomUUID() };
+  const first = await send(api + "/commands", operation, { token: a.token });
+  const replayed = await send(api + "/commands", operation, { token: sameAccount.token });
+  assert.deepEqual(replayed.value, first.value);
+  assert.equal((await get(api + "/events", a.token)).generation, eventsA.generation + 1);
+  await send(api + "/commands", { ...operation, key: randomUUID(), args: [id, { rating: 3 }] }, { token: sameAccount.token, status: 409 });
+  assert.equal((await get(api + "/books/" + id, a.token)).book.rating, 8.1);
+  assert.notEqual((await get(api + "/books/" + id, b.token)).book.rating, 8.1);
   assert.equal((await get(api + "/timeline", a.token))[0].end, "2026-02-02");
   assert.equal((await get(api + "/timeline", b.token))[0].end, "2026-03-05");
   assert.equal((await get(api + "/timeline", admin.token))[0].end, "2026-01-02");
@@ -90,6 +108,7 @@ if (process.argv.includes("--after-recreate")) {
   assert.ok(Array.isArray((await get(api + "/reading?ifStamp=" + state.stamp, b.token)).records));
   const changedCatalog = await command(admin.token, "books:createDraft", [{ title: "同步目录变更测试", mediaType: "小说" }]);
   assert.ok(changedCatalog.ok);
+  assert.ok((await get(api + "/events", sameAccount.token)).catalogGeneration > afterB.catalogGeneration);
   const afterChange = await get(api + "/reading?ifStamp=" + state.stamp, a.token);
   assert.ok(afterChange.bookIds.includes(changedCatalog.book.id));
   assert.notEqual(state.stamp, afterChange.stamp);

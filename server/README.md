@@ -75,6 +75,8 @@ BOOKLIB_CONFIG_DIR=./config
 
 v0.3.10 的 `GET /api/v1/reading` 还返回快照标识 `stamp`。下一次读取带 `?ifStamp=<stamp>` 时，如果同一账号的快照仍有效，服务端只返回 `unchanged`、`stamp` 和 `generation`。封面接口支持 `ETag` 和 `If-None-Match`，条件验证仍要求有效会话。
 
+v0.3.11 的 Windows 客户端直接保存到 NAS。登录和 `GET /api/v1/events` 返回服务实例标识 `instance`、共享书目版本 `catalogGeneration` 和当前账号的个人阅读版本 `generation`。客户端用这些值判断是否刷新。短时断线时可继续查看当前页面，连接恢复后核对已经发送的保存请求。已有本地副本在「设置 → 备份与迁移 → 旧版同步工具」打开或迁移。
+
 | GET 路径 | 用途 |
 | --- | --- |
 | `/api/v1/library`、`/api/v1/metadata` | 书库名称、只读状态、分类、分面、字段定义和已保存视图。 |

@@ -1,4 +1,5 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { setNasDraftDirty } from "../nas/drafts";
 import type { DraftBookInput } from "../../shared/bookCreation";
 import type { BookPatch, CatNode, FieldDef } from "../../shared/types";
 import { FieldEditor, patchOf } from "./FieldRenderer";
@@ -9,6 +10,7 @@ interface Props {
   cats: CatNode[];
   onSave: (draft: DraftBookInput) => Promise<{ ok: boolean; msg?: string }>;
   onClose: () => void;
+  nas?: boolean;
 }
 
 function fieldValues(field: FieldDef, draft: DraftBookInput): string[] {
@@ -20,13 +22,18 @@ function fieldValues(field: FieldDef, draft: DraftBookInput): string[] {
   return [];
 }
 
-export default function NewBookDrawer({ initial, fields, cats, onSave, onClose }: Props) {
+export default function NewBookDrawer({ initial, fields, cats, onSave, onClose, nas }: Props) {
   const [draft, setDraft] = useState<DraftBookInput>(() => ({ mediaType: "小说", ...initial }));
   const current = useRef(draft);
   const saving = useRef(false);
   const drawer = useRef<HTMLElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  useEffect(() => {
+    if (!nas) return;
+    setNasDraftDirty(current, true);
+    return () => setNasDraftDirty(current, false);
+  }, [nas]);
 
   const change = (patch: BookPatch) => {
     if (saving.current) return;

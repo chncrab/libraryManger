@@ -2,7 +2,7 @@ import { app, BrowserWindow, dialog, ipcMain, protocol, net, shell } from "elect
 import path from "node:path";
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
-import { callNasCommand, fetchNasCover, nasConnection, nasSelected, nasSyncInProgress, registerNasIpc, restoreNasOnStartup, suspendNas } from "./nasClient";
+import { callNasCommand, fetchNasCover, nasConnection, nasHasUnsaved, nasSelected, nasSyncInProgress, registerNasIpc, restoreNasOnStartup, suspendNas } from "./nasClient";
 import { handleNasChannel } from "./nasBridge";
 import { registerUpdateIpc } from "./updateIpc";
 import { nasLocalLibrary, synchronizeLibrary, type LocalSyncLibrary } from "./nasSync";
@@ -583,6 +583,7 @@ function createWindow(): void {
     closing = true;
     void (async () => {
       try {
+        if (!await confirmNasClose()) return;
         if (startupLibrary) await startupLibrary;
         const saved = await flushReviews("close");
         if (!saved.ok) {
@@ -875,9 +876,21 @@ async function runCoverBatch(backfill: boolean): Promise<void> {
   emitBatch();
 }
 
+async function confirmNasClose(): Promise<boolean> {
+  if (!win || win.isDestroyed() || !nasHasUnsaved()) return true;
+  const options = {
+    type: "warning" as const, message: "NAS 还有未保存或待确认的修改",
+    detail: "留在当前窗口可以检查草稿和保存结果。",
+    buttons: ["继续编辑", "仍然关闭"], defaultId: 0, cancelId: 0, noLink: true
+  };
+  const result = await dialog.showMessageBox(win, options);
+  return result.response === 1;
+}
+
 function registerIpc(): void {
   registerUpdateIpc(() => win, async () => {
     if (libraryBusy || syncing || nasSyncInProgress()) return { ok: false, msg: "请等待书库切换或同步完成，再安装更新" };
+    if (nasHasUnsaved()) return { ok: false, msg: "请先处理 NAS 中未保存或待确认的修改" };
     const saved = await flushReviews("update");
     if (!saved.ok) return saved;
     const remote = nasConnection();
@@ -1539,6 +1552,7 @@ if (!app.requestSingleInstanceLock()) {
     quitFlushing = true;
     void (async () => {
       try {
+        if (!await confirmNasClose()) return;
         if (startupLibrary) await startupLibrary;
         const saved = await flushReviews("quit");
         if (!saved.ok) {

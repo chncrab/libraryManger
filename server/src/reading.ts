@@ -1,7 +1,7 @@
 import Database from "better-sqlite3";
 import { createHash } from "node:crypto";
 import type { DB } from "../../desktop/electron/db";
-import type { BookPatch } from "../../desktop/shared/types";
+import type { BookPatch, BookRow } from "../../desktop/shared/types";
 import type { NasReadingRecord as ReadingRecord } from "../../desktop/shared/nas";
 import { CommandError } from "./requestError";
 
@@ -68,6 +68,17 @@ export function listReading(db: DB, accountId: string): ReadingRecord[] {
   return rows.map(normalize);
 }
 
+function readingForBook(db: DB, accountId: string, bookId: string): ReadingRecord {
+  const row = db.prepare(`SELECT ${select} FROM nas_reading WHERE account_id = ? AND book_id = ?`)
+    .get(accountId, bookId) as ReadingRecord | undefined;
+  return row ? normalize(row) : { bookId, isRead: false, isReading: false, readStart: "", readDate: "", rating: null };
+}
+
+export function withBookReading(db: DB, accountId: string, book: BookRow): BookRow {
+  const { bookId: _bookId, ...reading } = readingForBook(db, accountId, book.id);
+  return { ...book, ...reading };
+}
+
 export const readingRevision = (records: ReadingRecord[]) => createHash("sha256").update(JSON.stringify(records)).digest("hex");
 
 export function parseReadingRecords(raw: unknown): ReadingRecord[] {
@@ -116,9 +127,7 @@ export function putReading(db: DB, accountId: string, record: ReadingRecord): vo
 export function updateReading(db: DB, accountId: string, bookId: string, patch: BookPatch): boolean {
   checkReading(patch);
   if (!db.prepare("SELECT 1 FROM books WHERE id = ? AND deleted_at IS NULL").get(bookId)) return false;
-  const row = db.prepare(`SELECT ${select} FROM nas_reading WHERE account_id = ? AND book_id = ?`)
-    .get(accountId, bookId) as ReadingRecord | undefined;
-  const current = row ? normalize(row) : { bookId, isRead: false, isReading: false, readStart: "", readDate: "", rating: null };
+  const current = readingForBook(db, accountId, bookId);
   const isRead = patch.isRead === true || (patch.isReading !== true && (patch.isRead ?? current.isRead));
   const isReading = patch.isRead !== true && (patch.isReading ?? current.isReading);
   const now = new Date();

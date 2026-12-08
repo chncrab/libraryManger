@@ -255,7 +255,7 @@ async function start(): Promise<void> {
       });
       return json(res, 200, { token, library: { id: accounts.libraryId(account), ...activeLibrary(), readOnly: false },
         profile: accounts.profile(account), grants: accountGrants(account), admin: account.role === "admin",
-        owner: account.id === accounts.owner().id, appearance: account.appearance });
+        owner: account.id === accounts.owner().id, appearance: account.appearance, ...service.revisions(account.id) });
     }
     if (!route.startsWith(NAS_API_PATH + "/")) missing();
     const header = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.headers.authorization || "");
@@ -343,7 +343,7 @@ async function start(): Promise<void> {
       return json(res, 200, { records, revision: readingRevision(records), stamp, generation: service.readingGeneration(peer.accountId) });
     }
     if (method === "GET" && route === NAS_API_PATH + "/events") {
-      return json(res, 200, { events: peer.commands.events(), generation: service.readingGeneration(peer.accountId) });
+      return json(res, 200, { events: peer.commands.events(), ...service.revisions(peer.accountId) });
     }
     if (method !== "GET") throw new RequestError(405, "请通过书库命令接口提交修改");
     const parts = route.slice(NAS_API_PATH.length + 1).split("/").map(decodeURIComponent);

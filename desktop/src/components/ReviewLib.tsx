@@ -10,6 +10,7 @@ import { ToolPanel } from "./ToolPanels";
 import RichEditor, { type RichHandle } from "./RichEditor";
 import ReviewFrontmatter, { frontmatterChanges } from "./ReviewFrontmatter";
 import type { ReviewFileContent, ReviewFrontmatterField, ReviewIoSummary, ReviewRow } from "../../shared/types";
+import { setNasDraftDirty } from "../nas/drafts";
 import "./ReviewLib.css";
 
 interface Props {
@@ -25,6 +26,7 @@ interface Props {
   dirInfo?: { dir: string; exist: boolean; files: number } | null;
   onRefreshDir?: () => void;
   readOnly?: boolean;
+  nas?: boolean;
 }
 
 const GRADES: [string, string, string][] = [
@@ -90,7 +92,8 @@ export default function ReviewLib({
   onSay,
   dirInfo,
   onRefreshDir,
-  readOnly = false
+  readOnly = false,
+  nas = false
 }: Props) {
   const [selKey, setSelKey] = useState<string | null>(null);
   const [sort, setSort] = useState<ReviewSort | null>(null);
@@ -104,6 +107,17 @@ export default function ReviewLib({
   const [draft, setDraft] = useState("");
   const [stat, setStat] = useState("");
   const [snap, setSnap] = useState<Snap | null>(null);
+  const [conflict, setConflict] = useState<{ key: string; remote: ReviewFileContent } | null>(null);
+  const draftMarker = useRef({});
+  const reviewDirty = editing && (draft !== (snap?.md ?? "") ||
+    frontmatterChanges(snap?.frontmatter || [], fmDraft).length > 0);
+  useEffect(() => {
+    if (nas) setNasDraftDirty(draftMarker.current, reviewDirty);
+  }, [nas, reviewDirty]);
+  useEffect(() => {
+    const key = draftMarker.current;
+    return () => { if (nas) setNasDraftDirty(key, false); };
+  }, [nas]);
   const [hits, setHits] = useState<Set<string> | null>(null);
   const [loading, setLoading] = useState(false);
   const [editorEpoch, setEditorEpoch] = useState(0);
@@ -231,6 +245,8 @@ export default function ReviewLib({
   }, []);
 
   const selectKey = (k: string | null) => {
+    if (nas && k !== activeKeyRef.current && reviewDirty &&
+        !window.confirm("这篇书评有未保存的修改。确定切换书评并离开草稿？")) return;
     if (k === selKey || explicitRef.current) return;
     void flushNow();
     setSelKey(k);
@@ -456,9 +472,9 @@ export default function ReviewLib({
 
   /* 保存与撤销在同一次主进程调用中替换待写入正文并落盘。 */
   const explicitSave = useCallback(
-    async (md: string, label: "保存" | "撤销", frontmatter: ReviewFrontmatterField[] = []) => {
+    async (md: string, label: "保存" | "撤销", frontmatter: ReviewFrontmatterField[] = [], confirmed?: ReviewFileContent) => {
       const row = curRef.current;
-      const base = snapRef.current;
+      const base = confirmed || snapRef.current;
       if (!row || !base || !base.version || explicitRef.current) return false;
       const key = keyOf(row);
       const originalDraft = draftRef.current;
@@ -481,6 +497,10 @@ export default function ReviewLib({
         if (!r.ok || !r.version) {
           setStat(r.msg || "保存失败");
           if (r.recoveryPath) sayRef.current("保存冲突，恢复文件：" + r.recoveryPath);
+          if (nas && r.recoveryPath) {
+            const remote = await api.readReview(row.kind, row.id).catch(() => null);
+            if (remote && activeKeyRef.current === key) setConflict({ key, remote });
+          }
           return false;
         }
         const nextKind = r.kind || row.kind;
@@ -513,6 +533,7 @@ export default function ReviewLib({
           setEditorEpoch((epoch) => epoch + 1);
         }
         setStat("已保存");
+        setConflict(null);
         onChanged();
         onRefreshDir?.();
         sayRef.current(label === "撤销" ? "已恢复到保存点" : "已保存");
@@ -528,7 +549,7 @@ export default function ReviewLib({
         if (ok && activeKeyRef.current === key && draftRef.current !== md) stageDraft(draftRef.current);
       }
     },
-    [onChanged, onRefreshDir, stageDraft]
+    [nas, onChanged, onRefreshDir, stageDraft]
   );
 
   const undoNow = () => {
@@ -1084,6 +1105,20 @@ export default function ReviewLib({
         )}
       </section>
 
+      {conflict && conflict.key === curKey ? <>
+        <div className="mask on" onClick={() => setConflict(null)} />
+        <div className="cfm nas-draft-dialog" role="dialog" aria-label="书评保存冲突">
+          <div className="cfm-t">这篇书评已在 NAS 上修改</div>
+          <p>NAS 已保存</p><pre>{conflict.remote.md}</pre>
+          <p>当前输入</p><pre>{draft}</pre>
+          <div className="cfm-b">
+            <button className="mini" onClick={() => setConflict(null)}>保留草稿</button>
+            <button className="mini primary" disabled={saving} onClick={() => {
+              void explicitSave(draft, "保存", frontmatterChanges(snap?.frontmatter || [], fmDraft), conflict.remote);
+            }}>确认提交当前输入</button>
+          </div>
+        </div>
+      </> : null}
       {ctx ? <CtxMenu x={ctx.x} y={ctx.y} items={ctx.items} onPick={pickCtx} onClose={() => setCtx(null)} /> : null}
       {sortMenu ? (
         <CtxMenu {...sortMenu}

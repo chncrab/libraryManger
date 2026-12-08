@@ -21,9 +21,9 @@ const occupied = await fetch(debug + "/json/version", { signal: AbortSignal.time
 assert.ok(!occupied, "The CDP test port is already in use");
 
 // A loopback proxy counts requests and can fail one poll without touching the NAS container.
-const observed = { events: 0, failEvents: 0, assets: new Map(), conditional: 0,
+const observed = { events: 0, failEvents: 0, lostWrites: 0, writeBodies: [], assets: new Map(), conditional: 0,
   assetsBySession: new Map(), firstRequestValidators: 0 };
-const proxy = backend.protocol === "http:" && backend.hostname === "127.0.0.1" ? http.createServer((req, res) => {
+const proxy = backend.protocol === "http:" && backend.hostname === "127.0.0.1" ? http.createServer(async (req, res) => {
   const route = new URL(req.url, backend);
   if (route.pathname === "/api/v1/events") {
     observed.events++;
@@ -42,13 +42,30 @@ const proxy = backend.protocol === "http:" && backend.hostname === "127.0.0.1" ?
     if (!requested.has(route.pathname) && req.headers["if-none-match"]) observed.firstRequestValidators++;
     requested.add(route.pathname);
   }
+  let body;
+  let drop = false;
+  if (observed.lostWrites && route.pathname === "/api/v1/commands") {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    body = Buffer.concat(chunks);
+    const command = JSON.parse(body.toString());
+    if (command.name === "books:update" && command.args[1]?.rating === 9.4) {
+      observed.writeBodies.push(body.toString());
+      drop = observed.lostWrites-- > 1;
+    }
+  }
   const upstream = http.request(route, { method: req.method, headers: req.headers }, (response) => {
+    if (drop) {
+      response.resume().on("end", () => res.destroy());
+      return;
+    }
     res.writeHead(response.statusCode, response.headers);
     response.pipe(res);
   });
   upstream.on("error", () => { if (!res.headersSent) res.writeHead(502); res.end(); });
   res.on("close", () => upstream.destroy());
-  req.pipe(upstream);
+  if (body) upstream.end(body);
+  else req.pipe(upstream);
 }) : undefined;
 if (proxy) await new Promise((resolve) => proxy.listen(0, "127.0.0.1", resolve));
 const server = proxy ? "http://127.0.0.1:" + proxy.address().port : backend.origin;
@@ -56,6 +73,26 @@ const server = proxy ? "http://127.0.0.1:" + proxy.address().port : backend.orig
 const work = fs.mkdtempSync(path.join(root, ".smoke-nas-"));
 const profile = path.join(work, "profile");
 const localLibrary = path.join(work, "local");
+const manifest = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
+const testApp = path.join(work, "app");
+const dialogs = path.join(work, "dialogs.jsonl");
+fs.mkdirSync(testApp);
+fs.writeFileSync(path.join(testApp, "package.json"), JSON.stringify({ name: manifest.name, version: manifest.version, main: "test.cjs" }));
+fs.writeFileSync(path.join(testApp, "test.cjs"), `
+const { app, dialog } = require("electron");
+const fs = require("node:fs");
+app.setAppPath(${JSON.stringify(root)});
+const original = dialog.showMessageBox.bind(dialog);
+dialog.showMessageBox = (...args) => {
+  const options = args.at(-1);
+  const preview = options.title === "预览个人阅读记录差异";
+  const unsaved = options.message === "NAS 还有未保存或待确认的修改";
+  if (!preview && !unsaved) return original(...args);
+  fs.appendFileSync(${JSON.stringify(dialogs)}, JSON.stringify(options) + "\\n");
+  return Promise.resolve({ response: preview ? 1 : 0, checkboxChecked: false });
+};
+require(${JSON.stringify(path.join(root, manifest.main))});
+`);
 fs.mkdirSync(localLibrary);
 fs.closeSync(fs.openSync(path.join(localLibrary, "library.db"), "wx"));
 const env = { ...process.env, BOOKLIB_NAS_DEV_HTTP: "1" };
@@ -148,7 +185,7 @@ const readCover = (url) => evaluate((src) => new Promise((resolve, reject) => {
 async function launch(appEnv = env) {
   logs = "";
   child = spawn(require("electron"), [
-    ".", "--user-data-dir=" + profile, "--remote-debugging-port=" + port,
+    testApp, "--user-data-dir=" + profile, "--remote-debugging-port=" + port,
     "--disable-gpu", "--in-process-gpu", "--disable-background-timer-throttling"
   ], { cwd: root, env: appEnv, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
   for (const stream of [child.stdout, child.stderr]) stream.on("data", (chunk) => { logs = (logs + chunk).slice(-3500); });
@@ -252,6 +289,59 @@ try {
     assert.equal(observed.events - start, 1, "Transient failure was retried immediately");
     await until("The recovered connection did not reconcile the library", () =>
       evaluate(() => window.__pollTest.refreshes > 0 && window.__pollTest.status === "connected"), 10_000);
+    phase = "同账号跨设备更新与丢失保存响应";
+    const login = await fetch(backend.origin + "/api/v1/session", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username, password }) }).then((res) => res.json());
+    const before = await evaluate(() => window.__pollTest.refreshes);
+    const snapshot = await evaluate(async () => (await window.api.getBook("demo-winter")).book);
+    const ratingCell = 'tr[data-book-id="demo-winter"] td[data-col="rating"]';
+    assert.ok(await evaluate((selector) => {
+      const cell = document.querySelector(selector);
+      cell?.click();
+      return !!cell;
+    }, ratingCell));
+    await until("Rating edit did not open", () => evaluate((selector) =>
+      document.activeElement === document.querySelector(selector), ratingCell + " input"));
+    assert.ok(await filled(ratingCell + " input", "8.8"));
+    const write = await fetch(backend.origin + "/api/v1/commands", { method: "POST", headers: {
+      "content-type": "application/json", authorization: "Bearer " + login.token
+    }, body: JSON.stringify({ name: "books:update", args: ["demo-winter", { rating: 8.7 }], key: randomUUID() }) });
+    assert.equal(write.status, 200);
+    await until("Same-account write did not trigger automatic refresh",
+      () => evaluate((count) => window.__pollTest.refreshes > count, before), 75_000);
+    assert.equal(await evaluate((selector) => document.querySelector(selector)?.value, ratingCell + " input"), "8.8");
+    await evaluate((selector) => document.querySelector(selector)?.blur(), ratingCell + " input");
+    await until("The conflict dialog did not preserve both values", () => has(".nas-draft-dialog", "8.7"));
+    assert.ok(await has(".nas-draft-dialog", "8.8"));
+    const stale = await evaluate(async (opened) =>
+      window.api.updateBook("demo-winter", { rating: 8.8 }, opened).catch((error) => error.message), snapshot);
+    assert.match(stale, /已被其他设备修改/);
+    await click("确认提交当前输入", ".nas-draft-dialog");
+    await until("Confirmed book edit did not save", () => has(ratingCell, "8.8"));
+    const fresh = await evaluate(async () => (await window.api.getBook("demo-winter")).book);
+    assert.equal(fresh.rating, 8.8);
+    observed.lostWrites = 3;
+    const result = await evaluate(async (opened) => {
+      window.__saveStates = [];
+      const unsubscribe = window.nasApi.onActivity((activity) => window.__saveStates.push(activity.save));
+      try {
+        const saved = await window.api.updateBook("demo-winter", { rating: 9.4 }, opened);
+        return { rating: saved.rating, states: window.__saveStates };
+      } finally { unsubscribe(); }
+    }, fresh);
+    assert.equal(result.rating, 9.4);
+    assert.ok(result.states.includes("pending") && result.states.includes("saved"));
+    assert.equal(observed.writeBodies.length, 3);
+    assert.equal(new Set(observed.writeBodies).size, 1, "Replayed requests changed the operation ID or payload");
+    await fetch(backend.origin + "/api/v1/session", { method: "DELETE", headers: { authorization: "Bearer " + login.token } });
+
+    phase = "未保存草稿关闭提示";
+    await evaluate(() => window.nasApi.setUnsaved(true));
+    socket.send(JSON.stringify({ id: ++next, method: "Browser.close" }));
+    await until("Closing did not prompt for unsaved changes", () => fs.existsSync(dialogs) &&
+      fs.readFileSync(dialogs, "utf8").includes("NAS 还有未保存或待确认的修改"));
+    assert.equal(child.exitCode, null);
+    await evaluate(() => window.nasApi.setUnsaved(false));
   }
   phase = "原有 NAS 功能";
   await click("刷新", ".topbar");
@@ -305,11 +395,16 @@ try {
   await evaluate(() => document.querySelector(".nas-more-trigger")?.click());
   for (const hidden of ["切换书库", "目录与路径"]) assert.equal(await has("#nas-account-panel", hidden), false);
   await click("合成管理员", "#nas-account-panel");
-  await evaluate(() => document.querySelector('#nas-account-panel button[title="同步"]')?.click());
+  assert.equal(await has("#nas-account-panel", "自动同步"), false);
+  await click("返回", "#nas-account-panel");
+  await click("设置…", "#nas-account-panel");
+  await click("备份与迁移", ".settings-dlg");
   for (const label of ["自动同步", "本地同步到 NAS", "NAS 同步到本地"]) {
-    await until("Missing sync option " + label, () => has("#nas-account-panel", label));
+    await until("Missing sync option " + label, () => has(".settings-dlg", label));
   }
-  await evaluate(() => document.querySelector('#nas-account-panel button[aria-label="返回"]')?.click());
+  await click("关闭", ".settings-dlg");
+  await evaluate(() => document.querySelector(".nas-more-trigger")?.click());
+  await click("合成管理员", "#nas-account-panel");
   await click("退出账号", "#nas-account-panel");
   await until("Logout did not return to local library", () => has(".gate", "选择书库文件夹"));
   assert.equal(await evaluate(async () => await window.nasApi.current()), null);
@@ -389,6 +484,8 @@ try {
   localDate("2026-05-01");
   const pushed = await evaluate(async () => window.nasApi.sync("auto"));
   assert.ok(pushed.ok && pushed.value.synced && pushed.value.changedNas, JSON.stringify(pushed));
+  assert.ok(await evaluate(() => window.nasApi.hasLegacyCopy()));
+  assert.match(fs.readFileSync(dialogs, "utf8"), /本书目编号相同/);
   await evaluate(async () => window.api.updateBook("demo-winter", { readDate: "2026-05-02" }));
   const pulled = await evaluate(async () => window.nasApi.sync("auto"));
   assert.ok(pulled.ok && pulled.value.synced && !pulled.value.changedNas, JSON.stringify(pulled));

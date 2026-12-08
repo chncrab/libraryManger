@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import App from "./App";
 import NasWorkspace from "./nas/NasWorkspace";
 import type { NasConnection, NasStatus } from "../shared/nas";
+import { hasNasDrafts } from "./nas/drafts";
 import "./styles.css";
 
 interface MountOptions {
@@ -25,8 +26,7 @@ function AppMode(props: MountOptions) {
       .catch(() => undefined)
       .finally(() => { if (active) setReady(true); });
     const unsubscribe = window.nasApi?.onExpired(() => {
-      setNas(null);
-      setStatus("local");
+      setStatus("offline");
       setNotice("NAS 登录已失效，请重新登录");
       setConnecting(true);
     });
@@ -41,13 +41,15 @@ function AppMode(props: MountOptions) {
     window.location.reload();
   }
   if (!ready || switching) return null;
-  if (connecting) {
-    return <NasWorkspace notice={notice}
+  const workspace = connecting ? <NasWorkspace notice={notice}
       switchingAccount={!!nas}
       onBack={async () => { if (nas) setConnecting(false); else await backToLocal(); }}
-      onConnect={(connection) => { setNas(connection); setStatus("connected"); setNotice(""); setConnecting(false); }} />;
-  }
-  return <App key={nas ? nas.address + "\n" + nas.username : "local"} {...props} nas={!!nas} nasNotice={nas?.notice}
+      beforeLogin={(address, username) => !nas || !hasNasDrafts() || (nas.address === address && nas.username === username) ||
+        window.confirm("切换到其他账号会清除当前窗口未保存的草稿。确定继续？")}
+      onConnect={(connection) => { setNas(connection); setStatus("connected"); setNotice(""); setConnecting(false); }} /> : null;
+  if (connecting && !nas) return workspace;
+  return <>{workspace}<div style={{ display: connecting ? "none" : "contents" }}>
+    <App key={nas ? nas.address + "\n" + (nas.id || nas.username) : "local"} {...props} nas={!!nas} nasNotice={nas?.notice}
     nasAccount={nas} nasStatus={status}
     onConnectNas={() => setConnecting(true)}
     onUseOfflineNas={async () => {
@@ -61,7 +63,7 @@ function AppMode(props: MountOptions) {
       setSwitching(true);
       try { await backToLocal(); }
       finally { setSwitching(false); }
-    }} />;
+    }} /></div></>;
 }
 
 /** 延迟加载的界面入口：主样式与 App 只在这一层引入。 */

@@ -769,7 +769,7 @@ export interface BooklibApi {
   reviewFileName(kind: string, id: number): Promise<string>;
   setRead(id: string, read: boolean): Promise<boolean>;
   setRating(id: string, rating: number | null): Promise<boolean>;
-  updateBook(id: string, patch: BookPatch): Promise<BookRow | null>;
+  updateBook(id: string, patch: BookPatch, expected?: BookRow): Promise<BookRow | null>;
   deleteBook(id: string): Promise<boolean>;
   restoreBook(id: string): Promise<boolean>;
   copyBook(id: string): Promise<BookRow | null>;

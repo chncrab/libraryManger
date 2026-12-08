@@ -1,5 +1,5 @@
 import path from "node:path";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { DB } from "../../desktop/electron/db";
 import { libraryCommands } from "../../desktop/electron/services/libraryCommands";
 import type { LibraryPaths } from "../../desktop/electron/services/libraryService";
@@ -13,13 +13,13 @@ import { NAS_READ_COMMANDS, type NasEvent } from "../../desktop/shared/nasComman
 import { libraryFiles } from "./files";
 import { coverCommands } from "./coverCommands";
 import { CommandError } from "./requestError";
-import { checkReading, initReading, openReadingView, readingFields, updateReading } from "./reading";
+import { checkReading, initReading, openReadingView, readingFields, updateReading, withBookReading } from "./reading";
 
 const OUTBOX_LIMIT = 512;
 const HISTORY_TTL = 24 * 60 * 60 * 1000;
 const OWN_EVENTS = new Set(["reviews:saveState"]);
 const EVENTS = new Set(["library:reviews-changed", "reviews:saveState", "cats:changed", "backup:changed", "covers:batchProgress"]);
-const DB_WRITES = /^(books:(setRead|setRating|create|createDraft)|cats:(saveDraft|create|color|rename|parent|remove|move)|fields:(create|update|type|remove|restore|move|addOption|renameOption|removeOption)|settings:set|views:save|backup:setConfig)$/;
+const DB_WRITES = /^(books:(setRead|setRating|create|createDraft|update)|cats:(saveDraft|create|color|rename|parent|remove|move)|fields:(create|update|type|remove|restore|move|addOption|renameOption|removeOption)|settings:set|views:save|backup:setConfig)$/;
 const PERSONAL_READS = /^(books:(list|get|facets|fieldSuggestions)|series:(list|books|avg|review)|reviews:(list|read|search)|read:\w+)$/;
 const ADD_BOOKS = /^books:(create|createDraft|copy|copyMany)$/;
 const REMOVE_BOOKS = /^books:(delete|restore)$/;
@@ -80,6 +80,8 @@ function parseInput(raw: unknown): CommandInput {
 export function createCommandService(initialDb: DB, paths: LibraryPaths, configRoot: string) {
   let currentDb = initialDb;
   let epoch = 0;
+  const instance = randomUUID();
+  let catalogGeneration = 0;
   const readingGenerations = new Map<string, number>();
   let restoring = false;
   const recoveryDir = path.join(paths.backupDir, "review-recovery");
@@ -93,6 +95,7 @@ export function createCommandService(initialDb: DB, paths: LibraryPaths, configR
   let lastPrune = Date.now();
   const readingGeneration = (id: string) => readingGenerations.get(id) || 0;
   const markReading = (id: string) => readingGenerations.set(id, readingGeneration(id) + 1);
+  const revisions = (id: string) => ({ instance, catalogGeneration, generation: readingGeneration(id) });
 
   function initHistory(): void {
     initReading(D());
@@ -104,6 +107,8 @@ export function createCommandService(initialDb: DB, paths: LibraryPaths, configR
   initHistory();
 
   function broadcast(channel: string, ...args: unknown[]): void {
+    if (channel === "library:reviews-changed" || channel === "cats:changed") catalogGeneration++;
+    if (channel === "covers:batchProgress" && (args[0] as { running?: boolean })?.running === false) catalogGeneration++;
     for (const peer of peers) peer.send(channel, ...args);
   }
 
@@ -214,12 +219,7 @@ export function createCommandService(initialDb: DB, paths: LibraryPaths, configR
             const result = Reflect.apply(fn, undefined, [draft]) as { ok: boolean; book?: BookRow };
             if (access.grants.reading && result.ok && result.book && Object.keys(reading).length) {
               updateReading(D(), access.accountId, result.book.id, reading);
-              const { id, ...book } = result.book;
-              const record = D().prepare(`SELECT is_read, is_reading, read_start, read_date, rating FROM nas_reading
-                WHERE account_id = ? AND book_id = ?`).get(access.accountId, id) as
-                { is_read: number; is_reading: number; read_start: string; read_date: string; rating: number | null } | undefined;
-              if (record) result.book = { id, ...book, isRead: !!record.is_read, isReading: !!record.is_reading,
-                readStart: record.read_start, readDate: record.read_date, rating: record.rating };
+              result.book = withBookReading(D(), access.accountId, result.book);
             }
             return result;
           }
@@ -230,7 +230,8 @@ export function createCommandService(initialDb: DB, paths: LibraryPaths, configR
             checkReading(reading);
             if (Object.keys(metadata).length) Reflect.apply(fn, undefined, [id, metadata]);
             if (Object.keys(reading).length) updateReading(D(), access.accountId, id, reading);
-            return getBook(readDb(), id);
+            const book = getBook(D(), id);
+            return book && withBookReading(D(), access.accountId, book);
           }
           return Reflect.apply(fn, undefined, args);
         }
@@ -262,6 +263,12 @@ export function createCommandService(initialDb: DB, paths: LibraryPaths, configR
           const patch = input.name === "books:update" ? args[1] : input.name === "books:createDraft" ? args[0] : undefined;
           if (input.name === "books:setRead" || input.name === "books:setRating" ||
               (patch && Object.keys(patch).some((field) => readingFields.has(field)))) markReading(access.accountId);
+          if (/^(books|cats|fields|covers|series|settings|views):/.test(input.name) &&
+              !/^(books:(setRead|setRating)|covers:batchStart)$/.test(input.name) &&
+              (input.name !== "books:update" || Object.keys(checkedPatch(patch)).some((field) => !readingFields.has(field)))) {
+            catalogGeneration++;
+          }
+          if (input.name === "backup:restore") catalogGeneration++;
           return value;
         }
         const job = writeTail.catch(() => undefined).then(async () => {
@@ -286,6 +293,7 @@ export function createCommandService(initialDb: DB, paths: LibraryPaths, configR
     database: D,
     createSession,
     readingGeneration,
+    revisions,
     mutate<T>(run: (db: DB) => T, readingAccount?: string): Promise<T> {
       const job = writeTail.catch(() => undefined).then(() => {
         const value = D().transaction(() => run(D()))();
