@@ -343,6 +343,7 @@ export function FieldCell({
   pickAll,
   onPatch,
   editing,
+  readOnly = false,
   onDismiss
 }: {
   field: FieldDef;
@@ -351,6 +352,7 @@ export function FieldCell({
   onPatch: (id: string, p: BookPatch) => void;
   /** 当前活动格由表格统一管理，同一时间只开一个编辑器 */
   editing: boolean;
+  readOnly?: boolean;
   onDismiss: () => void;
 }) {
   const values = valuesOf(field, row);
@@ -370,15 +372,15 @@ export function FieldCell({
     return (
       <span
         className={"tc tick" + (values.length ? " on" : "")}
-        title={values.length ? "点一下改成否" : "点一下改成是"}
-        onClick={() => onPatch(row.id, patchOf(field, values.length ? [] : ["1"]))}
+        title={readOnly ? text : values.length ? "点一下改成否" : "点一下改成是"}
+        onClick={readOnly ? undefined : () => onPatch(row.id, patchOf(field, values.length ? [] : ["1"]))}
       >
         {values.length ? "✓" : ""}
       </span>
     );
   }
 
-  if (!editing) {
+  if (!editing || readOnly) {
     const tagStyle = (name: string) =>
       field.patchKey === "states"
         ? stateTagStyle(name, field.options.find((o) => o.name === name)?.color)
@@ -402,7 +404,7 @@ export function FieldCell({
     return (
       <span
         className={"tc" + (values.length ? "" : " dim")}
-        title={text || "点一下编辑"}
+        title={text || (readOnly ? undefined : "点一下编辑")}
       >
         {tagged && values.length ? values.map((name) => (
           <span key={name} className="mp-tag" style={tagStyle(name)}>{name}</span>

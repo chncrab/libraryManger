@@ -7,17 +7,45 @@ import { ReviewRuntime } from "../../desktop/electron/services/reviewRuntime";
 import { getBook } from "../../desktop/electron/services/bookService";
 import { getAutoBackupConfig } from "../../desktop/electron/services/libraryService";
 import { autoBackupWithReviews } from "../../desktop/electron/services/reviewBackup";
-import type { BookRow } from "../../desktop/shared/types";
+import type { BookPatch, BookRow } from "../../desktop/shared/types";
+import type { NasGrants } from "../../desktop/shared/nas";
 import { NAS_READ_COMMANDS, type NasEvent } from "../../desktop/shared/nasCommands";
 import { libraryFiles } from "./files";
 import { coverCommands } from "./coverCommands";
 import { CommandError } from "./requestError";
+import { checkReading, initReading, openReadingView, readingFields, updateReading } from "./reading";
 
 const OUTBOX_LIMIT = 512;
 const HISTORY_TTL = 24 * 60 * 60 * 1000;
 const OWN_EVENTS = new Set(["reviews:saveState"]);
 const EVENTS = new Set(["library:reviews-changed", "reviews:saveState", "cats:changed", "backup:changed", "covers:batchProgress"]);
-const DB_WRITES = /^(books:(setRead|create|createDraft)|cats:(saveDraft|create|color|rename|parent|remove|move)|fields:(create|update|type|remove|restore|move|addOption|renameOption|removeOption)|settings:set|views:save|backup:setConfig)$/;
+const DB_WRITES = /^(books:(setRead|setRating|create|createDraft)|cats:(saveDraft|create|color|rename|parent|remove|move)|fields:(create|update|type|remove|restore|move|addOption|renameOption|removeOption)|settings:set|views:save|backup:setConfig)$/;
+const PERSONAL_READS = /^(books:(list|get|facets|fieldSuggestions)|series:(list|books|avg|review)|reviews:(list|read|search)|read:\w+)$/;
+const ADD_BOOKS = /^books:(create|createDraft|copy|copyMany)$/;
+const REMOVE_BOOKS = /^books:(delete|restore)$/;
+
+type Access = { accountId: string; admin: boolean; grants: NasGrants };
+
+function checkedPatch(value: unknown): BookPatch {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new CommandError(400, "书籍修改无效");
+  return value as BookPatch;
+}
+
+function permitted(access: Access, input: CommandInput): boolean {
+  if (access.admin) return true;
+  const { name, args } = input;
+  if (name.startsWith("backup:") || name.startsWith("files:") || name.startsWith("settings:") && name !== "settings:get" ||
+      name === "views:save") return false;
+  if (NAS_READ_COMMANDS.has(name)) return true;
+  if (ADD_BOOKS.test(name)) return access.grants.addBooks;
+  if (REMOVE_BOOKS.test(name)) return access.grants.deleteBooks;
+  if (name === "books:setRead" || name === "books:setRating") return access.grants.reading;
+  if (name === "books:update") {
+    const keys = Object.keys(checkedPatch(args[1]));
+    return keys.every((key) => readingFields.has(key) ? access.grants.reading : access.grants.metadata);
+  }
+  return /^(cats|fields|reviews|covers|series):/.test(name) && access.grants.metadata;
+}
 
 type Command = (...args: never[]) => unknown;
 type CommandInput = { name: string; args: unknown[]; key?: string; bookVersion?: string };
@@ -49,18 +77,25 @@ function parseInput(raw: unknown): CommandInput {
   return { name, args, key, bookVersion: version };
 }
 
-export function createCommandService(initialDb: DB, paths: LibraryPaths) {
+export function createCommandService(initialDb: DB, paths: LibraryPaths, configRoot: string) {
   let currentDb = initialDb;
   let epoch = 0;
-  let revision = 0;
+  const readingGenerations = new Map<string, number>();
+  let restoring = false;
   const recoveryDir = path.join(paths.backupDir, "review-recovery");
   const peers = new Set<ReturnType<typeof createSession>>();
   const inFlight = new Map<string, { digest: string; promise: Promise<unknown> }>();
   let writeTail = Promise.resolve<unknown>(undefined);
-  const D = () => currentDb;
+  const D = () => {
+    if (restoring) throw new CommandError(503, "正在恢复共享书库，请稍后刷新");
+    return currentDb;
+  };
   let lastPrune = Date.now();
+  const readingGeneration = (id: string) => readingGenerations.get(id) || 0;
+  const markReading = (id: string) => readingGenerations.set(id, readingGeneration(id) + 1);
 
   function initHistory(): void {
+    initReading(D());
     D().exec(`CREATE TABLE IF NOT EXISTS nas_command_history (
       key TEXT PRIMARY KEY, digest TEXT NOT NULL, result TEXT NOT NULL, used_at INTEGER NOT NULL
     )`);
@@ -72,22 +107,35 @@ export function createCommandService(initialDb: DB, paths: LibraryPaths) {
     for (const peer of peers) peer.send(channel, ...args);
   }
 
-  const files = libraryFiles(D, paths, broadcast, {
+  const files = libraryFiles(D, paths, configRoot, broadcast, {
     flush() {
       for (const peer of peers) {
         if (!peer.flush().ok) throw new CommandError(409, "有书评尚未保存，请先处理再继续");
       }
     },
+    beforeReplace() {
+      restoring = true;
+      for (const peer of peers) peer.closeView();
+    },
     replace(db) {
       currentDb = db;
+      restoring = false;
       epoch++;
       initHistory();
+      for (const id of readingGenerations.keys()) markReading(id);
     }
   });
   const covers = coverCommands(D, paths, broadcast);
 
-  function createSession(allowDatabaseUpload = false) {
+  function createSession(access: Access) {
+    if (!readingGenerations.has(access.accountId)) readingGenerations.set(access.accountId, 0);
     const events: NasEvent[] = [];
+    let active = true;
+    let view: DB | undefined;
+    const readDb = () => {
+      D();
+      return view ??= openReadingView(paths.dbFile, access.accountId);
+    };
     let reviewSessionEpoch = epoch;
     let runtime: ReviewRuntime;
     const send = (channel: string, ...args: unknown[]) => {
@@ -103,12 +151,13 @@ export function createCommandService(initialDb: DB, paths: LibraryPaths) {
       }
     );
     runtime = runtimeForSession();
-    let commands = commandsForRuntime();
+    let commands = commandsForRuntime(D);
+    let personal = commandsForRuntime(readDb);
 
-    function commandsForRuntime() {
+    function commandsForRuntime(database: () => DB) {
       return {
         ...libraryCommands({
-          D, paths: () => paths, reviewRuntime: runtime,
+          D: database, paths: () => paths, reviewRuntime: runtime,
           flushReviews: async () => runtime.flushAll(),
           notify: (channel, ...args) => OWN_EVENTS.has(channel) ? send(channel, ...args) : broadcast(channel, ...args)
         }),
@@ -119,23 +168,26 @@ export function createCommandService(initialDb: DB, paths: LibraryPaths) {
 
     const client = {
       send,
+      readDb,
+      closeView() { view?.close(); view = undefined; },
       flush: () => reviewSessionEpoch === epoch ? runtime.flushAll() : { ok: true },
       close() {
-        try { client.flush(); } finally { peers.delete(client); }
+        active = false;
+        try { client.flush(); } finally { client.closeView(); peers.delete(client); }
       },
       events: () => events.splice(0),
       async call(raw: unknown): Promise<Reply> {
         if (reviewSessionEpoch !== epoch) {
           runtime = runtimeForSession();
-          commands = commandsForRuntime();
+          commands = commandsForRuntime(D);
+          personal = commandsForRuntime(readDb);
           reviewSessionEpoch = epoch;
         }
         const input = parseInput(raw);
-        if (input.name === "backup:restore" && typeof input.args[0] !== "string" && !allowDatabaseUpload) {
-          throw new CommandError(403, "还原外部数据库仅供原有服务账户使用，请使用同步功能");
-        }
         if (!Object.hasOwn(commands, input.name)) throw new CommandError(404, "书库操作不可用");
-        const fn = commands[input.name as keyof typeof commands] as Command;
+        if (!permitted(access, input)) throw new CommandError(403, "当前账号没有此操作的权限");
+        const source = PERSONAL_READS.test(input.name) ? personal : commands;
+        const fn = source[input.name as keyof typeof source] as Command;
         const args = input.args;
         if (input.name === "views:save") args.splice(1);
         if (input.name === "books:list" && args[0] && typeof args[0] === "object" && "limit" in args[0]) {
@@ -144,18 +196,48 @@ export function createCommandService(initialDb: DB, paths: LibraryPaths) {
           }
         }
         function run(): unknown {
+          if (!active) throw new CommandError(401, "请重新登录");
           if (input.bookVersion && /^books:(update|delete|setRating|setRead)$/.test(input.name)) {
-            const book = getBook(D(), String(args[0]));
+            const book = getBook(readDb(), String(args[0]));
             if (!book || bookVersion(book) !== input.bookVersion) {
               throw new CommandError(409, "这本书已被其他设备修改，请刷新后重试");
             }
+          }
+          const id = String(args[0]);
+          if (input.name === "books:setRead") return updateReading(D(), access.accountId, id, { isRead: args[1] as boolean });
+          if (input.name === "books:setRating") return updateReading(D(), access.accountId, id, { rating: args[1] as number | null });
+          if (input.name === "books:createDraft") {
+            const entries = Object.entries(checkedPatch(args[0]));
+            const reading = Object.fromEntries(entries.filter(([key]) => readingFields.has(key)));
+            checkReading(reading);
+            const draft = Object.fromEntries(entries.filter(([key]) => !readingFields.has(key)));
+            const result = Reflect.apply(fn, undefined, [draft]) as { ok: boolean; book?: BookRow };
+            if (access.grants.reading && result.ok && result.book && Object.keys(reading).length) {
+              updateReading(D(), access.accountId, result.book.id, reading);
+              const { id, ...book } = result.book;
+              const record = D().prepare(`SELECT is_read, is_reading, read_start, read_date, rating FROM nas_reading
+                WHERE account_id = ? AND book_id = ?`).get(access.accountId, id) as
+                { is_read: number; is_reading: number; read_start: string; read_date: string; rating: number | null } | undefined;
+              if (record) result.book = { id, ...book, isRead: !!record.is_read, isReading: !!record.is_reading,
+                readStart: record.read_start, readDate: record.read_date, rating: record.rating };
+            }
+            return result;
+          }
+          if (input.name === "books:update") {
+            const entries = Object.entries(checkedPatch(args[1]));
+            const reading = Object.fromEntries(entries.filter(([key]) => readingFields.has(key)));
+            const metadata = Object.fromEntries(entries.filter(([key]) => !readingFields.has(key)));
+            checkReading(reading);
+            if (Object.keys(metadata).length) Reflect.apply(fn, undefined, [id, metadata]);
+            if (Object.keys(reading).length) updateReading(D(), access.accountId, id, reading);
+            return getBook(readDb(), id);
           }
           return Reflect.apply(fn, undefined, args);
         }
 
         if (NAS_READ_COMMANDS.has(input.name)) return { value: await run(), events: client.events() };
         if (!input.key) throw new CommandError(400, "缺少书库操作编号");
-        const key = input.key;
+        const key = access.accountId + ":" + input.key;
         const digest = createHash("sha256").update(JSON.stringify([input.name, args, input.bookVersion])).digest("hex");
         const old = D().prepare("SELECT digest, result FROM nas_command_history WHERE key = ?").get(key) as
           { digest: string; result: string } | undefined;
@@ -177,7 +259,9 @@ export function createCommandService(initialDb: DB, paths: LibraryPaths) {
           D().prepare("INSERT INTO nas_command_history VALUES (?, ?, ?, ?)").run(
             key, digest, JSON.stringify(value ?? null), now
           );
-          if (!nameIsTransfer(input.name) && !input.name.startsWith("backup:")) revision++;
+          const patch = input.name === "books:update" ? args[1] : input.name === "books:createDraft" ? args[0] : undefined;
+          if (input.name === "books:setRead" || input.name === "books:setRating" ||
+              (patch && Object.keys(patch).some((field) => readingFields.has(field)))) markReading(access.accountId);
           return value;
         }
         const job = writeTail.catch(() => undefined).then(async () => {
@@ -201,19 +285,11 @@ export function createCommandService(initialDb: DB, paths: LibraryPaths) {
   return {
     database: D,
     createSession,
-    revision: () => revision,
-    sync<T>(run: (db: DB) => T, replaces = false): Promise<T> {
+    readingGeneration,
+    mutate<T>(run: (db: DB) => T, readingAccount?: string): Promise<T> {
       const job = writeTail.catch(() => undefined).then(() => {
-        for (const peer of peers) {
-          if (!peer.flush().ok) throw new CommandError(409, "有书评尚未保存，请先处理再同步");
-        }
-        const value = run(D());
-        if (replaces) {
-          epoch++;
-          revision++;
-          broadcast("library:reviews-changed");
-          broadcast("cats:changed");
-        }
+        const value = D().transaction(() => run(D()))();
+        if (readingAccount) markReading(readingAccount);
         return value;
       });
       writeTail = job;
@@ -235,8 +311,4 @@ export function createCommandService(initialDb: DB, paths: LibraryPaths) {
       for (const peer of peers) peer.close();
     }
   };
-}
-
-function nameIsTransfer(name: string): boolean {
-  return name.startsWith("files:") || name === "reviews:flush" || name === "reviews:stage";
 }

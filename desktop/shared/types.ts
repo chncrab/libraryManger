@@ -723,7 +723,7 @@ export interface BooklibApi {
   forgetRecentLibrary(root: string): Promise<LibraryBrief[]>;
   revealLibrary(): Promise<boolean>;
   /** 导出完整书库副本到其他位置 */
-  copyLibraryTo(): Promise<{ ok: boolean; msg?: string; files?: number; dir?: string } | null>;
+  copyLibraryTo(includeConfig?: boolean): Promise<{ ok: boolean; msg?: string; files?: number; dir?: string } | null>;
   /** 将当前书库完整复制到新目录并切换至新位置（原目录保留不删） */
   migrateLibrary(): Promise<{ ok: boolean; msg?: string; files?: number; dir?: string; oldDir?: string } | null>;
   /** 外部改了 reviews 里的 md，主进程同步完之后通知界面重取 */

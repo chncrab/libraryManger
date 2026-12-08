@@ -8,6 +8,7 @@ interface SavedNasLogin {
   username: string;
   encrypted: string;
   resume: boolean;
+  nickname?: string;
 }
 
 const loginFile = () => path.join(app.getPath("userData"), "nas-login.json");
@@ -36,7 +37,7 @@ export function readNasLogin(address?: string, username?: string): SavedNasLogin
 }
 
 export function savedNasAccounts() {
-  return readLogins().map(({ address, username }) => ({ address, username }));
+  return readLogins().map(({ address, username, nickname }) => ({ address, username, nickname }));
 }
 
 function store(saved: SavedNasLogin, others: SavedNasLogin[]): void {
@@ -44,8 +45,8 @@ function store(saved: SavedNasLogin, others: SavedNasLogin[]): void {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const temporary = path.join(path.dirname(file), ".nas-login-" + randomUUID() + ".tmp");
   try {
-    const first = { address: saved.address, username: saved.username, encrypted: saved.encrypted, resume: saved.resume };
-    const history = others.slice(0, 29).map(({ address, username, encrypted }) => ({ address, username, encrypted, resume: false }));
+    const first = { address: saved.address, username: saved.username, nickname: saved.nickname, encrypted: saved.encrypted, resume: saved.resume };
+    const history = others.slice(0, 29).map(({ address, username, nickname, encrypted }) => ({ address, username, nickname, encrypted, resume: false }));
     fs.writeFileSync(temporary, JSON.stringify({ ...first, others: history }) + "\n", { flag: "wx", mode: 0o600 });
     fs.renameSync(temporary, file);
   } finally {
@@ -57,11 +58,19 @@ function canEncrypt(): boolean {
   return process.platform === "win32" && safeStorage.isEncryptionAvailable();
 }
 
-export function rememberNasLogin(address: string, username: string, password: string): void {
+export function rememberNasLogin(address: string, username: string, password: string, nickname?: string): void {
   if (!canEncrypt()) throw new Error("Windows 加密存储不可用");
   const encrypted = safeStorage.encryptString(JSON.stringify({ address, username, password })).toString("base64");
   const others = readLogins().filter((saved) => saved.address !== address || saved.username !== username);
-  store({ address, username, encrypted, resume: true }, others);
+  store({ address, username, nickname, encrypted, resume: true }, others);
+}
+
+export function rememberNasNickname(address: string, username: string, nickname: string): void {
+  const matches = (saved: SavedNasLogin) => saved.address === address && saved.username === username;
+  const logins = readLogins();
+  if (!logins.some(matches)) return;
+  const [top, ...others] = logins.map((saved) => matches(saved) ? { ...saved, nickname } : saved);
+  store(top, others);
 }
 
 export function nasLoginPassword(saved: SavedNasLogin): string {

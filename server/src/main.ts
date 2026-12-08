@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
@@ -14,17 +14,19 @@ import { listReviews } from "../../desktop/electron/services/reviewService";
 import { prepareReviewIndex } from "../../desktop/electron/services/reviewStartup";
 import { listSeries, oneSeries, seriesBooks } from "../../desktop/electron/services/seriesService";
 import { readViews } from "../../desktop/electron/services/viewService";
+import { installSkinUpload, listInstalledSkins, uninstallSkin } from "../../desktop/electron/services/skinService";
 import { NAS_API_PATH, NAS_API_VERSION } from "../../desktop/shared/nas";
 import type { BookQuery, ReviewRow, SeriesQuery } from "../../desktop/shared/types";
 import { bookAssets, openAsset, withCover } from "./assets";
 import { seedDemo } from "./demo";
 import { createCommandService } from "./commands";
 import { CommandError as RequestError } from "./requestError";
-import { openAccounts } from "./accounts";
+import { accountGrants, AVATAR_LIMIT, openAccounts, type LibrarySetup } from "./accounts";
 import { BODY_LIMIT, bodyJson, credentials, json, SESSION_TTL } from "./http";
 import { createWebAccounts } from "./webAccounts";
-import { createSyncService } from "./sync";
-import { captureSync, recoverLibrarySync, SYNC_CHUNK } from "../../desktop/electron/services/syncSnapshot";
+import { recoverLibrarySync } from "../../desktop/electron/services/syncSnapshot";
+import { listReading, parseReadingRecords, putReading, readingRevision } from "./reading";
+import type { NasProfilePatch } from "../../desktop/shared/nas";
 
 const COMMAND_LIMIT = 82 * 1024 * 1024;
 const LOGIN_WINDOW = 60 * 1000;
@@ -69,8 +71,6 @@ function openPaths(root: string, demo: boolean) {
       if (fs.readdirSync(candidate.root).length > 0) throw new Error("演示模式需要空的数据目录");
       fs.writeFileSync(marker, "booklib demo\n", { flag: "wx" });
     }
-  } else if (!existing) {
-    throw new Error("BOOKLIB_DATA 中没有 library.db");
   }
   for (const dir of [candidate.root, candidate.coverDir, candidate.reviewDir, candidate.backupDir]) {
     if (fs.existsSync(dir) && !fs.lstatSync(dir).isDirectory()) {
@@ -85,48 +85,36 @@ const reviewKinds: readonly ReviewRow["kind"][] = ["book", "series", "draft", "o
 async function start(): Promise<void> {
   const demo = process.env.BOOKLIB_DEMO === "1";
   const username = process.env.BOOKLIB_USERNAME || "booklib";
-  const password = process.env.BOOKLIB_PASSWORD || "";
-  if (password.length < 12 || password.length > 512) {
-    throw new Error("BOOKLIB_PASSWORD 必须为 12 至 512 个字符");
-  }
+  const password = process.env.BOOKLIB_SETUP_CODE || process.env.BOOKLIB_PASSWORD || "";
   const port = number(process.env.BOOKLIB_PORT || "8080", 1, 65535);
   const name = (process.env.BOOKLIB_NAME || (demo ? "演示书库" : "藏书库")).slice(0, 100);
   const { paths, existing } = openPaths(process.env.BOOKLIB_DATA || "/data", demo);
-  const accounts = await openAccounts(paths.root, username, password);
+  const configRoot = path.resolve(process.env.BOOKLIB_CONFIG || paths.root);
+  for (const dir of [configRoot, path.join(configRoot, ".accounts")]) {
+    if (fs.existsSync(dir) && !fs.lstatSync(dir).isDirectory()) throw new Error("配置目录需要使用真实目录");
+  }
+  const accounts = await openAccounts(paths.root, configRoot, username, password);
   type Account = ReturnType<typeof accounts.owner>;
-  async function openContext(library: typeof paths, libraryName: string, existed: boolean, seed = false, newAccount = false) {
-    const db = openLibraryDb(library.dbFile);
+  async function openContext() {
+    const db = openLibraryDb(paths.dbFile);
     try {
-      recoverLibrarySync(db, library);
-      const demoSeeded = path.join(library.root, ".booklib-demo-seeded");
-      if (seed && !fs.existsSync(demoSeeded)) {
-        seedDemo(db, library);
+      recoverLibrarySync(db, paths);
+      const demoSeeded = path.join(paths.root, ".booklib-demo-seeded");
+      if (demo && !fs.existsSync(demoSeeded)) {
+        seedDemo(db, paths);
         fs.writeFileSync(demoSeeded, "booklib demo initialized\n", { flag: "wx" });
       }
-      await prepareReviewIndex(db, library, existed, "server");
+      await prepareReviewIndex(db, paths, existing, "server");
       readViews(db);
-      const initial = path.join(library.backupDir, ".sync-pristine");
-      if (newAccount && !existed) fs.writeFileSync(initial, captureSync(db, library).hash, { flag: "wx", mode: 0o600 });
-      const service = createCommandService(db, library);
-      return { name: libraryName, paths: library, service, sync: createSyncService(library, service, fs.existsSync(initial) ? fs.readFileSync(initial, "utf8") : "") };
+      return createCommandService(db, paths, configRoot);
     } catch (error) { db.close(); throw error; }
   }
-  type Context = Awaited<ReturnType<typeof openContext>>;
-  const contexts = new Map<string, Promise<Context>>();
-  contexts.set(accounts.owner().id, Promise.resolve(await openContext(paths, name, existing, demo)));
-  function contextFor(account: Account): Promise<Context> {
-    const opened = contexts.get(account.id);
-    if (opened) return opened;
-    const root = accounts.root(account);
-    const existed = fs.existsSync(pathsOf(root).dbFile);
-    const pending = openContext(ensureStructure(root), account.username + "的书库", existed, false, true);
-    contexts.set(account.id, pending);
-    void pending.catch(() => contexts.delete(account.id));
-    return pending;
-  }
+  const service = await openContext();
+  const activeLibrary = () => ({ name: accounts.owner().setup?.name || name, layout: accounts.owner().setup?.layout ?? "grid" });
+  const ready = () => !!accounts.owner().setup;
   const sessions = new Map<string, {
-    accountId: string; context: Context; expiry: number;
-    commands: ReturnType<Context["service"]["createSession"]>;
+    accountId: string; expiry: number;
+    commands: ReturnType<typeof service.createSession>;
   }>();
   const attempts = new Map<string, { count: number; until: number }>();
   let pendingAuthentication = 0;
@@ -145,6 +133,7 @@ async function start(): Promise<void> {
     finally { pendingAuthentication--; }
   }
   async function authenticate(req: IncomingMessage): Promise<Account> {
+    if (!ready()) throw new RequestError(428, "请先在浏览器完成服务器首次设置");
     const account = await authenticateRequest(req, "login", 12, async () => {
       const supplied = await credentials(req);
       return accounts.authenticate(supplied.username, supplied.password);
@@ -159,21 +148,55 @@ async function start(): Promise<void> {
     sessions.delete(key);
     try { session.commands.close(); }
     catch { console.error("退出会话时保存书评失败"); }
-    try { session.context.sync.closeSession(key); }
-    catch { console.error("退出会话时清理同步任务失败"); }
   }
   function revokeDesktop(accountId: string, except?: string): void {
     for (const [key, session] of sessions) {
       if (session.accountId === accountId && key !== except) closeSession(key);
     }
   }
-  const registrationOpen = () => process.env.BOOKLIB_REGISTRATION !== "0";
-  const web = createWebAccounts(accounts, authenticate, registrationOpen, (accountId, removed) => {
+  const web = createWebAccounts(accounts, authenticate, async (accountId, removed) => {
     revokeDesktop(accountId);
-    if (!removed) return;
-    const context = contexts.get(accountId);
-    contexts.delete(accountId);
-    void context?.then(closeContext).catch(() => console.error("关闭已删除账号的书库失败"));
+    if (removed) await service.mutate((db) => db.prepare("DELETE FROM nas_reading WHERE account_id = ?").run(accountId));
+  }, {
+    info() {
+      if (ready()) return null;
+      const owner = accounts.owner();
+      const db = service.database();
+      const books = db.prepare("SELECT COUNT(*) AS count FROM books WHERE deleted_at IS NULL").get() as { count: number };
+      const readings = db.prepare("SELECT COUNT(*) AS count FROM nas_reading WHERE account_id = ?").get(owner.id) as { count: number };
+      return { upgrade: !owner.bootstrap, username: owner.bootstrap ? "" : owner.username,
+        nickname: owner.bootstrap ? "" : owner.nickname, library: name, books: books.count, readings: readings.count };
+    },
+    preview(req) {
+      return authenticateRequest(req, "setup-preview", 8, async () => {
+        if (ready()) throw new RequestError(409, "首次设置已完成");
+        const body = await bodyJson(req) as { current?: unknown } | null;
+        const owner = accounts.owner();
+        if (typeof body?.current !== "string" || body.current.length > 512 || !(await accounts.authenticate(owner.username, body.current))) {
+          throw new RequestError(403, owner.bootstrap ? "首次设置码错误" : "原管理员密码错误");
+        }
+        const covers = service.database().prepare("SELECT cover_file FROM books WHERE deleted_at IS NULL AND cover_file <> '' LIMIT 8")
+          .pluck().all() as string[];
+        for (const file of covers) {
+          const asset = openAsset(paths.coverDir, Buffer.from(file).toString("base64url"));
+          if (asset && asset.bytes.length <= 384 * 1024) return `data:${asset.type};base64,${asset.bytes.toString("base64")}`;
+        }
+        return null;
+      });
+    },
+    async complete(req) {
+      await authenticateRequest(req, "setup", 6, async () => {
+        const value = await bodyJson(req) as { current?: unknown; username?: unknown; nickname?: unknown; password?: unknown;
+          library?: unknown; layout?: unknown } | null;
+        if (typeof value?.current !== "string" || value.current.length > 512 || typeof value.username !== "string" ||
+            typeof value.nickname !== "string" || typeof value.password !== "string" || typeof value.library !== "string" ||
+            (value.layout !== "grid" && value.layout !== "table") || !value.library.trim()) {
+          throw new RequestError(400, "请填写完整的初始化设置");
+        }
+        const settings: LibrarySetup = { name: text(value.library.trim(), 100), layout: value.layout };
+        await accounts.initialize(value.current, value.username, value.nickname, value.password, settings);
+      });
+    }
   });
   const maintenance = setInterval(() => {
     const now = Date.now();
@@ -214,28 +237,21 @@ async function start(): Promise<void> {
       return json(res, 200, { status: "ok" });
     }
     if (await web.handle(req, res, route)) return;
-    if (method === "POST" && route === "/register") {
-      if (!registrationOpen()) throw new RequestError(403, "当前服务未开放注册");
-      await authenticateRequest(req, "register", 6, async () => {
-        const supplied = await credentials(req);
-        await accounts.register(supplied.username.trim(), supplied.password);
-      });
-      return json(res, 201, { ok: true });
-    }
     if (method === "GET" && route === NAS_API_PATH) {
       return json(res, 200, { version: NAS_API_VERSION });
     }
     if (method === "POST" && route === NAS_API_PATH + "/session") {
       const account = await authenticate(req);
-      const context = await contextFor(account);
       if (!accounts.isCurrent(account)) throw new RequestError(401, "账号已变化，请重新登录");
       if (sessions.size >= 128) throw new RequestError(429, "会话过多，请退出其他会话后重试");
       const token = randomBytes(32).toString("base64url");
       sessions.set(hash(token).toString("hex"), {
-        accountId: account.id, context, expiry: Date.now() + SESSION_TTL,
-        commands: context.service.createSession(account.id === accounts.owner().id)
+        accountId: account.id, expiry: Date.now() + SESSION_TTL,
+        commands: service.createSession({ accountId: account.id, grants: accountGrants(account), admin: account.role === "admin" })
       });
-      return json(res, 200, { token, library: { id: accounts.libraryId(account), name: context.name, readOnly: false } });
+      return json(res, 200, { token, library: { id: accounts.libraryId(account), ...activeLibrary(), readOnly: false },
+        profile: accounts.profile(account), grants: accountGrants(account), admin: account.role === "admin",
+        owner: account.id === accounts.owner().id, appearance: account.appearance });
     }
     if (!route.startsWith(NAS_API_PATH + "/")) missing();
     const header = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.headers.authorization || "");
@@ -262,28 +278,70 @@ async function start(): Promise<void> {
       });
       return json(res, 200, { ok: true });
     }
+    if (route === NAS_API_PATH + "/account/profile" && (method === "GET" || method === "POST")) {
+      if (method === "GET") return json(res, 200, accounts.profile(accounts.get(peer.accountId)!));
+      const patch = await bodyJson(req, AVATAR_LIMIT + BODY_LIMIT) as NasProfilePatch;
+      if (!sessions.has(session)) throw new RequestError(401, "请登录书库");
+      return json(res, 200, accounts.updateProfile(peer.accountId, patch));
+    }
+    if (route === NAS_API_PATH + "/account/appearance" && method === "POST") {
+      const value = await bodyJson(req);
+      if (!sessions.has(session)) throw new RequestError(401, "请登录书库");
+      accounts.saveAppearance(peer.accountId, value);
+      return json(res, 200, { ok: true });
+    }
+    if (route === NAS_API_PATH + "/skins" && method === "GET") {
+      return json(res, 200, { ...listInstalledSkins(configRoot), dir: "/config/skins" });
+    }
+    if ((route === NAS_API_PATH + "/skins" || route === NAS_API_PATH + "/skins/remove") && method === "POST") {
+      if (accounts.get(peer.accountId)?.role !== "admin") throw new RequestError(403, "只有管理员可以管理 NAS 皮肤包");
+      const value = await bodyJson(req, route.endsWith("/remove") ? BODY_LIMIT : 6 * 1024 * 1024) as
+        { id?: string; files?: unknown; overwrite?: boolean } | null;
+      if (!sessions.has(session)) throw new RequestError(401, "请登录书库");
+      if (route.endsWith("/remove")) return json(res, 200, uninstallSkin(configRoot, typeof value?.id === "string" ? value.id : ""));
+      return json(res, 200, installSkinUpload(configRoot, value?.files, value?.overwrite === true));
+    }
     if (method === "POST" && route === NAS_API_PATH + "/commands") {
       const body = await bodyJson(req, COMMAND_LIMIT);
       if (!sessions.has(session)) throw new RequestError(401, "请登录书库");
       return json(res, 200, await peer.commands.call(body));
     }
-    if (method === "POST" && route.startsWith(NAS_API_PATH + "/sync/")) {
-      const body = await bodyJson(req, Math.ceil(SYNC_CHUNK / 3) * 4 + BODY_LIMIT);
-      if (!sessions.has(session)) throw new RequestError(401, "请登录书库");
-      return json(res, 200, await peer.context.sync.request(session, route.slice((NAS_API_PATH + "/sync/").length), body));
+    if (route === NAS_API_PATH + "/reading" && (method === "GET" || method === "POST")) {
+      if (method === "GET") {
+        const records = listReading(service.database(), peer.accountId);
+        const bookIds = service.database().prepare("SELECT id FROM books").pluck().all();
+        return json(res, 200, { records, bookIds, revision: readingRevision(records), generation: service.readingGeneration(peer.accountId) });
+      }
+      const value = await bodyJson(req, 12 * 1024 * 1024) as { expected?: unknown; records?: unknown } | null;
+      const changes = parseReadingRecords(value?.records);
+      const records = await service.mutate((db) => {
+        const account = accounts.get(peer.accountId);
+        if (!sessions.has(session) || !account) throw new RequestError(401, "请登录书库");
+        if (!accountGrants(account).reading) throw new RequestError(403, "当前账号没有修改阅读记录的权限");
+        const previous = listReading(db, account.id);
+        if (value?.expected !== readingRevision(previous)) throw new RequestError(409, "NAS 阅读记录已变化，请重新同步");
+        const available = db.prepare("SELECT 1 FROM books WHERE id = ?");
+        if (changes.some(({ bookId }) => !available.get(bookId))) throw new RequestError(409, "同步包含 NAS 上不存在的书目");
+        const dir = path.join(paths.backupDir, "reading", account.id);
+        fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+        fs.writeFileSync(path.join(dir, Date.now() + "-" + randomUUID() + ".json"), JSON.stringify(previous), { flag: "wx", mode: 0o600 });
+        db.prepare("DELETE FROM nas_reading WHERE account_id = ?").run(account.id);
+        for (const record of changes) putReading(db, account.id, record);
+        return listReading(db, account.id);
+      }, peer.accountId);
+      return json(res, 200, { records, revision: readingRevision(records), generation: service.readingGeneration(peer.accountId) });
     }
     if (method === "GET" && route === NAS_API_PATH + "/events") {
-      return json(res, 200, { events: peer.commands.events(), generation: peer.context.service.revision() });
+      return json(res, 200, { events: peer.commands.events(), generation: service.readingGeneration(peer.accountId) });
     }
     if (method !== "GET") throw new RequestError(405, "请通过书库命令接口提交修改");
     const parts = route.slice(NAS_API_PATH.length + 1).split("/").map(decodeURIComponent);
     const [resource, id, kindId] = parts;
-    const { service, paths, name } = peer.context;
-    const db = service.database();
+    const db = peer.commands.readDb();
     const fields = listFields(db);
     if (parts.length === 1) {
       switch (resource) {
-        case "library": return json(res, 200, { name, readOnly: false });
+        case "library": return json(res, 200, { ...activeLibrary(), readOnly: false });
         case "metadata": return json(res, 200, { categories: categoryTree(db), facets: facets(db), fields, views: readViews(db) });
         case "books": {
           const { query, offset, limit } = catalogQuery(url, db);
@@ -358,9 +416,7 @@ async function start(): Promise<void> {
     process.exitCode = 1;
   });
   const autoBackup = () => {
-    for (const pending of contexts.values()) {
-      void pending.then(({ service }) => service.autoBackup()).catch(() => console.error("自动备份失败"));
-    }
+    void service.autoBackup().catch(() => console.error("自动备份失败"));
   };
   const backupTimer = setInterval(autoBackup, 24 * 60 * 60 * 1000);
   backupTimer.unref();
@@ -368,16 +424,9 @@ async function start(): Promise<void> {
     console.log("书库服务已就绪，容器端口 " + port);
     autoBackup();
   });
-  async function closeContext({ service, sync }: Context): Promise<void> {
-    try { await service.shutdown(); }
-    finally {
-      try { sync.close(); }
-      finally { service.database().close(); }
-    }
-  }
   async function shutdown(): Promise<void> {
-    const results = await Promise.allSettled([...contexts.values()].map((pending) => pending.then(closeContext)));
-    if (results.some((result) => result.status === "rejected")) process.exitCode = 1;
+    try { await service.shutdown(); service.database().close(); }
+    catch { process.exitCode = 1; }
   }
   function stop(): void {
     clearInterval(maintenance);

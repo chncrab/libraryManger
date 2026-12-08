@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { spawn, spawnSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
 
 const require = createRequire(import.meta.url);
 const root = fs.realpathSync(fileURLToPath(new URL("../", import.meta.url)));
@@ -85,7 +86,7 @@ function evaluate(fn, ...args) {
 async function click(label, scope = "body") {
   const clicked = await evaluate((text, selector) => {
     const button = [...document.querySelectorAll(selector + " button")]
-      .find((item) => item.textContent.trim() === text && !item.disabled);
+      .find((item) => (item.textContent.trim() === text || item.getAttribute("aria-label") === text) && !item.disabled);
     button?.click();
     return !!button;
   }, label, scope);
@@ -151,13 +152,15 @@ try {
   assert.equal(await evaluate(() => [...document.querySelectorAll(".topbar button")]
     .filter((item) => item.textContent.trim() === "刷新").length), 1);
   assert.equal(await has(".topbar", "退出 NAS"), false);
-  assert.ok(await evaluate(() => document.querySelector(".topbar > .nas-account-trigger")?.previousElementSibling?.textContent.includes("更多")));
-  await evaluate(() => document.querySelector(".nas-account-trigger")?.click());
-  await until("Account menu did not show endpoint", () => has("#nas-account-panel", new URL(server).origin));
-  assert.ok(await has("#nas-account-panel", "修改密码"));
+  assert.equal(await evaluate(() => document.querySelectorAll('.topbar button[aria-label="更多"]').length), 1);
+  await evaluate(() => document.querySelector(".nas-more-trigger")?.click());
+  await click("合成管理员", "#nas-account-panel");
   assert.ok(await has("#nas-account-panel", "切换账号"));
   assert.ok(await has("#nas-account-panel", "退出账号"));
-  await evaluate(() => document.querySelector(".nas-account-trigger")?.click());
+  await click("管理账号", "#nas-account-panel");
+  await until("Account menu did not show endpoint", () => has("#nas-account-panel", new URL(server).origin));
+  assert.ok(await has("#nas-account-panel", "修改密码"));
+  await evaluate(() => document.querySelector(".nas-more-trigger")?.click());
   phase = "封面加载";
   const cover = await evaluate(async () => {
     const { book } = await window.api.getBook("demo-winter");
@@ -218,30 +221,15 @@ try {
   await launch();
   await until("The application did not reopen the remembered NAS", () => has(".body", "冬夜列车"));
   assert.equal(await evaluate(async () => (await window.nasApi.current())?.address), new URL(server).origin);
-  const menu = await evaluate(() => {
-    const button = [...document.querySelectorAll(".topbar button")].find((item) => item.textContent.includes("更多"));
-    button?.click();
-    return !!button;
-  });
-  assert.ok(menu);
-  await until("Exit NAS must be an item in the main More menu", () =>
-    evaluate(() => [...document.querySelectorAll(".ctx:not(.ctx-sub) .ctx-i")]
-      .some((item) => item.textContent.trim() === "退出 NAS"))
-  );
-  assert.ok(await has(".ctx:not(.ctx-sub)", "同步"));
-  for (const hidden of ["切换书库", "目录与路径", "备份与迁移"]) assert.equal(await has(".ctx:not(.ctx-sub)", hidden), false);
-  await evaluate(() => {
-    const item = [...document.querySelectorAll(".ctx:not(.ctx-sub) .ctx-i")].find((entry) => entry.textContent.includes("同步"));
-    item?.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
-  });
-  for (const label of ["自动同步（根据时间戳）", "本地同步到 NAS", "NAS 同步到本地"]) {
-    await until("Missing sync option " + label, () => has(".ctx-sub", label));
+  await evaluate(() => document.querySelector(".nas-more-trigger")?.click());
+  for (const hidden of ["切换书库", "目录与路径"]) assert.equal(await has("#nas-account-panel", hidden), false);
+  await click("合成管理员", "#nas-account-panel");
+  await evaluate(() => document.querySelector('#nas-account-panel button[title="同步"]')?.click());
+  for (const label of ["自动同步", "本地同步到 NAS", "NAS 同步到本地"]) {
+    await until("Missing sync option " + label, () => has("#nas-account-panel", label));
   }
-  assert.ok(await evaluate(() => {
-    const item = [...document.querySelectorAll(".ctx:not(.ctx-sub) .ctx-i")].find((entry) => entry.textContent.trim() === "退出 NAS");
-    if (item) setTimeout(() => item.click(), 50);
-    return !!item;
-  }));
+  await evaluate(() => document.querySelector('#nas-account-panel button[aria-label="返回"]')?.click());
+  await click("退出账号", "#nas-account-panel");
   await until("Logout did not return to local library", () => has(".gate", "选择书库文件夹"));
   assert.equal(await evaluate(async () => await window.nasApi.current()), null);
   assert.equal(remembered().resume, false);
@@ -266,57 +254,65 @@ try {
   }, server, username);
   assert.deepEqual(reuse, { rejectedOtherAccount: true, reusedPassword: true });
 
-  phase = "注册并登录同步账号";
+  phase = "创建并登录读者账号";
   const personal = "desktop-" + randomUUID().slice(0, 8);
   const firstPassword = "desktop-synthetic-password";
   const secondPassword = "desktop-updated-password";
-  const registration = await fetch(server + "/register", { method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ username: personal, password: firstPassword }) });
+  const headers = { "content-type": "application/json", origin: new URL(server).origin };
+  const webSession = await fetch(server + "/web/session", { method: "POST", headers, body: JSON.stringify({ username, password }) });
+  assert.equal(webSession.status, 200);
+  const cookie = webSession.headers.get("set-cookie").split(";", 1)[0];
+  const registration = await fetch(server + "/web/accounts", { method: "POST", headers: { ...headers, cookie },
+    body: JSON.stringify({ username: personal, nickname: "桌面烟测读者", password: firstPassword }) });
   assert.equal(registration.status, 201);
+  const sqlite = new DatabaseSync(path.join(localLibrary, "library.db"));
+  sqlite.prepare("INSERT INTO books(id,title,created_at,updated_at) VALUES(?, ?, ?, ?)").run("demo-winter", "冬夜列车", "2026-01-01", "2026-01-01");
+  sqlite.close();
   await evaluate(() => window.location.reload());
-  await until("Local library did not show its blue account ring", () => evaluate(() => !!document.querySelector('.nas-account-trigger[data-status="local"]')));
-  await evaluate(() => document.querySelector(".nas-account-trigger")?.click());
+  await until("Local library did not show More", () => evaluate(() => !!document.querySelector('.nas-more-trigger')));
+  await evaluate(() => document.querySelector(".nas-more-trigger")?.click());
   await click("连接账号", "#nas-account-panel");
   await until("Account switch form was unavailable", () => has(".nas-connect", "已保存的账号"));
   assert.ok(await filled('input[name="address"]', new URL(server).host));
   assert.ok(await filled('input[name="username"]', personal));
   assert.ok(await filled('input[name="password"]', firstPassword));
   await click("登录", ".nas-connect");
-  await until("Registered account did not enter the original library", () => evaluate(() => !!document.querySelector('.nas-account-trigger[data-status="connected"]')));
+  await until("New reader did not enter the shared library", () => has(".body", "冬夜列车"));
+  assert.equal(await evaluate(async () => (await window.api.getBook("demo-winter")).book.readDate), "");
+  assert.equal(await evaluate(async () => (await window.nasApi.current()).profile.nickname), "桌面烟测读者");
 
   phase = "推送与拉取";
+  const initial = await evaluate(async () => window.nasApi.sync("auto"));
+  assert.ok(initial.ok && initial.value.synced, JSON.stringify(initial));
+  const caches = path.join(profile, "nas-libraries");
+  const copy = path.join(caches, fs.readdirSync(caches)[0], "library.db");
+  const localDate = (next) => {
+    const db = new DatabaseSync(copy);
+    try {
+      if (next) db.prepare("UPDATE books SET is_read = 1, read_date = ? WHERE id = ?").run(next, "demo-winter");
+      return db.prepare("SELECT read_date FROM books WHERE id = ?").get("demo-winter").read_date;
+    } finally { db.close(); }
+  };
+  localDate("2026-05-01");
   const pushed = await evaluate(async () => window.nasApi.sync("auto"));
   assert.ok(pushed.ok && pushed.value.synced && pushed.value.changedNas, JSON.stringify(pushed));
-  await until("Sync never turned its ring green", () => evaluate(() => !!document.querySelector('.nas-account-trigger[data-status="synced"]')));
-  const localId = await evaluate(async () => (await window.api.listBooks({ q: "本机烟测已保存" })).rows[0]?.id);
-  assert.ok(localId);
-  assert.equal(await evaluate(async (id) => (await window.api.updateBook(id, { title: "NAS 自动同步回本地" })).title, localId), "NAS 自动同步回本地");
+  await evaluate(async () => window.api.updateBook("demo-winter", { readDate: "2026-05-02" }));
   const pulled = await evaluate(async () => window.nasApi.sync("auto"));
   assert.ok(pulled.ok && pulled.value.synced && !pulled.value.changedNas, JSON.stringify(pulled));
+  assert.equal(localDate(), "2026-05-02");
   const changedPassword = await evaluate(async (current, next) => window.nasApi.changePassword(current, next), firstPassword, secondPassword);
   assert.deepEqual(changedPassword, { ok: true, value: {} });
   assert.equal(remembered().others.some((entry) => entry.username === username), true);
-  await evaluate(() => document.querySelector(".nas-account-trigger")?.click());
-  await click("退出账号", "#nas-account-panel");
-  await until("Pulled local library did not open", () => has(".body", "NAS 自动同步回本地"));
   phase = "双边冲突";
-  assert.equal(await evaluate(async (id) => (await window.api.updateBook(id, { title: "双边冲突时保留本地" })).title, localId), "双边冲突时保留本地");
-  const conflict = await evaluate(async (address, account, id) => {
-    const result = await window.nasApi.login(address, account, "");
-    if (!result.ok) return result;
-    await window.api.updateBook(id, { title: "双边冲突时保留 NAS" });
-    const sync = await window.nasApi.sync("auto");
-    const remoteTitle = (await window.api.getBook(id)).book.title;
-    await window.nasApi.logout();
-    const localTitle = (await window.api.getBook(id)).book.title;
-    return { sync, remoteTitle, localTitle };
-  }, server, personal, localId);
-  assert.match(conflict.sync?.value?.message ?? JSON.stringify(conflict), /本地和 NAS 都有改动/);
-  assert.equal(conflict.sync.value.synced, false);
-  assert.equal(conflict.localTitle, "双边冲突时保留本地");
-  assert.equal(conflict.remoteTitle, "双边冲突时保留 NAS");
-  assert.ok(fs.readdirSync(path.join(localLibrary, "backups")).some((name) => name.endsWith(".booklib-sync")));
-  console.log("Windows NAS 冒烟通过：账号入口和状态、NAS 读写、加密密码、启动恢复、同步推送与拉取、冲突保留");
+  localDate("2026-05-03");
+  await evaluate(async () => window.api.updateBook("demo-winter", { readDate: "2026-05-04" }));
+  const conflict = await evaluate(async () => window.nasApi.sync("auto"));
+  assert.ok(conflict.ok && !conflict.value.synced, JSON.stringify(conflict));
+  assert.match(conflict.value.message, /保留双方/);
+  assert.equal(localDate(), "2026-05-03");
+  assert.equal(await evaluate(async () => (await window.api.getBook("demo-winter")).book.readDate), "2026-05-04");
+  assert.ok(fs.readdirSync(path.join(path.dirname(copy), "backups", "reading")).length);
+  console.log("Windows NAS 冒烟通过：两级账号菜单、书库读写、自动重连、个人同步和冲突保留");
 } catch (error) {
   console.error("Windows 测试阶段：" + phase + "\n" + logs);
   throw error;

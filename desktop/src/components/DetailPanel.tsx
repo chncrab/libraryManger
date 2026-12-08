@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import api, { coverUrl } from "../api";
 import type { BookPatch, BookRow, CatNode, FieldDef } from "../../shared/types";
 import { gradeIcon } from "./GridView";
-import { FieldEditor, patchOf, valuesOf } from "./FieldRenderer";
+import { FieldCell, FieldEditor, patchOf, valuesOf } from "./FieldRenderer";
 import CoverSearch from "./CoverSearch";
 import CoverViewer from "./CoverViewer";
 import Confirm from "./Confirm";
@@ -19,6 +19,8 @@ interface Props {
   cats: CatNode[];
   onClose: () => void;
   onSaved: () => void;
+  canMaintain?: boolean;
+  canEditField?: (field: FieldDef) => boolean;
 }
 
 interface Loaded {
@@ -27,7 +29,7 @@ interface Loaded {
 }
 
 /* 详情是右侧抽屉，点外侧遮罩或按 Esc 收起，和 demo 一致；字段全部可直接改，改完自动落库 */
-export default function DetailPanel({ id, fields, cats, onClose, onSaved }: Props) {
+export default function DetailPanel({ id, fields, cats, onClose, onSaved, canMaintain = true, canEditField }: Props) {
   const [data, setData] = useState<Loaded | null>(null);
   /* 大图开着的时候，Esc 先收大图，别把整个抽屉一起收掉 */
   const [coverOpen, setCoverOpen] = useState(false);
@@ -78,6 +80,8 @@ export default function DetailPanel({ id, fields, cats, onClose, onSaved }: Prop
             setCoverOpen={setCoverOpen}
             onClose={onClose}
             onSaved={onSaved}
+            canMaintain={canMaintain}
+            canEditField={canEditField}
             onPatched={(nb) => setData((d) => (d?.book.id === nb.id ? { ...d, book: nb } : d))}
           />
         ) : null}
@@ -94,7 +98,9 @@ function Body({
   setCoverOpen,
   onClose,
   onSaved,
-  onPatched
+  onPatched,
+  canMaintain,
+  canEditField
 }: {
   data: Loaded;
   fields: FieldDef[];
@@ -104,6 +110,8 @@ function Body({
   onClose: () => void;
   onSaved: () => void;
   onPatched: (b: BookRow) => void;
+  canMaintain: boolean;
+  canEditField?: (field: FieldDef) => boolean;
 }) {
   const b = data.book;
   const [editingTag, setEditingTag] = useState<CatNode | null>(null);
@@ -180,7 +188,10 @@ function Body({
   const row = (key: string) => {
     const field = byKey.get(key);
     const body = () => {
-      if (!field) return <SeriesNameField book={b} onPatched={onPatched} onSaved={onSaved} flash={flash} />;
+      if (!field) return canMaintain ? <SeriesNameField book={b} onPatched={onPatched} onSaved={onSaved} flash={flash} /> :
+        <span>{b.seriesOriginal || "—"}</span>;
+      if (canEditField && !canEditField(field)) return <FieldCell field={field} row={b} pickAll={cats}
+        readOnly editing={false} onPatch={() => undefined} onDismiss={() => undefined} />;
       if (field.patchKey !== "categories") return editor(field);
       return (
         <div onContextMenu={(e) => {
@@ -245,7 +256,7 @@ function Body({
       </div>
       <div className="db">
         <div className="dtop">
-          <div className="dcwrap" onContextMenu={(event) => {
+          <div className="dcwrap" onContextMenu={!canMaintain ? undefined : (event) => {
             event.preventDefault();
             setCoverMenu({ x: event.clientX, y: event.clientY });
           }}>

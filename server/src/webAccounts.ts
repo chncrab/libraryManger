@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import type { AccountPermissions, openAccounts } from "./accounts";
+import { AVATAR_LIMIT, type AccountPermissions, type openAccounts } from "./accounts";
+import { NAS_GRANTS, type NasGrants, type NasProfilePatch } from "../../desktop/shared/nas";
 import { bodyJson, json, SESSION_TTL } from "./http";
 import { CommandError } from "./requestError";
 import { accountPage, accountScript, accountStyles } from "./webPage";
@@ -28,11 +29,17 @@ function permissions(value: unknown): AccountPermissions {
   if ((fields?.role !== "admin" && fields?.role !== "member") || typeof fields.enabled !== "boolean") {
     throw new CommandError(400, "角色或登录状态无效");
   }
-  return { role: fields.role, enabled: fields.enabled };
+  const grants = fields.grants;
+  if (!grants || NAS_GRANTS.some((key) => typeof grants[key] !== "boolean")) throw new CommandError(400, "权限格式无效");
+  return { role: fields.role, enabled: fields.enabled, grants: Object.fromEntries(NAS_GRANTS.map((key) => [key, grants[key]])) as NasGrants };
 }
 
 export function createWebAccounts(accounts: Accounts, authenticate: (req: IncomingMessage) => Promise<Account>,
-  registrationOpen: () => boolean, changed: (accountId: string, removed: boolean) => void) {
+  changed: (accountId: string, removed: boolean) => Promise<void>, setup: {
+    info(): { upgrade: boolean; username: string; nickname: string; library: string; books: number; readings: number } | null;
+    preview(req: IncomingMessage): Promise<string | null>;
+    complete(req: IncomingMessage): Promise<void>;
+  }) {
   const sessions = new Map<string, Session>();
   const cookie = "booklib_web_" + digest(accounts.libraryId(accounts.owner())).slice(0, 12);
   function sessionKey(req: IncomingMessage): string {
@@ -80,10 +87,10 @@ export function createWebAccounts(accounts: Accounts, authenticate: (req: Incomi
     prune,
     async handle(req: IncomingMessage, res: ServerResponse, route: string): Promise<boolean> {
       if (req.method === "GET") {
-        if (route === "/" || route === "/register" || route === "/admin") {
+        if (route === "/" || route === "/register" || route === "/admin" || route === "/setup") {
           res.writeHead(200, {
             "content-type": "text/html; charset=utf-8",
-            "content-security-policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'",
+            "content-security-policy": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'",
             "referrer-policy": "same-origin"
           }).end(accountPage);
           return true;
@@ -96,10 +103,23 @@ export function createWebAccounts(accounts: Accounts, authenticate: (req: Incomi
         }
       }
       if (!route.startsWith("/web/")) return false;
+      if (route === "/web/setup/preview" && req.method === "POST") {
+        webOrigin(req);
+        json(res, 200, { cover: await setup.preview(req) });
+        return true;
+      }
+      if (route === "/web/setup") {
+        if (req.method === "GET") { json(res, 200, { setup: setup.info() }); return true; }
+        if (req.method !== "POST") throw new CommandError(405, "不支持这个请求方法");
+        webOrigin(req);
+        await setup.complete(req);
+        json(res, 200, { ok: true });
+        return true;
+      }
       if (route === "/web/session") {
         if (req.method === "GET") {
           const account = current(req);
-          json(res, 200, { account: account ? accounts.view(account) : null, registrationOpen: registrationOpen() });
+          json(res, 200, { account: account ? accounts.view(account) : null });
           return true;
         }
         if (req.method === "POST") {
@@ -124,9 +144,42 @@ export function createWebAccounts(accounts: Accounts, authenticate: (req: Incomi
         }
         throw new CommandError(405, "不支持这个请求方法");
       }
+      if (route === "/web/profile") {
+        const account = current(req);
+        if (!account) throw new CommandError(401, "请先登录");
+        if (req.method === "GET") { json(res, 200, accounts.profile(account)); return true; }
+        if (req.method !== "PATCH") throw new CommandError(405, "不支持这个请求方法");
+        webOrigin(req);
+        const patch = await bodyJson(req, AVATAR_LIMIT + 4096) as NasProfilePatch;
+        if (current(req)?.id !== account.id) throw new CommandError(401, "请重新登录");
+        json(res, 200, accounts.updateProfile(account.id, patch));
+        return true;
+      }
       if (route === "/web/accounts" && req.method === "GET") {
         admin(req);
         json(res, 200, { accounts: accounts.list() });
+        return true;
+      }
+      if (route === "/web/accounts" && req.method === "POST") {
+        webOrigin(req);
+        const actor = admin(req);
+        const value = await bodyJson(req) as { username?: unknown; nickname?: unknown; password?: unknown } | null;
+        if (typeof value?.username !== "string" || typeof value.nickname !== "string" || typeof value.password !== "string") {
+          throw new CommandError(400, "请填写账号、昵称和密码");
+        }
+        if (admin(req).id !== actor.id) throw new CommandError(401, "请重新登录");
+        await accounts.register(value.username, value.password, value.nickname, actor.id);
+        json(res, 201, { ok: true });
+        return true;
+      }
+      const avatarId = /^\/web\/accounts\/(owner|[a-f0-9-]{36})\/avatar$/.exec(route)?.[1];
+      if (avatarId && req.method === "GET") {
+        admin(req);
+        const profile = accounts.get(avatarId);
+        const stored = profile && accounts.profile(profile).avatar;
+        const match = stored && /^data:(image\/(?:png|jpeg|gif|webp|bmp));base64,([A-Za-z0-9+/]+=*)$/.exec(stored);
+        if (!match) throw new CommandError(404, "没有头像");
+        res.writeHead(200, { "content-type": match[1] }).end(Buffer.from(match[2], "base64"));
         return true;
       }
       const id = /^\/web\/accounts\/(owner|[a-f0-9-]{36})$/.exec(route)?.[1];
@@ -140,7 +193,7 @@ export function createWebAccounts(accounts: Accounts, authenticate: (req: Incomi
         if (admin(req).id !== actor.id) throw new CommandError(401, "请重新登录");
         if (accounts.setPermissions(actor.id, id, updated, expected)) {
           revoke(id);
-          changed(id, false);
+          await changed(id, false);
         }
         json(res, 200, { ok: true });
         return true;
@@ -148,7 +201,7 @@ export function createWebAccounts(accounts: Accounts, authenticate: (req: Incomi
       if (req.method === "DELETE") {
         accounts.remove(actor.id, id);
         revoke(id);
-        changed(id, true);
+        await changed(id, true);
         json(res, 200, { ok: true });
         return true;
       }

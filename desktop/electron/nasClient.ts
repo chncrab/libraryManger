@@ -2,11 +2,11 @@ import { app, ipcMain, type IpcMainInvokeEvent, type WebContents } from "electro
 import { createHash, randomUUID } from "node:crypto";
 import { isIP } from "node:net";
 import { NAS_API_PATH, NAS_API_VERSION } from "../shared/nas";
-import type { NasConnection, NasResult, NasStatus, NasSyncDirection, NasSyncResult } from "../shared/nas";
-import type { SyncOutcome } from "./nasSync";
+import type { NasAppearance, NasConnection, NasProfile, NasProfilePatch, NasResult, NasStatus, NasSyncDirection, NasSyncResult } from "../shared/nas";
+import { lastReadingSync, type SyncOutcome } from "./nasSync";
 import { SyncError } from "./services/syncSnapshot";
 import { NAS_READ_COMMANDS, type NasEvent } from "../shared/nasCommands";
-import { disableNasResume, nasLoginPassword, readNasLogin, rememberNasLogin, savedNasAccounts } from "./nasCredentials";
+import { disableNasResume, nasLoginPassword, readNasLogin, rememberNasLogin, rememberNasNickname, savedNasAccounts } from "./nasCredentials";
 
 type FailureCode = Extract<NasResult<unknown>, { ok: false }>["code"];
 
@@ -231,13 +231,16 @@ async function connectNas(window: WebContents, origin: string, username: string,
       body: JSON.stringify({ username, password })
     }, controller.signal);
     if (response.status === 401) throw new NasFailure("auth", "账号或密码错误，请重新输入密码");
-    const data = await jsonResponse<{ token?: string; library?: { id?: string; name: string; readOnly: boolean } }>(response);
+    const data = await jsonResponse<{ token?: string; library?: Pick<NasConnection, "id" | "name" | "readOnly" | "layout"> } &
+      Pick<NasConnection, "profile" | "grants" | "admin" | "owner" | "appearance">>(response);
     if (data?.library?.readOnly !== false || typeof data.library.name !== "string" ||
         typeof data.token !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(data.token)) {
       throw new NasFailure("version", "服务端未返回有效的读写书库会话");
     }
     if (controller.signal.aborted) throw new NasFailure("connection", "连接已取消");
-    const details = { address: origin, username, id: data.library.id, name: data.library.name, readOnly: false };
+    const details: NasConnection = { ...data.library, address: origin, username,
+      profile: data.profile, grants: data.grants, admin: data.admin, owner: data.owner, appearance: data.appearance };
+    details.lastSyncedAt = lastReadingSync(details);
     void revoke(resetSession(false));
     session = { origin, token: data.token, controller, details, window, books: new Map(), online: true, syncing: false, synced: false };
     selected = true;
@@ -390,7 +393,8 @@ function readPath(operation: string, value: unknown): string {
 }
 
 export function registerNasIpc(ownsWindow: (event: IpcMainInvokeEvent) => boolean,
-  synchronize: (account: NasConnection, direction: NasSyncDirection) => Promise<SyncOutcome>): void {
+  synchronize: (account: NasConnection, direction: NasSyncDirection) => Promise<SyncOutcome>,
+  openOffline: (account: NasConnection) => Promise<void>): void {
   function allow(event: IpcMainInvokeEvent): boolean {
     return ownsWindow(event) && event.senderFrame?.parent === null;
   }
@@ -420,7 +424,7 @@ export function registerNasIpc(ownsWindow: (event: IpcMainInvokeEvent) => boolea
       const secret = password || savedPassword(origin, username);
       const connection = await connectNas(event.sender, origin, username, secret);
       try {
-        rememberNasLogin(origin, username, secret);
+        rememberNasLogin(origin, username, secret, connection.profile?.nickname);
       } catch {
         try { disableNasResume(); } catch { /* 存储暂时不可写 */ }
         return { ...connection, notice: "已连接 NAS。无法保存加密密码，下次请手动登录。" };
@@ -450,6 +454,7 @@ export function registerNasIpc(ownsWindow: (event: IpcMainInvokeEvent) => boolea
       current.syncGeneration = generation;
       current.synced = value.synced && (generation === undefined || (current.observedGeneration ?? 0) <= generation);
       if (value.changedNas) current.books.clear();
+      if (value.syncedAt) current.details.lastSyncedAt = value.syncedAt;
       return value;
     } catch (error) {
       current.synced = false;
@@ -469,12 +474,44 @@ export function registerNasIpc(ownsWindow: (event: IpcMainInvokeEvent) => boolea
     }
     await nasSessionRequest<{ ok: true }>("/account/password", { current: old, next });
     if (session !== current) return {};
-    try { rememberNasLogin(current.origin, current.details.username, next); }
+    try { rememberNasLogin(current.origin, current.details.username, next, current.details.profile?.nickname); }
     catch {
       try { disableNasResume(); } catch { /* 加密存储不可写 */ }
       return { notice: "密码已修改。本机未能更新保存的密码，请在下次登录时输入新密码。" };
     }
     return {};
+  }));
+  async function loadProfile(patch?: NasProfilePatch): Promise<NasProfile> {
+    const current = session;
+    if (!current) throw new NasFailure("auth", "请先登录 NAS");
+    const profile = await nasSessionRequest<NasProfile>("/account/profile", patch);
+    const changed = profile.nickname !== current.details.profile?.nickname;
+    current.details.profile = profile;
+    try { if (changed) rememberNasNickname(current.origin, current.details.username, profile.nickname); }
+    catch { /* Existing saved login can still reconnect. */ }
+    return profile;
+  }
+  ipcMain.handle("nas:getProfile", (event) => result(event, () => loadProfile()));
+  ipcMain.handle("nas:updateProfile", (event, patch: NasProfilePatch) => result(event, () => {
+    if (!patch || typeof patch !== "object" || (typeof patch.avatar === "string" && patch.avatar.length > 640 * 1024)) {
+      throw new NasFailure("request", "请选择小于 480 KB 的头像图片");
+    }
+    return loadProfile(patch);
+  }));
+  ipcMain.handle("nas:saveAppearance", (event, appearance: NasAppearance) => result(event, async () => {
+    const current = session;
+    if (!current) throw new NasFailure("auth", "请先登录 NAS");
+    const saved = await nasSessionRequest<{ ok: true }>("/account/appearance", appearance);
+    current.details.appearance = appearance;
+    return saved;
+  }));
+  ipcMain.handle("nas:openOffline", (event) => result(event, async (): Promise<true> => {
+    const current = session;
+    if (!current || current.syncing || current.online) throw new NasFailure("request", "请在断线后打开本地副本");
+    await openOffline(current.details);
+    if (session !== current) throw new NasFailure("connection", "NAS 账号已切换");
+    await disconnectNas();
+    return true;
   }));
   ipcMain.handle("nas:read", (event, operation: string, args: unknown) => result(event, async () => {
     const current = session;

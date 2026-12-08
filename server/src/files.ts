@@ -63,7 +63,8 @@ function cloneFiles(from: string, to: string): void {
   }
 }
 
-export function libraryFiles(D: () => DB, paths: LibraryPaths, notify: (event: string) => void, lifecycle: {
+export function libraryFiles(D: () => DB, paths: LibraryPaths, configRoot: string, notify: (event: string) => void, lifecycle: {
+  beforeReplace(): void;
   flush: () => void;
   replace: (db: DB) => void;
 }) {
@@ -87,19 +88,38 @@ export function libraryFiles(D: () => DB, paths: LibraryPaths, notify: (event: s
     fs.rmSync(item.dir, { recursive: true, force: true });
   }
 
-  async function exportFiles(scope: "reviews" | "library" | "backup", backupRef?: string) {
+  async function exportFiles(scope: "reviews" | "library" | "backup" | "installation", backupRef?: string) {
     if (transfers.size >= 6) throw new CommandError(429, "有太多导出正在进行");
     const dir = temporary();
     try {
       let result = null;
       if (scope === "reviews") {
         result = exportFileReviews(D(), paths.reviewDir, dir);
-      } else if (scope === "library") {
+      } else if (scope === "library" || scope === "installation") {
         lifecycle.flush();
-        await D().backup(path.join(dir, "library.db"));
-        fs.copyFileSync(paths.markFile, path.join(dir, ".booklib.json"));
-        cloneFiles(paths.reviewDir, path.join(dir, "reviews"));
-        cloneFiles(paths.coverDir, path.join(dir, "covers"));
+        const full = scope === "installation";
+        const data = full ? path.join(dir, "library") : dir;
+        fs.mkdirSync(data, { recursive: true });
+        await D().backup(path.join(data, "library.db"));
+        fs.copyFileSync(paths.markFile, path.join(data, ".booklib.json"));
+        cloneFiles(paths.reviewDir, path.join(data, "reviews"));
+        cloneFiles(paths.coverDir, path.join(data, "covers"));
+        if (full) {
+          // The transfer manifest lists files. Preserve required directories even when empty.
+          for (const name of ["reviews", "covers"]) {
+            const folder = path.join(data, name);
+            if (!fs.readdirSync(folder).length) fs.writeFileSync(path.join(folder, ".keep"), "");
+          }
+          for (const name of [".booklib-demo", ".booklib-demo-seeded", ".booklib-config-separated"]) {
+            const marker = path.join(paths.root, name);
+            if (fs.existsSync(marker)) fs.copyFileSync(marker, path.join(data, name));
+          }
+          const config = path.join(dir, "config");
+          fs.mkdirSync(path.join(config, ".accounts"), { recursive: true, mode: 0o700 });
+          fs.copyFileSync(path.join(configRoot, ".accounts", "accounts.json"), path.join(config, ".accounts", "accounts.json"));
+          const skins = path.join(configRoot, "skins");
+          if (fs.existsSync(skins)) cloneFiles(skins, path.join(config, "skins"));
+        }
       } else if (scope === "backup") {
         const src = backupPath(backupRef);
         if (path.dirname(src) === paths.backupDir) fs.copyFileSync(src, path.join(dir, "library.db"));
@@ -253,7 +273,9 @@ export function libraryFiles(D: () => DB, paths: LibraryPaths, notify: (event: s
         } finally { check.close(); }
         const fallback = await backupReviewLibrary(D(), paths.reviewDir, paths.backupDir, "migration");
         lifecycle.flush();
-        D().close();
+        const previous = D();
+        lifecycle.beforeReplace();
+        previous.close();
         let restored: DB | undefined;
         try {
           restoreReviewLibrary(source, paths.dbFile, paths.reviewDir);

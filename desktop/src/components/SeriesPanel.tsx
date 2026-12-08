@@ -10,12 +10,13 @@ interface Props {
   onFilterSeries: (s: SeriesInfo) => void;
   /** 改完名字让外面重取系列网格与左栏分面 */
   onChanged: () => void;
+  readOnly?: boolean;
 }
 
 type NameKey = "zhName" | "name";
 
 /** 点系列卡弹这一层：列出系列里每一本，底部两个动作 */
-export default function SeriesPanel({ series, onClose, onOpenBook, onWriteReview, onFilterSeries, onChanged }: Props) {
+export default function SeriesPanel({ series, onClose, onOpenBook, onWriteReview, onFilterSeries, onChanged, readOnly = false }: Props) {
   const [info, setInfo] = useState<SeriesInfo>(series);
   const [books, setBooks] = useState<BookRow[]>([]);
   const [hasReview, setHasReview] = useState(false);
@@ -202,7 +203,7 @@ export default function SeriesPanel({ series, onClose, onOpenBook, onWriteReview
           <div className="dh">
             <div className="dht">
               <h2 className="sname">
-                {editing === "zhName" ? (
+                {readOnly ? <span className="sname-zh">{info.zhName || info.name}</span> : editing === "zhName" ? (
                   input("zhName")
                 ) : (
                   <button
@@ -213,7 +214,7 @@ export default function SeriesPanel({ series, onClose, onOpenBook, onWriteReview
                     {info.zhName || <span className="dim">添加译名</span>}
                   </button>
                 )}
-                {editing === "name" ? (
+                {readOnly ? info.zhName && <span className="sname-orig">{info.name}</span> : editing === "name" ? (
                   input("name")
                 ) : (
                   <button
@@ -257,9 +258,9 @@ export default function SeriesPanel({ series, onClose, onOpenBook, onWriteReview
           </div>
 
           <div className="sb-foot">
-            <button className="mini" onClick={() => void runAfterSave(() => onWriteReview(infoRef.current))} title={hasReview ? "去写这个系列的总评" : "为整个系列新建一篇总评"}>
+            {hasReview || !readOnly ? <button className="mini" onClick={() => void runAfterSave(() => onWriteReview(infoRef.current))} title={hasReview ? "打开这个系列的总评" : "为整个系列新建一篇总评"}>
               {hasReview ? "查看系列书评" : "写系列书评"}
-            </button>
+            </button> : null}
             <button className="mini" onClick={() => void runAfterSave(() => onFilterSeries(infoRef.current))} title="打开「全部」表格，临时只看这个系列">
               在表格中查看
             </button>

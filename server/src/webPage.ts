@@ -13,23 +13,32 @@ export const accountPage = `<!doctype html>
       <a class="wordmark" href="/">藏书库</a>
       <div id="signed-in" class="signed-in" hidden><span id="current-account"></span><button id="logout" class="secondary">退出登录</button></div>
     </header>
-    <section class="auth card" id="auth" aria-labelledby="auth-title">
+    <section class="auth card" id="setup" aria-labelledby="setup-title" hidden>
+      <h1 id="setup-title">首次设置</h1>
+      <form id="setup-form">
+        <fieldset id="setup-identity"><legend>管理员账号</legend>
+          <label><span id="setup-secret-label">首次设置码</span><input name="current" type="password" required maxlength="512"></label>
+          <label>登录账号<input name="username" autocomplete="username" required maxlength="40"></label>
+          <label>显示昵称<input name="nickname" required maxlength="48"></label>
+          <label><span id="setup-password-label">管理员密码</span><input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="512"></label>
+          <button id="setup-forward" type="button">下一步</button>
+        </fieldset>
+        <fieldset id="setup-library" hidden><legend>共享书库</legend>
+          <img class="setup-cover" id="setup-cover" alt="书库封面预览" hidden>
+          <p id="setup-preview"></p>
+          <label>书库名称<input name="library" required maxlength="100"></label>
+          <label>默认展示<select name="layout"><option value="grid">书架</option><option value="table">列表</option></select></label>
+          <div class="actions"><button id="setup-back" type="button" class="secondary">返回</button><button type="submit">完成设置</button></div>
+        </fieldset>
+      </form>
+      <p id="setup-message" class="message" role="status" hidden></p>
+    </section>
+    <section class="auth card" id="auth" aria-labelledby="auth-title" hidden>
       <h1 id="auth-title">书库账号</h1>
-      <nav class="auth-links" aria-label="账号入口">
-        <a id="login-tab" href="/" aria-current="page">登录</a>
-        <a id="register-tab" href="/register">注册</a>
-      </nav>
       <form id="login-form">
-        <label>账号<input name="username" autocomplete="username" required maxlength="100"></label>
+        <label>登录账号<input name="username" autocomplete="username" required maxlength="100"></label>
         <label>密码<input name="password" type="password" autocomplete="current-password" required maxlength="512"></label>
         <button type="submit">登录</button>
-      </form>
-      <form id="register-form" hidden>
-        <label>账号<input name="username" autocomplete="username" required maxlength="40"></label>
-        <label>密码<input name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="512" aria-describedby="password-rule"></label>
-        <small id="password-rule">密码至少 12 个字符</small>
-        <label>确认密码<input name="confirm" type="password" autocomplete="new-password" required maxlength="512"></label>
-        <button type="submit">注册</button>
       </form>
       <p id="auth-message" class="message" role="status" hidden></p>
     </section>
@@ -38,11 +47,26 @@ export const accountPage = `<!doctype html>
       <p>在 Windows 客户端输入 <strong id="server-address"></strong>，用当前账号连接书库。</p>
       <p id="member-message" class="message" role="status" hidden></p>
     </section>
+    <section class="card" id="profile" aria-labelledby="profile-title" hidden>
+      <div class="section-header"><h1 id="profile-title">我的资料</h1><img class="avatar" id="own-avatar" alt="" hidden></div>
+      <form id="profile-form">
+        <label>显示昵称<input name="nickname" required maxlength="48"></label>
+        <label>上传头像<input name="avatar" type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/bmp"></label>
+        <div class="actions"><button type="submit">保存资料</button><button type="button" id="remove-avatar" class="secondary" hidden>移除头像</button></div>
+      </form>
+      <p id="profile-message" class="message" role="status" hidden></p>
+    </section>
     <section class="card management" id="management" aria-labelledby="management-title" hidden>
       <div class="section-header"><h1 id="management-title">账号管理</h1><button id="refresh" class="secondary">刷新</button></div>
+      <form id="create-form" class="create-form">
+        <label>登录账号<input name="username" required maxlength="40" autocomplete="off"></label>
+        <label>显示昵称<input name="nickname" required maxlength="48"></label>
+        <label>初始密码<input name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="512"></label>
+        <button type="submit">创建读者</button>
+      </form>
       <p id="management-message" class="message" role="status" hidden></p>
       <div class="table-wrap" role="region" aria-label="书库账号列表" tabindex="0">
-        <table><thead><tr><th scope="col">账号</th><th scope="col">角色</th><th scope="col">登录状态</th><th scope="col">操作</th></tr></thead>
+        <table><thead><tr><th scope="col">账号</th><th scope="col">角色</th><th scope="col">登录状态</th><th scope="col">权限</th><th scope="col">操作</th></tr></thead>
           <tbody id="accounts"></tbody></table>
       </div>
     </section>
@@ -70,12 +94,19 @@ body { margin: 0; background: var(--bg); color: var(--ink); }
   border: 1px solid var(--line); border-radius: 1rem; box-shadow: 0 12px 26px #1024190b; }
 .auth, .member { max-width: 28rem; }
 h1 { margin: 0; font-size: clamp(1.35rem, 3vw, 1.75rem); letter-spacing: -.025em; }
-.auth-links { display: flex; gap: .25rem; margin: 1.2rem 0; padding: .25rem; background: var(--tint); border-radius: .6rem; }
-.auth-links a { flex: 1; padding: .45rem; color: var(--muted); text-decoration: none; text-align: center; }
-.auth-links a[aria-current] { color: var(--accent); background: var(--paper); font-weight: 700; border-radius: .4rem; }
 form { display: grid; gap: .85rem; }
 form label { display: grid; gap: .3rem; }
 form small { color: var(--muted); margin-top: -.55rem; }
+fieldset { display: grid; gap: .8rem; margin: 0; padding: .6rem 0 0; border: 0; }
+legend { font-weight: 650; }
+#login-form, #setup-form, #profile-form, .create-form { margin-top: 1rem; }
+#profile-form { max-width: 30rem; }
+.create-form { grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); align-items: end; }
+.avatar { width: 2.5rem; height: 2.5rem; object-fit: cover; border-radius: 50%; }
+.setup-cover { width: 4.25rem; height: 5.75rem; object-fit: cover; border-radius: .3rem; }
+.account-name .avatar { float: left; margin-right: .6rem; }
+.grants { display: grid; gap: .2rem; }
+.grants label { display: flex; align-items: center; gap: .3rem; white-space: nowrap; }
 input, select, button { font: inherit; color: inherit; }
 input:not([type=checkbox]), select { width: 100%; min-width: 0; border: 1px solid var(--line); border-radius: .4rem; padding: .46rem .65rem; background: var(--paper); }
 input[type=checkbox] { accent-color: var(--accent); }
@@ -105,11 +136,13 @@ th { font-weight: 600; }
 export const accountScript = `
 const byId = (id) => document.getElementById(id);
 const loginForm = byId('login-form');
-const registerForm = byId('register-form');
+const setupForm = byId('setup-form');
+const profileForm = byId('profile-form');
+const createForm = byId('create-form');
 const refresh = byId('refresh');
-const roleNames = { admin: '管理员', member: '普通成员' };
+const roleNames = { admin: '管理员', member: '读者' };
+const grantNames = { reading: '更新个人阅读', metadata: '维护书籍信息', addBooks: '新增书籍', deleteBooks: '删除书籍' };
 let account = null;
-let registrationOpen = true;
 let loading = false;
 let pending = 0;
 
@@ -134,15 +167,6 @@ async function request(path, method = 'GET', data) {
   return value;
 }
 
-function tab(register, updateAddress) {
-  loginForm.hidden = register;
-  registerForm.hidden = !register || !registrationOpen;
-  byId(register ? 'register-tab' : 'login-tab').setAttribute('aria-current', 'page');
-  byId(register ? 'login-tab' : 'register-tab').removeAttribute('aria-current');
-  if (updateAddress) history.replaceState(null, '', register ? '/register' : '/');
-  message(byId('auth-message'), register && !registrationOpen ? '当前服务未开放注册' : '');
-}
-
 function show(next, updateAddress = false) {
   account = next;
   const admin = account?.role === 'admin';
@@ -150,15 +174,20 @@ function show(next, updateAddress = false) {
   byId('signed-in').hidden = !account;
   byId('member').hidden = !account || admin;
   byId('management').hidden = !admin;
+  byId('profile').hidden = !account;
   if (account) {
-    byId('current-account').textContent = account.username;
+    byId('current-account').textContent = account.nickname;
     byId('server-address').textContent = location.origin;
     if (updateAddress || admin) history.replaceState(null, '', admin ? '/admin' : '/');
     if (admin) void loadAccounts();
+    const active = account;
+    request('/web/profile').then((profile) => { if (account === active) setProfile(profile); })
+      .catch((error) => { if (account === active) message(byId('profile-message'), error.message, true); });
   } else {
     byId('accounts').replaceChildren();
-    if (updateAddress || location.pathname === '/admin') history.replaceState(null, '', '/');
-    tab(location.pathname === '/register', false);
+    profileForm.reset();
+    byId('own-avatar').removeAttribute('src');
+    if (updateAddress || location.pathname !== '/') history.replaceState(null, '', '/');
   }
 }
 
@@ -169,37 +198,110 @@ function unauthenticated(error) {
   return true;
 }
 
-for (const register of [true, false]) {
-  byId(register ? 'register-tab' : 'login-tab').addEventListener('click', (event) => {
-    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-    event.preventDefault();
-    tab(register, true);
-  });
-}
-
-for (const form of [loginForm, registerForm]) form.addEventListener('submit', async (event) => {
+loginForm.addEventListener('submit', async (event) => {
   event.preventDefault();
-  const registering = form === registerForm;
-  const { username, password, confirm } = Object.fromEntries(new FormData(form));
-  const button = form.querySelector('button');
+  const { username, password } = Object.fromEntries(new FormData(loginForm));
+  const button = loginForm.querySelector('button');
   if (button.disabled) return;
-  if (registering && password !== confirm) {
-    message(byId('auth-message'), '两次输入的密码不同', true);
-    return;
-  }
-  for (const item of [loginForm, registerForm]) item.querySelector('button').disabled = true;
+  button.disabled = true;
   message(byId('auth-message'));
   try {
-    const value = await request(registering ? '/register' : '/web/session', 'POST', { username: username.trim(), password });
-    form.reset();
-    if (registering) {
-      tab(false, true);
-      loginForm.elements.username.value = username.trim();
-      loginForm.elements.password.focus();
-      message(byId('auth-message'), '注册成功，请登录');
-    } else show(value.account, true);
+    const value = await request('/web/session', 'POST', { username: username.trim(), password });
+    loginForm.reset();
+    show(value.account, true);
   } catch (error) { message(byId('auth-message'), error.message, true); }
-  finally { for (const item of [loginForm, registerForm]) item.querySelector('button').disabled = false; }
+  finally { button.disabled = false; }
+});
+
+function setupStep(library) {
+  byId('setup-identity').hidden = library;
+  byId('setup-library').hidden = !library;
+  (library ? setupForm.elements.library : setupForm.elements.current).focus();
+}
+
+byId('setup-forward').addEventListener('click', async (event) => {
+  for (const field of byId('setup-identity').querySelectorAll('input')) if (!field.reportValidity()) return;
+  const button = event.currentTarget;
+  button.disabled = true;
+  try {
+    const { cover } = await request('/web/setup/preview', 'POST', { current: setupForm.elements.current.value });
+    const image = byId('setup-cover');
+    if (cover) image.src = cover;
+    image.hidden = !cover;
+    message(byId('setup-message'));
+    setupStep(true);
+  } catch (error) { message(byId('setup-message'), error.message, true); }
+  finally { button.disabled = false; }
+});
+byId('setup-back').addEventListener('click', () => setupStep(false));
+setupForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (byId('setup-library').hidden) return;
+  const data = Object.fromEntries(new FormData(setupForm));
+  const button = setupForm.querySelector('button[type=submit]');
+  button.disabled = true;
+  try {
+    await request('/web/setup', 'POST', data);
+    setupForm.reset();
+    byId('setup').hidden = true;
+    show(null, true);
+    loginForm.elements.username.value = data.username.trim();
+    loginForm.elements.password.focus();
+    message(byId('auth-message'), '首次设置完成，请登录');
+  } catch (error) { message(byId('setup-message'), error.message, true); }
+  finally { button.disabled = false; }
+});
+
+function setProfile(profile) {
+  byId('current-account').textContent = profile.nickname;
+  profileForm.elements.nickname.value = profile.nickname;
+  const avatar = byId('own-avatar');
+  avatar.hidden = !profile.avatar;
+  byId('remove-avatar').hidden = !profile.avatar;
+  if (profile.avatar) avatar.src = profile.avatar;
+  else avatar.removeAttribute('src');
+}
+
+async function editProfile(remove) {
+  const status = byId('profile-message');
+  const submit = profileForm.querySelector('button[type=submit]');
+  if (submit.disabled) return;
+  submit.disabled = true;
+  try {
+    const patch = { nickname: profileForm.elements.nickname.value };
+    const file = profileForm.elements.avatar.files[0];
+    if (remove) patch.avatar = null;
+    else if (file) {
+      if (file.size > 480 * 1024 - 64) throw new Error('请选择小于 480 KB 的图片');
+      patch.avatar = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(new Error('无法读取图片'));
+        reader.readAsDataURL(file);
+      });
+    }
+    const profile = await request('/web/profile', 'PATCH', patch);
+    profileForm.elements.avatar.value = '';
+    setProfile(profile);
+    if (account?.role === 'admin') void loadAccounts();
+    message(status, '资料已保存');
+  } catch (error) { if (!unauthenticated(error)) message(status, error.message, true); }
+  finally { submit.disabled = false; }
+}
+profileForm.addEventListener('submit', (event) => { event.preventDefault(); void editProfile(false); });
+byId('remove-avatar').addEventListener('click', () => { void editProfile(true); });
+
+createForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const button = createForm.querySelector('button');
+  button.disabled = true;
+  try {
+    await request('/web/accounts', 'POST', Object.fromEntries(new FormData(createForm)));
+    createForm.reset();
+    await loadAccounts();
+    message(byId('management-message'), '读者账号已创建');
+  } catch (error) { if (!unauthenticated(error)) message(byId('management-message'), error.message, true); }
+  finally { button.disabled = false; }
 });
 
 byId('logout').addEventListener('click', async (event) => {
@@ -219,15 +321,24 @@ function node(tag, text = '', className = '') {
 
 function accountRow(record) {
   const row = node('tr');
-  const name = node('td', record.username, 'account-name');
+  const name = node('td', '', 'account-name');
+  if (record.hasAvatar) {
+    const avatar = node('img', '', 'avatar');
+    avatar.alt = '';
+    avatar.src = '/web/accounts/' + encodeURIComponent(record.id) + '/avatar';
+    name.append(avatar);
+  }
+  name.append(node('strong', record.nickname), node('small', record.username));
   const roleCell = node('td');
   const enabledCell = node('td');
+  const grantCell = node('td');
   const actions = node('td');
-  row.append(name, roleCell, enabledCell, actions);
+  row.append(name, roleCell, enabledCell, grantCell, actions);
   if (record.owner || record.id === account.id) {
     name.append(node('small', record.owner ? '初始管理员' : '当前账号'));
     roleCell.textContent = roleNames[record.role];
     enabledCell.textContent = record.enabled ? '已启用' : '已停用';
+    grantCell.textContent = '全部';
     actions.textContent = '—';
     return row;
   }
@@ -248,6 +359,17 @@ function accountRow(record) {
   const label = node('label', '', 'enabled');
   label.append(enabled, enabledLabel);
   enabledCell.append(label);
+  const grantList = node('div', '', 'grants');
+  const checks = Object.entries(grantNames).map(([key, label]) => {
+    const wrapper = node('label');
+    const box = node('input');
+    box.type = 'checkbox';
+    box.checked = record.grants[key];
+    wrapper.append(box, node('span', label));
+    grantList.append(wrapper);
+    return [key, box];
+  });
+  grantCell.append(grantList);
   const buttons = node('div', '', 'actions');
   const save = node('button', '保存', 'secondary');
   const remove = node('button', '删除', 'danger');
@@ -259,7 +381,8 @@ function accountRow(record) {
   feedback.hidden = true;
   buttons.append(save, remove);
   actions.append(buttons, feedback);
-  const changed = () => record.role !== role.value || record.enabled !== enabled.checked;
+  const changed = () => record.role !== role.value || record.enabled !== enabled.checked ||
+    checks.some(([key, box]) => record.grants[key] !== box.checked);
   save.disabled = !changed();
   const dirty = () => {
     enabledLabel.textContent = enabled.checked ? '已启用' : '已停用';
@@ -268,23 +391,25 @@ function accountRow(record) {
   };
   role.addEventListener('change', dirty);
   enabled.addEventListener('change', dirty);
+  checks.forEach(([, box]) => box.addEventListener('change', dirty));
 
   async function act(deleting) {
     if (remove.disabled || (!deleting && !changed())) return;
-    if (deleting && !confirm('删除账号「' + record.username + '」？账号和登录会话将失效，书库文件会保留。')) return;
+    if (deleting && !confirm('删除「' + record.nickname + '」及其个人阅读记录？共享书库会保留。')) return;
     pending++;
     refresh.disabled = true;
     role.disabled = enabled.disabled = save.disabled = remove.disabled = true;
+    checks.forEach(([, box]) => { box.disabled = true; });
     message(feedback, deleting ? '正在删除…' : '正在保存…');
     const path = '/web/accounts/' + encodeURIComponent(record.id);
-    const permissions = { role: role.value, enabled: enabled.checked };
+    const permissions = { role: role.value, enabled: enabled.checked, grants: Object.fromEntries(checks.map(([key, box]) => [key, box.checked])) };
     try {
       if (deleting) {
         await request(path, 'DELETE');
         row.remove();
         message(byId('management-message'), '已删除账号「' + record.username + '」');
       } else {
-        await request(path, 'PATCH', { permissions, expected: { role: record.role, enabled: record.enabled } });
+        await request(path, 'PATCH', { permissions, expected: { role: record.role, enabled: record.enabled, grants: record.grants } });
         Object.assign(record, permissions);
         message(feedback, '已保存');
       }
@@ -293,6 +418,7 @@ function accountRow(record) {
       pending--;
       refresh.disabled = pending > 0 || loading;
       role.disabled = enabled.disabled = remove.disabled = false;
+      checks.forEach(([, box]) => { box.disabled = false; });
       save.disabled = !changed();
     }
   }
@@ -315,9 +441,23 @@ async function loadAccounts() {
 }
 
 refresh.addEventListener('click', () => { void loadAccounts(); });
-tab(location.pathname === '/register', false);
-request('/web/session').then((value) => {
-  registrationOpen = value.registrationOpen;
-  if (!account) show(value.account);
-}).catch((error) => { message(byId('auth-message'), error.message, true); });
+async function start() {
+  try {
+    const { setup } = await request('/web/setup');
+    if (!setup) { show((await request('/web/session')).account); return; }
+    byId('setup').hidden = false;
+    history.replaceState(null, '', '/setup');
+    setupForm.elements.username.value = setup.username;
+    setupForm.elements.nickname.value = setup.nickname;
+    setupForm.elements.library.value = setup.library;
+    setupForm.elements.password.required = !setup.upgrade;
+    if (setup.upgrade) {
+      byId('setup-secret-label').textContent = '原管理员密码';
+      byId('setup-password-label').textContent = '新密码（留空则沿用原密码）';
+    }
+    byId('setup-preview').textContent = setup.books + ' 本书 · 管理员阅读记录 ' + setup.readings + ' 条';
+    setupStep(false);
+  } catch (error) { show(null); message(byId('auth-message'), error.message, true); }
+}
+void start();
 `;

@@ -16,8 +16,7 @@ const env = {
   BOOKLIB_PASSWORD: randomBytes(18).toString("base64url"),
   BOOKLIB_HOST_PORT: process.env.BOOKLIB_TEST_PORT || "18081",
   BOOKLIB_BIND: "127.0.0.1",
-  BOOKLIB_DEMO: "1",
-  BOOKLIB_REGISTRATION: "1"
+  BOOKLIB_DEMO: "1"
 };
 env.BOOKLIB_TEST_URL = "http://127.0.0.1:" + env.BOOKLIB_HOST_PORT;
 
@@ -47,16 +46,14 @@ try {
   recreateBooklibContainer(compose);
   const original = id();
   assert.ok(original);
+  node("server/scripts/smoke-shared.mjs");
   node("server/scripts/smoke.mjs");
-  node("server/scripts/smoke-sync.mjs");
-  node("server/scripts/smoke-web.mjs");
   if (!process.argv.includes("--server-only")) node(path.join("desktop", "scripts", "smoke-nas.mjs"));
   compose(["rm", "--stop", "--force", "booklib"]);
   assert.equal(id(), "");
   compose(["up", "-d", "--wait", "--wait-timeout", "60", "booklib"]);
   assert.ok(id() && id() !== original);
-  node("server/scripts/smoke-sync.mjs", "--after-recreate");
-  node("server/scripts/smoke-web.mjs", "--after-recreate");
+  node("server/scripts/smoke-shared.mjs", "--after-recreate");
   if (!process.argv.includes("--server-only") || process.argv.includes("--web-ui")) webUi();
 } catch (error) {
   try { compose(["logs", "--tail", "35", "booklib"]); } catch { /* 容器尚未创建 */ }

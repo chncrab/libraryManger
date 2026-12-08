@@ -104,7 +104,7 @@ function Connect({ notice, onConnect, onBack, switchingAccount }: {
           }}>
             <option value="">使用其他账号</option>
             {saved.map((login, index) => <option key={login.address + "\n" + login.username} value={index}>
-              {login.username} · {login.address}
+              {login.nickname && login.nickname !== login.username ? `${login.nickname} (${login.username})` : login.username} · {login.address}
             </option>)}
           </select>
         </label> : null}

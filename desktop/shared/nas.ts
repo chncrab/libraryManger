@@ -6,6 +6,13 @@ import type {
 export const NAS_API_VERSION = 1;
 export const NAS_API_PATH = "/api/v1";
 
+export const NAS_GRANTS = ["reading", "metadata", "addBooks", "deleteBooks"] as const;
+export type NasGrant = typeof NAS_GRANTS[number];
+export type NasGrants = Record<NasGrant, boolean>;
+export type NasProfile = { nickname: string; avatar: string | null };
+export type NasProfilePatch = { nickname?: string; avatar?: string | null };
+export type NasAppearance = { theme: "dark" | "light"; darkPreset: string; lightPreset: string; buttonStyle: string };
+
 export interface NasLibrary {
   name: string;
   readOnly: boolean;
@@ -15,13 +22,29 @@ export interface NasConnection extends NasLibrary {
   address: string;
   username: string;
   id?: string;
+  profile?: NasProfile;
+  grants?: NasGrants;
+  admin?: boolean;
+  owner?: boolean;
+  appearance?: NasAppearance;
+  layout?: "grid" | "table";
+  lastSyncedAt?: number;
   notice?: string;
 }
 
-export type NasSavedLogin = Pick<NasConnection, "address"> & { username: string };
+export type NasSavedLogin = Pick<NasConnection, "address"> & { username: string; nickname?: string };
 export type NasSyncDirection = "auto" | "push" | "pull";
 export type NasStatus = "local" | "connected" | "offline" | "syncing" | "synced";
-export type NasSyncResult = { message: string; synced: boolean; changedNas?: boolean };
+export type NasSyncResult = { message: string; synced: boolean; changedNas?: boolean; syncedAt?: number };
+
+export interface NasReadingRecord {
+  bookId: string;
+  isRead: boolean;
+  isReading: boolean;
+  readStart: string;
+  readDate: string;
+  rating: number | null;
+}
 
 export interface NasBooksQuery {
   q?: string;
@@ -78,6 +101,10 @@ export interface NasApi {
   savedLogin(): Promise<NasSavedLogin | null>;
   savedAccounts(): Promise<NasSavedLogin[]>;
   changePassword(current: string, next: string): Promise<NasResult<{ notice?: string }>>;
+  getProfile(): Promise<NasResult<NasProfile>>;
+  updateProfile(patch: NasProfilePatch): Promise<NasResult<NasProfile>>;
+  saveAppearance(appearance: NasAppearance): Promise<NasResult<{ ok: true }>>;
+  openOffline(): Promise<NasResult<true>>;
   sync(direction: NasSyncDirection): Promise<NasResult<NasSyncResult>>;
   onStatus(cb: (status: NasStatus) => void): () => void;
   onExpired(cb: () => void): () => void;

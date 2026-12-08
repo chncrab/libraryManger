@@ -2,7 +2,7 @@
 
 `booklib-server` 是藏书库的 NAS 服务端模块。它将通过 `/api/v1` 为 Windows 客户端和后续的 Android App 提供书目、封面、书评及阅读记录。
 
-Windows 登录 NAS 后使用同一个书库界面，可新增、编辑和删除书目，修改分类、视图和字段，上传封面并保存 Markdown 书评。顶栏提供「刷新」，以及「更多」右侧的账号图标。
+Windows 登录 NAS 后使用现有书库界面。所有账号共用书目、封面和 Markdown 书评。已读状态、阅读起止日期、个人评分、时间线和统计按账号保存。新增、维护和删除书目由管理员分开授权。
 
 ## 在 Windows 上试用
 
@@ -17,15 +17,13 @@ Set-Location desktop
 npm.cmd start
 ```
 
-在浏览器打开 [本机账号首页](http://127.0.0.1:18080/)，可直接登录或注册。在 Windows 顶栏点「账号 → 连接账号」，输入同一个地址，也可直接输入 `127.0.0.1:18080`。浏览器账号管理和桌面端使用同一个端口，浏览器书库页面留待后续开发。
+在浏览器打开 [本机账号首页](http://127.0.0.1:18080/)。第一次启动时完成设置向导，填写管理员的登录账号、昵称和密码，确认书库名称和默认展示。全新开发卷使用 `%LOCALAPPDATA%\booklib\docker\local.env` 的 `BOOKLIB_PASSWORD` 作为首次设置码。已有 v0.3.6 卷使用原管理员密码确认升级。向导保留原管理员身份，将原书库的阅读进度关联到该身份，并保留旧版其他账号的目录以供留档。
 
-已有书库归初始管理员。默认账号为 `booklib`，首次本机部署会生成密码，保存在 `%LOCALAPPDATA%\booklib\docker\local.env` 的 `BOOKLIB_PASSWORD` 项。服务启动后在数据卷里保存加盐密码摘要。若用户通过客户端修改密码，后续以数据卷中保存的新密码为准。新注册账号是普通成员，各自从空书库开始。
+初始化完成后，网页首页提供登录。管理员在 `/admin` 创建读者、设置权限、停用或删除账号。读者在共享书库中从空白个人进度开始。密码以加盐摘要保存在配置卷，修改密码或权限会撤销受影响的登录会话。
 
-管理员登录网页后进入「账号管理」，可以把其他账号设为管理员或普通成员、启用或停用登录权限，以及删除账号。初始管理员和当前登录的管理员账号在页面上受保护。权限变更或删除会撤销对应账号的网页和 Windows 会话。删除仅移除账号，书库文件留在原数据卷。重新注册同名账号会分配新的空书库。各容器的数据卷有各自的账号和权限。
+在 Windows 顶栏打开「更多」，用首行的「连接账号」接入同一个服务地址，也可直接填 `127.0.0.1:18080`。登录后首行显示头像和昵称，账号子页提供资料、同步、切换和退出。头像可在网页或 Windows 更新。Windows 使用系统加密保存各地址和账号的密码，连接期间关闭程序后会尝试恢复连接。
 
-账号图标可查看地址、修改密码、切换账号和退出。蓝环表示本地或断线状态，旋转表示正在同步，绿环表示已完成同步。Windows 使用系统加密保存各地址和账号的密码。连接期间关闭客户端后，下次启动会尝试恢复上一次连接。退出账号会停止自动登录，已保存的账号仍可手动选择。
-
-先在 `desktop/` 执行 `npm.cmd run build`，再从仓库根目录运行 `node server/scripts/test-local.mjs`。测试每次新建独立的 Compose 项目、临时数据卷和 Electron 配置，用合成书库验证 Windows 客户端及网页账号管理。测试还会移除并重建一次容器，验证账号、角色、密码、书库和账号删除的持久化，最后移除本次测试资源。
+先在 `desktop/` 执行 `npm.cmd run build`，再从仓库根目录运行 `node server/scripts/test-local.mjs`。测试在独立 Compose 项目、临时双数据卷和 Electron 配置上运行，最后移除本次测试资源。旧卷升级和双目录搬迁可在服务端构建后单独运行 `node server/scripts/smoke-upgrade.mjs`。
 
 验证局域网时，在本机部署配置中将 `BOOKLIB_BIND` 改为 Windows 的局域网 IP，再运行部署命令。在同网段设备访问 `http://<Windows 内网 IP>:18080/healthz`。测试端口可通过 `BOOKLIB_HOST_PORT` 修改。局域网开发 HTTP 使用合成数据和临时密码。
 
@@ -37,21 +35,31 @@ npm.cmd start
 
 ## 本地和 NAS 同步
 
-在 NAS 模式打开「更多 → 同步」。
+在 NAS 模式打开「更多 → 账号 → 同步」。首次同步以已有的本地书库为来源建立当前账号的独立副本，按相同书目 ID 同步个人阅读记录。
 
-- 「自动同步（根据时间戳）」点击后运行一次。两边通过各自的版本时间戳和内容摘要与上次成功同步的版本比较。只有一边变化时同步另一边，双方都变化时保留双方，提示手动选择方向。两份已有书库首次同步，先手动选一次方向。
-- 「本地同步到 NAS」与「NAS 同步到本地」先显示来源、目标和版本时间，再由用户确认覆盖。同步内容包括书目、封面、Markdown 书评、阅读记录、分类、自定义字段和视图。设备设置与账号信息留在各自设备。
+- 「自动同步」逐本比较上次成功同步后的改动。同一本书两端分别改成不同结果时保留两端，请用户选择手动方向。
+- 「本地同步到 NAS」与「NAS 同步到本地」先显示当前账号和匹配书目的数量。被替换的个人记录备份到目标端的 `backups/reading/`。断线时可从账号页打开已经建立的本地副本。
 
-单向覆盖会在目标书库的 `backups/` 留下 `.booklib-sync` 快照。Windows 可从本地模式的「更多 → 备份与迁移 → 从备份恢复」打开快照。NAS 侧的快照位于数据卷里对应账号的 `backups/` 目录。同步包目前上限为 1 GiB。
+全库备份、恢复和导出单独放在管理员的「备份与迁移」菜单。选「导出书库与配置」下载用于搬迁的一对目录。
+
+## NAS 挂载与搬迁
+
+开发 Compose 继续使用 `server_library` 保存书库，并使用 `server_config` 保存配置。NAS 在 Compose 的 `.env` 里设置以下两个宿主机路径，容器会分别挂载到 `/data` 和 `/config`。相对路径以 `./` 开头。容器以 `node` 用户运行，两个路径需可读写。
+
+```dotenv
+BOOKLIB_LIBRARY_DIR=./library
+BOOKLIB_CONFIG_DIR=./config
+```
+
+`library` 保存书目库、个人阅读记录、封面和书评。已有书库可在首次设置前放入 `library.db`、`covers/` 和 `reviews/`。`config` 保存初始化状态、账号、权限、头像和皮肤。管理员可在 Windows「设置 → 皮肤」上传现有格式的皮肤包，用户的选择按账号保存。搬迁时成对恢复备份中的两个目录。
 
 ## 服务配置
 
 | 变量 | 作用 |
 | --- | --- |
-| `BOOKLIB_USERNAME`、`BOOKLIB_PASSWORD` | 初始化已有书库的账号，账号默认为 `booklib`，初始密码须为 12 至 512 个字符。此后的账号变更写入数据卷。 |
-| `BOOKLIB_REGISTRATION` | 本机与内网试用默认开放注册，设为 `0` 关闭注册。 |
-| `BOOKLIB_DEMO` | 开发 Compose 默认初始化合成库。用 `0` 打开已有书库时，数据目录必须包含 `library.db` 与对应的 `reviews/`、`covers/`。 |
-| `BOOKLIB_DATA`、`BOOKLIB_PORT` | 容器内数据路径与监听端口，镜像默认是 `/data` 和 `8080`。 |
+| `BOOKLIB_SETUP_CODE` | 全新部署时输入浏览器向导的设置码，长度为 12 至 512 个字符。也接受现有部署脚本设置的 `BOOKLIB_PASSWORD`。旧版升级验证卷中存储的管理员密码。 |
+| `BOOKLIB_DEMO` | 开发 Compose 默认初始化合成库。设为 `0` 时打开挂载的书库或创建空库。 |
+| `BOOKLIB_DATA`、`BOOKLIB_CONFIG`、`BOOKLIB_PORT` | 容器内书库路径、配置路径与监听端口，默认是 `/data`、`/config` 和 `8080`。 |
 | `BOOKLIB_NAME`、`BOOKLIB_TZ` | 可选的展示名称与容器时区，Compose 默认时区为 `Asia/Shanghai`。 |
 | `BOOKLIB_BIND`、`BOOKLIB_HOST_PORT` | Compose 发布到宿主机的地址和端口，默认只绑定 `127.0.0.1:18080`。 |
 
@@ -61,9 +69,9 @@ npm.cmd start
 
 `GET /healthz` 返回 `{"status":"ok"}`。`GET /api/v1` 返回 `{"version":1}`。`POST /api/v1/session` 接收 JSON 的 `username` 和 `password`，返回不透明的 `token` 及当前书库信息。下表的请求及 `DELETE /api/v1/session` 均使用 `Authorization: Bearer <token>`。
 
-网页首页提供登录与注册，`/admin` 是账号管理入口。`POST /register` 创建账号。网页通过 `/web/session` 登录和退出，使用 HttpOnly 会话 Cookie。`/web/accounts` 和 `/web/accounts/:id` 供管理员查看、更新和删除账号。
+网页通过 `/web/setup` 完成首次设置，通过 `/web/session` 登录和退出并使用 HttpOnly 会话 Cookie。`/web/accounts` 和 `/web/accounts/:id` 供管理员创建、查看、更新和删除账号。
 
-已登录客户端可调用 `POST /api/v1/account/password`，传 `current` 和 `next` 更新密码。改密后当前设备会话继续使用，其他设备和网页会话失效。`POST /api/v1/sync/*` 提供本地与 NAS 的分块快照传输，各账号只可访问自己的书库和会话内创建的传输任务。
+已登录客户端可通过 `/api/v1/account/profile` 更新资料，通过 `/api/v1/account/password` 改密。`GET /api/v1/reading` 返回当前账号记录及版本摘要，`POST /api/v1/reading` 在目标版本匹配时备份并替换该账号的记录。`/api/v1/skins` 提供皮肤列表和管理员上传入口。
 
 | GET 路径 | 用途 |
 | --- | --- |

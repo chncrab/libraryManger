@@ -17,7 +17,7 @@ async function test() {
   const evaluate = (fn, ...args) => window.webContents.executeJavaScript(
     "(" + fn.toString() + ")(..." + JSON.stringify(args) + ")", true
   );
-  const visible = (id) => evaluate((name) => !document.getElementById(name).hidden, id);
+  const visible = (id) => evaluate((name) => !document.getElementById(name)?.closest("[hidden]"), id);
   const text = (id) => evaluate((name) => document.getElementById(name).textContent, id);
   const click = (id) => evaluate((name) => document.getElementById(name).click(), id);
   async function wait(label, predicate) {
@@ -28,34 +28,37 @@ async function test() {
     }
     throw new Error(label);
   }
-  function submit(id, login, secret, registration) {
-    return evaluate((id, login, secret, registration) => {
+  function submit(id, login, secret, nickname) {
+    return evaluate((id, login, secret, nickname) => {
       const form = document.getElementById(id);
       form.elements.username.value = login;
       form.elements.password.value = secret;
-      if (registration) form.elements.confirm.value = secret;
+      if (nickname) form.elements.nickname.value = nickname;
       form.requestSubmit();
-    }, id, login, secret, registration);
+    }, id, login, secret, nickname);
   }
 
   await window.loadURL(origin);
-  assert.equal(await visible("login-form"), true);
-  await click("register-tab");
-  await wait("浏览器未显示注册表单", () => visible("register-form"));
-  await submit("register-form", member, memberPassword, true);
-  await wait("浏览器注册未成功", async () => (await text("auth-message")).includes("注册成功"));
-  await submit("login-form", member, memberPassword, false);
+  await wait("浏览器未显示登录表单", () => visible("login-form"));
+  await submit("login-form", username, password);
+  await wait("管理员未进入账号管理页", () => visible("management"));
+  await submit("create-form", member, memberPassword, "浏览器读者");
+  await wait("管理员未创建读者", async () => (await text("accounts")).includes(member));
+  await click("logout");
+  await wait("浏览器未退出管理员", () => visible("login-form"));
+  await submit("login-form", member, memberPassword);
   await wait("成员未进入个人账号页", () => visible("member"));
   assert.equal(await visible("management"), false);
+  assert.equal(await text("current-account"), "浏览器读者");
   await click("logout");
   await wait("浏览器未退出账号", () => visible("login-form"));
 
-  await submit("login-form", username, password, false);
+  await submit("login-form", username, password);
   await wait("管理员未进入账号管理页", () => visible("management"));
   await wait("账号列表缺少刚注册的成员", async () => (await text("accounts")).includes(member));
   assert.match(await text("accounts"), /初始管理员/);
   await evaluate((name) => {
-    const row = Array.from(document.querySelectorAll("#accounts tr")).find((item) => item.firstElementChild.textContent === name);
+    const row = Array.from(document.querySelectorAll("#accounts tr")).find((item) => item.firstElementChild.textContent.includes(name));
     const role = row.querySelector("select");
     role.value = "admin";
     role.dispatchEvent(new Event("change"));
@@ -63,18 +66,18 @@ async function test() {
   }, member);
   await wait("浏览器未保存角色变更", async () => (await text("accounts")).includes("已保存"));
   await evaluate((name) => {
-    const row = Array.from(document.querySelectorAll("#accounts tr")).find((item) => item.firstElementChild.textContent === name);
+    const row = Array.from(document.querySelectorAll("#accounts tr")).find((item) => item.firstElementChild.textContent.includes(name));
     window.confirm = () => false;
     row.querySelector("button.danger").click();
   }, member);
   assert.match(await text("accounts"), new RegExp(member));
   await evaluate((name) => {
-    const row = Array.from(document.querySelectorAll("#accounts tr")).find((item) => item.firstElementChild.textContent === name);
+    const row = Array.from(document.querySelectorAll("#accounts tr")).find((item) => item.firstElementChild.textContent.includes(name));
     window.confirm = () => true;
     row.querySelector("button.danger").click();
   }, member);
   await wait("浏览器未删除账号", async () => !(await text("accounts")).includes(member));
-  console.log("网页浏览器验收通过：注册、登录、角色编辑和删除确认");
+  console.log("网页浏览器验收通过：管理员建号、昵称显示、登录、角色编辑和删除确认");
 }
 
 void test().then(() => app.exit(0), (error) => { console.error(error.message); app.exit(1); });

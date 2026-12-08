@@ -24,6 +24,7 @@ interface Props {
   onSay?: (t: string) => void;
   dirInfo?: { dir: string; exist: boolean; files: number } | null;
   onRefreshDir?: () => void;
+  readOnly?: boolean;
 }
 
 const GRADES: [string, string, string][] = [
@@ -88,7 +89,8 @@ export default function ReviewLib({
   onFocusDone,
   onSay,
   dirInfo,
-  onRefreshDir
+  onRefreshDir,
+  readOnly = false
 }: Props) {
   const [selKey, setSelKey] = useState<string | null>(null);
   const [sort, setSort] = useState<ReviewSort | null>(null);
@@ -814,7 +816,9 @@ export default function ReviewLib({
     );
   };
 
-  const menuItems: CtxItem[] = [
+  const menuItems: CtxItem[] = readOnly ? [
+    ...(cur?.bookId ? [{ key: "goto", label: "定位至书库" }] : []), { key: "diag", label: "存储诊断" }
+  ] : [
     ...(cur ? [
       { key: "assoc", label: "关联书目", disabled: dirBad },
       ...(cur.bookId ? [{ key: "goto", label: "定位至书库" }] : []),
@@ -856,7 +860,7 @@ export default function ReviewLib({
     e.preventDefault();
     e.stopPropagation();
     const disabled = !!busy || saving || dirBad;
-    const items: CtxItem[] = [
+    const items: CtxItem[] = readOnly ? [{ key: "copy", label: "拷贝" }] : [
       { key: "assoc", label: "关联", disabled },
       { key: "rename", label: "更名", disabled },
       { key: "copy", label: "拷贝" },
@@ -890,16 +894,16 @@ export default function ReviewLib({
     <div className={"rvlib" + (dragging ? " rvlib-dragging" : "")}>
       <aside className="rvs" style={{ width: asideW }}>
         <div className="rvs-h">
-          <button className="mini primary" onClick={addNew} title="新建一篇空书评，写完再挂到书上">
+          {!readOnly ? <button className="mini primary" onClick={addNew} title="新建一篇空书评，写完再挂到书上">
             新增
-          </button>
+          </button> : null}
           <button className="mini" aria-expanded={!!sortMenu} onClick={(e) => {
             const r = e.currentTarget.getBoundingClientRect();
             setSortMenu({ x: r.left, y: r.bottom + 6 });
           }}>
             排序 ▾
           </button>
-          <button className="mini" onClick={() => void afterSavingEdits(doRefresh)} disabled={!!busy || saving} title="重新扫描书评文件夹">
+          <button className="mini" onClick={() => readOnly ? onChanged() : void afterSavingEdits(doRefresh)} disabled={!!busy || saving} title={readOnly ? "刷新列表" : "重新扫描书评文件夹"}>
             刷新
           </button>
           <button
@@ -971,7 +975,7 @@ export default function ReviewLib({
             <div className="rvm-h">
               <span className="rvm-g">{GRADE_ICON[gradeOf(cur)]}</span>
               <h2 title={cur.title}>{fileNameOf(cur)}</h2>
-              {cur.rating == null ? (
+              {!readOnly && cur.rating == null ? (
                 <div className="rvm-gs">
                   {["god", "normal", "bad"].map((g) => (
                     <button
@@ -990,11 +994,11 @@ export default function ReviewLib({
                 <button className="mini" onClick={() => onGoto(cur.bookId as string)}>
                   在书库中查看
                 </button>
-              ) : (
+              ) : !readOnly ? (
                 <button className="mini" disabled={saving || !!busy} onClick={() => void openAssociation(cur)}>
                   关联
                 </button>
-              )}
+              ) : null}
               {editing ? (
                 <>
                   <button className="mini primary" onClick={saveNow} disabled={saving} title="立刻保存，并把这篇写成书评文件夹里的 md">
@@ -1009,11 +1013,11 @@ export default function ReviewLib({
                     撤销
                   </button>
                 </>
-              ) : (
+              ) : !readOnly ? (
                 <button className="mini" disabled={saving || loading} onClick={startEdit}>
                   编辑
                 </button>
-              )}
+              ) : null}
             </div>
 
             <ReviewFrontmatter

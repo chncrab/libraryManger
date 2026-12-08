@@ -4,7 +4,7 @@ import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 import { fetchNasCover, nasConnection, nasSelected, registerNasIpc, restoreNasOnStartup, suspendNas } from "./nasClient";
 import { handleNasChannel } from "./nasBridge";
-import { synchronizeLibrary, type LocalSyncLibrary } from "./nasSync";
+import { nasLocalLibrary, synchronizeLibrary, type LocalSyncLibrary } from "./nasSync";
 import { applySyncSnapshot, captureSync, inspectSyncSnapshot, recoverLibrarySync, SyncError } from "./services/syncSnapshot";
 import { openDb, closeDb } from "./db";
 import type { DB } from "./db";
@@ -149,17 +149,17 @@ async function flushReviews(why: string): Promise<{ ok: boolean; msg?: string }>
 
 type StartupReporter = (percent: number, message: string) => Promise<void>;
 
-async function openLibrary(root: string, report?: StartupReporter): Promise<{ ok: boolean; msg?: string; root?: string; books: number }> {
+async function openLibrary(root: string, report?: StartupReporter, remember = true): Promise<{ ok: boolean; msg?: string; root?: string; books: number }> {
   if (libraryBusy) return { ok: false, msg: "书库正在打开或切换，请稍候", books: db ? counts(db).books : 0 };
   libraryBusy = true;
   try {
-    return await openLibraryUnlocked(root, report);
+    return await openLibraryUnlocked(root, report, remember);
   } finally {
     libraryBusy = false;
   }
 }
 
-async function openLibraryUnlocked(root: string, report?: StartupReporter): Promise<{ ok: boolean; msg?: string; root?: string; books: number }> {
+async function openLibraryUnlocked(root: string, report?: StartupReporter, remember = true): Promise<{ ok: boolean; msg?: string; root?: string; books: number }> {
   const target = path.resolve(root);
   const flushed = await flushReviews("switch");
   if (!flushed.ok) {
@@ -195,7 +195,7 @@ async function openLibraryUnlocked(root: string, report?: StartupReporter): Prom
     db = opened;
     lib = p;
     conn = null;
-    rememberRoot(userData(), target);
+    if (remember) rememberRoot(userData(), target);
     startWatch();
     const n = counts(opened).books;
     const backupCfg = getAutoBackupConfig(userData());
@@ -1475,6 +1475,12 @@ if (!app.requestSingleInstanceLock()) {
           return local;
         });
       } finally { if (lib) startWatch(); }
+    }, async (account) => {
+      if (!account.grants?.reading) throw new SyncError("当前账号没有个人阅读权限");
+      const folder = nasLocalLibrary(account);
+      if (!isLibrary(folder)) throw new SyncError("还没有此账号的本地副本，请先完成一次同步");
+      const opened = await openLibrary(folder, undefined, false);
+      if (!opened.ok) throw new SyncError(opened.msg || "本地副本打不开");
     });
 
     createWindow();

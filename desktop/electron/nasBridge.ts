@@ -2,11 +2,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { app, dialog, shell, type BrowserWindow } from "electron";
-import { callNasCommand, disconnectNas, nasConnection } from "./nasClient";
+import { callNasCommand, disconnectNas, nasConnection, nasSessionRequest } from "./nasClient";
 import { NAS_DEVICE_CHANNELS } from "../shared/nasCommands";
 import type { NasConnection } from "../shared/nas";
 import type { LibraryOpenResult, ReviewIoSummary } from "../shared/types";
 import { watchNasReviews } from "./nasReviewMirror";
+import { skinPackageFiles } from "./services/skinService";
+import type { SkinInstallResult, SkinListResult } from "../shared/skins";
+import { nasLocalLibrary } from "./nasSync";
+import { writeSyncJson } from "./services/syncSnapshot";
 
 type Upload = { name: string; data: string };
 type Transfer = { id: string; entries: { name: string; size: number }[]; result: ReviewIoSummary | null };
@@ -107,7 +111,7 @@ function chooseFolder(win: BrowserWindow, title: string) {
   return dialog.showOpenDialog(win, { title, properties: ["openDirectory", "createDirectory"] });
 }
 
-async function exportTo(origin: NasConnection, kind: "reviews" | "library" | "backup", target: string, ref?: string) {
+async function exportTo(origin: NasConnection, kind: "reviews" | "library" | "backup" | "installation", target: string, ref?: string) {
   inSession(origin);
   const transfer = await callNasCommand<Transfer>("files:export", [kind, ref]);
   const files = await download(origin, transfer, target);
@@ -118,7 +122,7 @@ export async function handleNasChannel(channel: string, args: unknown[], ctx: Co
   const { win, openLocal, runLocal } = ctx;
   const origin = nasConnection();
   if (channel === "startup:open") return { hasLibrary: !!origin, error: "" };
-  if (NAS_DEVICE_CHANNELS.has(channel) || channel.startsWith("skins:")) {
+  if (NAS_DEVICE_CHANNELS.has(channel) || channel === "skins:exportTemplate") {
     const result = await runLocal();
     if (/^library:(choose|open|default)$/.test(channel) && (result as LibraryOpenResult | null)?.ok) {
       await disconnectNas();
@@ -126,6 +130,47 @@ export async function handleNasChannel(channel: string, args: unknown[], ctx: Co
     return result;
   }
   if (!origin) throw new Error("请重新登录 NAS");
+
+  if (channel.startsWith("skins:")) {
+    if (channel === "skins:list") {
+      const local = await runLocal() as SkinListResult;
+      const cache = path.join(localCache(), "skins-" + path.basename(nasLocalLibrary(origin)) + ".json");
+      try {
+        const catalog = await nasSessionRequest<SkinListResult>("/skins");
+        try { fs.mkdirSync(path.dirname(cache), { recursive: true }); writeSyncJson(cache, catalog); }
+        catch { /* The server catalog is still usable. */ }
+        return { ...catalog, safeMode: local.safeMode };
+      } catch {
+        inSession(origin);
+        try { return { ...JSON.parse(fs.readFileSync(cache, "utf8")), safeMode: local.safeMode }; }
+        catch { return { ...local, packs: [], dir: "/config/skins" }; }
+      }
+    }
+    if (channel === "skins:openDir") return { ok: false, msg: "请在 NAS 上打开 Compose 挂载的配置目录" };
+    if (!origin.admin) return { ok: false, msg: "只有管理员可以管理 NAS 皮肤包" };
+    if (channel === "skins:uninstall") return nasSessionRequest("/skins/remove", { id: args[0] });
+    let source = typeof args[0] === "string" ? args[0] : "";
+    if (channel === "skins:installDir" || channel === "skins:installZip") {
+      const choice = await dialog.showOpenDialog(win, channel === "skins:installDir" ?
+        { title: "选择上传到 NAS 的皮肤目录", properties: ["openDirectory"] } :
+        { title: "选择上传到 NAS 的皮肤包", filters: [{ name: "皮肤压缩包", extensions: ["zip"] }], properties: ["openFile"] });
+      if (choice.canceled || !choice.filePaths[0]) return { ok: false, canceled: true };
+      source = choice.filePaths[0];
+    }
+    try {
+      inSession(origin);
+      const files = skinPackageFiles(source);
+      let result = await nasSessionRequest<SkinInstallResult>("/skins", { files, overwrite: args[1] === true });
+      if (!result.ok && result.conflict) {
+        const choice = await dialog.showMessageBox(win, { type: "question", message: `替换 NAS 上的皮肤「${result.existingName}」？`,
+          buttons: ["取消", "替换"], defaultId: 0, cancelId: 0, noLink: true });
+        if (choice.response !== 1) return { ok: false, canceled: true };
+        inSession(origin);
+        result = await nasSessionRequest<SkinInstallResult>("/skins", { files, overwrite: true });
+      }
+      return result;
+    } catch (error) { return { ok: false, msg: error instanceof Error ? error.message : "无法上传皮肤包" }; }
+  }
 
   const run = <T>(name: string, ...input: unknown[]) => {
     inSession(origin);
@@ -202,11 +247,12 @@ export async function handleNasChannel(channel: string, args: unknown[], ctx: Co
     case "library:copyTo":
     case "library:migrate": {
       const migrate = channel === "library:migrate";
-      const chosen = await chooseFolder(win, migrate ? "选择书库迁移目标目录" : "选择书库导出目录");
+      const includeConfig = !migrate && args[0] === true;
+      const chosen = await chooseFolder(win, migrate ? "选择书库迁移目标目录" : includeConfig ? "选择完整备份保存目录" : "选择书库导出目录");
       if (chosen.canceled || !chosen.filePaths[0]) return null;
-      const target = migrate ? chosen.filePaths[0] : uniqueFolder(chosen.filePaths[0], "我的书库");
+      const target = migrate ? chosen.filePaths[0] : uniqueFolder(chosen.filePaths[0], includeConfig ? "书库与配置" : "我的书库");
       if (migrate && fs.readdirSync(target).length) return { ok: false, msg: "请选择空目录迁移书库" };
-      const { files } = await exportTo(origin, "library", target);
+      const { files } = await exportTo(origin, includeConfig ? "installation" : "library", target);
       if (migrate) {
         const opened = await openLocal(target);
         if (!opened.ok) return opened;

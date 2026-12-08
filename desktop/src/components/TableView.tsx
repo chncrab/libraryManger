@@ -20,12 +20,13 @@ interface Props {
   onSelect: (id: string, multi?: boolean) => void;
   onCtx: (e: React.MouseEvent, b: BookRow) => void;
   onPatch: (id: string, p: BookPatch) => void;
+  canEditField?: (field: FieldDef) => boolean;
   /** 刚新建的书，真正出现在 rows 里后自动进入书名编辑 */
   newBookId?: string;
 }
 
 /* 每一格按字段类型出控件，与详情页共用同一套，不再逐列手写 */
-export default function TableView({ rows, selected, fields, cats, hidden, onSelect, onCtx, onPatch, newBookId }: Props) {
+export default function TableView({ rows, selected, fields, cats, hidden, onSelect, onCtx, onPatch, newBookId, canEditField }: Props) {
   const { widthFor, resize } = useColumnWidths("bookColumnWidths");
   /* 顺序存全部可用列（含隐藏列），显示时最后再按 hidden 过滤 */
   const allCols = colsFromFields(fields, []);
@@ -81,17 +82,19 @@ export default function TableView({ rows, selected, fields, cats, hidden, onSele
     const f = fieldByKey.get(c.key);
     if (!f) return <td />;
     const key = b.id + "|" + c.key;
+    const readOnly = canEditField ? !canEditField(f) : false;
     return (
       <td
         data-field-cell
         className={[c.key === "title" ? "title" : "", active === key ? "active-cell" : ""].filter(Boolean).join(" ")}
-        onClick={() => { if (active !== key) setActive(key); }}
+        onClick={readOnly ? (e) => onSelect(b.id, e.shiftKey || e.ctrlKey || e.metaKey) : () => { if (active !== key) setActive(key); }}
       >
         <FieldCell
           field={f}
           row={b}
           pickAll={f.patchKey === "categories" ? cats : undefined}
           editing={active === key}
+          readOnly={readOnly}
           onDismiss={() => setActive((k) => (k === key ? null : k))}
           onPatch={onPatch}
         />

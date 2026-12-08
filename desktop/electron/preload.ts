@@ -41,7 +41,7 @@ const api: BooklibApi = {
   defaultLibraryPath: () => ipcRenderer.invoke("library:defaultPath"),
   forgetRecentLibrary: (root: string) => ipcRenderer.invoke("library:forgetRecent", root),
   revealLibrary: () => ipcRenderer.invoke("library:reveal"),
-  copyLibraryTo: () => ipcRenderer.invoke("library:copyTo"),
+  copyLibraryTo: (includeConfig) => ipcRenderer.invoke("library:copyTo", includeConfig),
   migrateLibrary: () => ipcRenderer.invoke("library:migrate"),
   onReviewsChanged: (cb: () => void) => {
     const fn = () => cb();
@@ -189,6 +189,10 @@ const nasApi: NasApi = {
   savedLogin: () => ipcRenderer.invoke("nas:savedLogin"),
   savedAccounts: () => ipcRenderer.invoke("nas:savedAccounts"),
   changePassword: (current, next) => ipcRenderer.invoke("nas:changePassword", current, next),
+  getProfile: () => ipcRenderer.invoke("nas:getProfile"),
+  updateProfile: (patch) => ipcRenderer.invoke("nas:updateProfile", patch),
+  saveAppearance: (appearance) => ipcRenderer.invoke("nas:saveAppearance", appearance),
+  openOffline: () => ipcRenderer.invoke("nas:openOffline"),
   sync: (direction) => ipcRenderer.invoke("nas:sync", direction),
   onStatus: (cb) => {
     const listener: Parameters<typeof ipcRenderer.on>[1] = (_event, value) => cb(value);

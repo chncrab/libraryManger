@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
 import {
@@ -23,6 +24,8 @@ interface ParsedFileEntry {
   relPath: string;
   data: Buffer;
 }
+
+interface SkinUploadEntry { path: string; data: string }
 
 export function skinsRootOf(userDataDir: string): string {
   return path.join(userDataDir, "skins");
@@ -353,6 +356,38 @@ export function installSkinFromPath(
   }
 
   return { ok: true, pack };
+}
+
+export function skinPackageFiles(sourcePath: string): SkinUploadEntry[] {
+  const source = path.resolve(sourcePath);
+  const files = fs.lstatSync(source).isDirectory() ? collectDirEntries(source) : readZipEntries(fs.readFileSync(source));
+  return stripCommonWrapperDir(files).filter((file) => isAllowedSkinFile(file.relPath))
+    .map((file) => ({ path: file.relPath, data: file.data.toString("base64") }));
+}
+
+export function installSkinUpload(userDataDir: string, upload: unknown, overwrite: boolean): SkinInstallResult {
+  if (!Array.isArray(upload) || !upload.length || upload.length > MAX_ENTRIES) return { ok: false, msg: "皮肤文件数量无效" };
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "booklib-skin-"));
+  try {
+    let total = 0;
+    for (const file of upload as Partial<SkinUploadEntry>[]) {
+      if (typeof file?.path !== "string" || typeof file.data !== "string" ||
+          normalizeEntryPath(file.path) !== file.path || !isAllowedSkinFile(file.path) || file.path.includes(":")) {
+        return { ok: false, msg: "皮肤文件格式无效" };
+      }
+      const bytes = Buffer.from(file.data, "base64");
+      total += bytes.length;
+      if (total > MAX_UNPACK_BYTES || bytes.toString("base64") !== file.data) return { ok: false, msg: "皮肤文件无效或超过 4 MB" };
+      const target = path.resolve(root, file.path);
+      if (!target.startsWith(root + path.sep)) return { ok: false, msg: "皮肤文件路径无效" };
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, bytes, { flag: "wx" });
+    }
+    const result = installSkinFromPath(userDataDir, root, overwrite);
+    return !result.ok && result.conflict ? { ...result, sourcePath: "" } : result;
+  } catch {
+    return { ok: false, msg: "无法写入皮肤包" };
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
 }
 
 export function uninstallSkin(userDataDir: string, packId: string): { ok: boolean; msg?: string } {

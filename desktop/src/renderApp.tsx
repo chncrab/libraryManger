@@ -50,6 +50,13 @@ function AppMode(props: MountOptions) {
   return <App key={nas ? nas.address + "\n" + nas.username : "local"} {...props} nas={!!nas} nasNotice={nas?.notice}
     nasAccount={nas} nasStatus={status}
     onConnectNas={() => setConnecting(true)}
+    onUseOfflineNas={async () => {
+      const result = await window.nasApi.openOffline();
+      if (!result.ok) return result.message;
+      setNas(null);
+      setStatus("local");
+      return "";
+    }}
     onExitNas={async () => {
       setSwitching(true);
       try { await backToLocal(); }

@@ -1,0 +1,114 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+
+const origin = process.env.BOOKLIB_TEST_URL || "http://127.0.0.1:18081";
+const owner = process.env.BOOKLIB_USERNAME || "booklib";
+const password = process.env.BOOKLIB_PASSWORD;
+assert.ok(password, "BOOKLIB_PASSWORD must be the synthetic instance's test secret");
+const readerPassword = "Synthetic-reader-82";
+const api = "/api/v1";
+const id = "demo-winter";
+let cookie;
+
+async function request(route, { method = "GET", data, token, status = 200 } = {}) {
+  const response = await fetch(origin + route, {
+    method, signal: AbortSignal.timeout(8_000),
+    headers: { origin, ...(data === undefined ? {} : { "content-type": "application/json" }),
+      ...(token ? { authorization: "Bearer " + token } : {}), ...(cookie ? { cookie } : {}) },
+    body: data === undefined ? undefined : JSON.stringify(data)
+  });
+  const value = await response.json();
+  assert.equal(response.status, status, `${route}: ${value.error || ""}`);
+  return { value, response };
+}
+
+const get = async (route, token) => (await request(route, { token })).value;
+const send = async (route, data, options = {}) => (await request(route, { method: "POST", data, ...options })).value;
+const login = (username, secret = readerPassword) => send(api + "/session", { username, password: secret });
+const command = async (token, name, args, status = 200) => {
+  const result = await send(api + "/commands", { name, args, key: randomUUID() }, { token, status });
+  return result.value;
+};
+
+if (process.argv.includes("--after-recreate")) {
+  assert.equal((await get("/web/setup")).setup, null);
+  const member = await login("reader-a");
+  assert.equal(member.profile.nickname, "同名读者");
+  assert.match(member.profile.avatar, /^data:image\/png;base64,/);
+  assert.equal(member.appearance.buttonStyle, "ghost");
+  assert.equal((await get(api + "/books/" + id, member.token)).book.readDate, "2026-02-03");
+  assert.ok((await get(api + "/skins", member.token)).packs.some((pack) => pack.id === "smoke-skin"));
+  assert.equal((await login(owner, password)).profile.nickname, "合成管理员");
+  console.log("共享书库、账号资料、权限与皮肤在容器重建后均保留");
+} else {
+  const { setup } = await get("/web/setup");
+  assert.equal(setup.books, 3);
+  await send(api + "/session", { username: owner, password }, { status: 428 });
+  await send("/web/setup/preview", { current: password + "-wrong" }, { status: 403 });
+  assert.match((await send("/web/setup/preview", { current: password })).cover, /^data:image\/png;base64,/);
+  const form = { current: password, username: owner, nickname: "合成管理员", password, library: "共享测试库", layout: "table" };
+  await send("/web/setup", { ...form, current: password + "-wrong" }, { status: 403 });
+  await send("/web/setup", form);
+  await send("/web/setup", form, { status: 409 });
+  const web = await request("/web/session", { method: "POST", data: { username: owner, password } });
+  cookie = web.response.headers.get("set-cookie").split(";", 1)[0];
+  for (const username of ["reader-a", "reader-b", "viewer"]) {
+    await send("/web/accounts", { username, nickname: "同名读者", password: readerPassword }, { status: 201 });
+  }
+  const { accounts } = await get("/web/accounts");
+  const viewer = accounts.find(({ username }) => username === "viewer");
+  const roles = ({ role, enabled, grants }) => ({ role, enabled, grants });
+  const permissions = { ...roles(viewer), grants: { ...viewer.grants, reading: false } };
+  await request("/web/accounts/" + viewer.id, { method: "PATCH", data: { permissions, expected: roles(viewer) } });
+
+  const admin = await login(owner, password);
+  const a = await login("reader-a");
+  const b = await login("reader-b");
+  const view = await login("viewer");
+  assert.equal(a.library.name, admin.library.name);
+  assert.equal(a.library.layout, "table");
+  assert.notEqual(a.library.id, b.library.id);
+  assert.equal(a.profile.nickname, b.profile.nickname);
+  assert.equal((await get(api + "/books/" + id, admin.token)).book.readDate, "2026-01-02");
+  assert.equal((await get(api + "/books/" + id, a.token)).book.readDate, "");
+  assert.deepEqual(await get(api + "/timeline", b.token), []);
+  assert.equal((await get(api + "/books?q=" + encodeURIComponent("林舟"), a.token)).total, 2);
+  await command(a.token, "books:update", [id, { isRead: true, readStart: "2026-02-01", readDate: "2026-02-02" }]);
+  const generation = (await get(api + "/events", a.token)).generation;
+  await command(b.token, "books:update", [id, { isRead: true, readDate: "2026-03-05" }]);
+  assert.equal((await get(api + "/events", a.token)).generation, generation);
+  assert.equal((await get(api + "/timeline", a.token))[0].end, "2026-02-02");
+  assert.equal((await get(api + "/timeline", b.token))[0].end, "2026-03-05");
+  assert.equal((await get(api + "/timeline", admin.token))[0].end, "2026-01-02");
+  await command(a.token, "books:update", [id, { title: "越权编辑", readDate: "2024-01-01" }], 403);
+  await command(a.token, "books:delete", [id], 403);
+  await command(a.token, "backup:now", [], 403);
+  await command(view.token, "books:setRead", [id, true], 403);
+  const state = await get(api + "/reading", a.token);
+  const next = state.records.map((record) => ({ ...record, readDate: "2026-02-03" }));
+  await send(api + "/reading", { expected: state.revision, records: next }, { token: a.token });
+  await send(api + "/reading", { expected: state.revision, records: [] }, { token: a.token, status: 409 });
+  assert.equal((await get(api + "/books/" + id, b.token)).book.readDate, "2026-03-05");
+
+  const avatar = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8zwAAAgEBAY+e2ioAAAAASUVORK5CYII=";
+  await send(api + "/account/profile", { nickname: "同名读者", avatar }, { token: a.token });
+  await send(api + "/account/appearance", { theme: "dark", darkPreset: "obsidian", lightPreset: "paper", buttonStyle: "ghost" }, { token: a.token });
+  const manifest = { schemaVersion: 1, id: "smoke-skin", name: "合成皮肤", version: "1.0.0", provides: { controls: { tokens: { ctrlR: "8px" } } } };
+  const skin = { files: [{ path: "manifest.json", data: Buffer.from(JSON.stringify(manifest)).toString("base64") }] };
+  await send(api + "/skins", skin, { token: a.token, status: 403 });
+  const installed = await send(api + "/skins", skin, { token: admin.token });
+  assert.equal(installed.ok, true, installed.msg);
+  await command(a.token, "files:export", ["installation"], 403);
+  const backup = await command(admin.token, "files:export", ["installation"]);
+  const names = backup.entries.map(({ name }) => name);
+  for (const name of ["library/library.db", "config/.accounts/accounts.json", "config/skins/smoke-skin/manifest.json"]) {
+    assert.ok(names.includes(name), "完整备份缺少 " + name);
+  }
+  await command(admin.token, "files:close", [backup.id]);
+
+  const readerB = accounts.find(({ username }) => username === "reader-b");
+  await request("/web/accounts/" + readerB.id, { method: "DELETE" });
+  await request(api + "/books/" + id, { token: b.token, status: 401 });
+  assert.equal((await get(api + "/books/" + id, a.token)).book.title, "冬夜列车");
+  console.log("首次设置、共享书库、隔离的阅读记录、权限、头像与皮肤通过");
+}
