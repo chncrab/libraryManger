@@ -136,18 +136,32 @@
         app-region: no-drag;
       }
 
-      .startup-logo {
-        width: clamp(88px, 18vmin, 120px);
-        height: auto;
+      .startup-media {
+        display: grid;
+        place-items: center;
+        width: clamp(220px, 52vmin, 440px);
+        aspect-ratio: 16 / 9;
         margin-bottom: 26px;
-        filter: drop-shadow(0 10px 28px rgba(0, 0, 0, 0.55));
-        animation: startup-logo-breathe 2.4s ease-in-out infinite alternate;
         pointer-events: none;
       }
 
-      @keyframes startup-logo-breathe {
-        from { opacity: 0.92; transform: scale(0.985); }
-        to { opacity: 1; transform: scale(1.015); }
+      .startup-media img {
+        grid-area: 1 / 1;
+        height: auto;
+        object-fit: contain;
+      }
+
+      .startup-logo {
+        width: clamp(88px, 18vmin, 120px);
+        filter: drop-shadow(0 10px 28px rgba(0, 0, 0, 0.55));
+      }
+
+      .startup-animation {
+        width: 100%;
+      }
+
+      .startup-media.is-animated .startup-logo {
+        visibility: hidden;
       }
 
       .startup-progress {
@@ -205,9 +219,11 @@
         :root:not([data-motion-pref="0"]) .startup-screen {
           transition: none;
         }
-        :root:not([data-motion-pref="0"]) .startup-logo {
-          animation: none;
-          transform: none;
+        :root:not([data-motion-pref="0"]) .startup-media.is-animated .startup-logo {
+          visibility: visible;
+        }
+        :root:not([data-motion-pref="0"]) .startup-animation {
+          visibility: hidden;
         }
         /* 尊重减少动态：不扫描，保持一段静态填充，收到实际进度后仍按确定进度展示 */
         :root:not([data-motion-pref="0"]) .startup-progress-fill {
@@ -219,9 +235,11 @@
       [data-reduce-motion] .startup-screen {
         transition: none;
       }
-      [data-reduce-motion] .startup-logo {
-        animation: none;
-        transform: none;
+      [data-reduce-motion] .startup-media.is-animated .startup-logo {
+        visibility: visible;
+      }
+      [data-reduce-motion] .startup-animation {
+        visibility: hidden;
       }
       [data-reduce-motion] .startup-progress-fill {
         transition: none;
@@ -235,7 +253,9 @@
     <div id="startup-screen" class="startup-screen">
       <div class="startup-drag" aria-hidden="true"></div>
       <div class="startup-body">
-        <img class="startup-logo" src="./build/icon.png" alt="藏书库" draggable="false" />
+        <div class="startup-media" role="img" aria-label="藏书库">
+          <img class="startup-logo" src="./build/icon.png" alt="" draggable="false" />
+        </div>
         <div
           id="startup-progress"
           class="startup-progress"

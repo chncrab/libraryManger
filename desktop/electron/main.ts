@@ -509,7 +509,11 @@ function createWindow(): void {
     title: "藏书库",
     autoHideMenuBar: true,
     ...(process.platform === "win32"
-      ? { titleBarStyle: "hidden" as const, titleBarOverlay: { height: 36, color: ts.color, symbolColor: ts.symbolColor } }
+      ? {
+          icon: path.join(app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), "build"), "icon.ico"),
+          titleBarStyle: "hidden" as const,
+          titleBarOverlay: { height: 36, color: ts.color, symbolColor: ts.symbolColor }
+        }
       : {}),
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),

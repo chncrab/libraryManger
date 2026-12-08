@@ -1,6 +1,29 @@
 import api from "./api";
 import type { StartupProgress } from "../shared/types";
 
+function prefersReducedMotion(): boolean {
+  const root = document.documentElement;
+  return root.hasAttribute("data-reduce-motion")
+    || (root.dataset.motionPref !== "0" && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+}
+
+function loadStartupAnimation(screen: HTMLElement | null): void {
+  if (!screen || prefersReducedMotion()) return;
+  const media = screen.querySelector(".startup-media");
+  if (!media) return;
+
+  const animation = new Image();
+  animation.className = "startup-animation";
+  animation.alt = "";
+  animation.draggable = false;
+  animation.addEventListener("load", () => {
+    if (!media.isConnected || screen.classList.contains("is-complete") || prefersReducedMotion()) return;
+    media.append(animation);
+    media.classList.add("is-animated");
+  }, { once: true });
+  animation.src = new URL("../build/startup-logo.webp", import.meta.url).href;
+}
+
 function afterFirstPaint(): Promise<void> {
   return new Promise((resolve) => {
     let settled = false;
@@ -76,6 +99,7 @@ async function boot() {
   try {
     stopProgress = api.onStartupProgress(update);
     await afterFirstPaint();
+    loadStartupAnimation(screen);
 
     // 界面模块与开库同时进行；启动层始终先于二者可见。
     const [appModule, library] = await Promise.allSettled([
@@ -106,11 +130,7 @@ async function boot() {
       root.inert = false;
       if (!screen) return;
       screen.setAttribute("aria-hidden", "true");
-      if (
-        document.documentElement.hasAttribute("data-reduce-motion") ||
-        (document.documentElement.dataset.motionPref !== "0" &&
-          window.matchMedia("(prefers-reduced-motion: reduce)").matches)
-      ) {
+      if (prefersReducedMotion()) {
         screen.remove();
         return;
       }
