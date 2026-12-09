@@ -452,7 +452,7 @@ export function FieldCell({
         title={text || (readOnly ? undefined : "点一下编辑")}
       >
         {tagged && values.length ? values.map((name) => (
-          <span key={name} className="mp-tag" style={tagStyle(name)}>{name}</span>
+          <span key={name} className="mp-tag" style={tagStyle(name)} data-filter-value={name}>{name}</span>
         )) : text || "—"}
       </span>
     );

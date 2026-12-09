@@ -6,6 +6,7 @@ import SettingsBackupTab from "./SettingsBackupTab";
 import SettingsAboutTab from "./SettingsAboutTab";
 import SettingsSkinTab, { TAG_SCHEMES, type TagScheme } from "./SettingsSkinTab";
 import type { InstalledSkinPack } from "../../shared/skins";
+import type { FieldDef } from "../../shared/types";
 import type { ButtonStyle, DarkPreset, LightPreset } from "../themes";
 import LegacySyncTools, { type LegacySyncOptions } from "../nas/LegacySyncTools";
 
@@ -43,6 +44,11 @@ interface Props {
   onChangeStartupView: (v: StartupViewPref) => void;
   confirmBookDelete: boolean;
   onChangeConfirmBookDelete: (v: boolean) => void;
+  contextFilterFields: FieldDef[];
+  tableContextFilter: string;
+  onChangeTableContextFilter: (value: string) => void;
+  shelfContextFilter: string;
+  onChangeShelfContextFilter: (value: string) => void;
   onResetZoom: () => void;
   onResetLayout: () => void;
   libraryPath: string;
@@ -105,6 +111,11 @@ export default function SettingsDialog({
   onChangeStartupView,
   confirmBookDelete,
   onChangeConfirmBookDelete,
+  contextFilterFields,
+  tableContextFilter,
+  onChangeTableContextFilter,
+  shelfContextFilter,
+  onChangeShelfContextFilter,
   onResetZoom,
   onResetLayout,
   libraryPath,
@@ -242,6 +253,28 @@ export default function SettingsDialog({
                       记住上次位置
                     </button>
                   </div>
+                </section>
+
+                <section className="settings-sec">
+                  <div className="settings-sec-h"><b>右键筛选</b></div>
+                  {[
+                    { label: "表格模式", auto: true, value: tableContextFilter, change: onChangeTableContextFilter },
+                    { label: "书柜模式", auto: false, value: shelfContextFilter, change: onChangeShelfContextFilter }
+                  ].map(({ label, auto, value, change }) => (
+                    <label className="settings-row" key={label}>
+                      {label}
+                      <select className="mini" value={value} onChange={(event) => change(event.target.value)}>
+                        {auto ? <option value="auto">自动筛选</option> : null}
+                        {contextFilterFields.map(({ key, label: fieldLabel }) => (
+                          <option key={key} value={"field:" + key}>默认按{fieldLabel}筛选</option>
+                        ))}
+                        {value.startsWith("field:") && !contextFilterFields.some(({ key }) => value === "field:" + key) ? (
+                          <option value={value} disabled>默认筛选字段不可用</option>
+                        ) : null}
+                        <option value="off">关闭筛选</option>
+                      </select>
+                    </label>
+                  ))}
                 </section>
 
                 <section className="settings-sec">

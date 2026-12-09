@@ -55,7 +55,8 @@ import { loadJson, loadStr, removePref, saveJson, saveStr } from "./store";
 import { DEFAULT_HIDDEN, sortablesOf } from "./columns";
 import { EMPTY_ADV, EMPTY_VIEW_FILTER, FIXED_VIEW_ID } from "../shared/types";
 import { loadViews, saveViews } from "./viewBridge";
-import { FILTER_OPS, isActiveBookRule } from "../shared/filterRules";
+import { FILTER_OPS, isActiveBookRule, type BookFilterRule } from "../shared/filterRules";
+import { contextBookRules, contextFilterFields, type BookFilterCell } from "./contextBookFilter";
 import type { DraftBookInput, NewBookInput } from "../shared/bookCreation";
 import { newBookDefaults } from "./newBookDefaults";
 import type {
@@ -93,6 +94,7 @@ interface TempState {
   qNow: string;
   filter: FilterState;
   adv: AdvFilter;
+  contextFilter?: BookFilterRule;
   /** 暂时隐藏的旧版高级筛选键，组规则的隐藏记在规则自己的 paused 上 */
   pausedAdv: string[];
 }
@@ -121,6 +123,7 @@ interface CtxState {
   y: number;
   items: CtxItem[];
   book: BookRow;
+  filterRules?: BookFilterRule[];
 }
 
 export default function App({ startupError, onStartupReady, nas, nasNotice, nasAccount, nasStatus, onConnectNas, onExitNas, onUseOfflineNas }: {
@@ -186,6 +189,8 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
   const [startupView, setStartupView] = useState<StartupViewPref>(() => normalizeStartupView(loadStr("startupView", "last")));
   const nasViewKey = nasAccount ? JSON.stringify([nasAccount.address, nasAccount.id || nasAccount.username]) : "";
   const [confirmBookDelete, setConfirmBookDelete] = useState<boolean>(() => loadStr("confirmBookDelete", "1") !== "0");
+  const [tableContextFilter, setTableContextFilter] = useState(() => loadStr("tableContextFilter", "auto"));
+  const [shelfContextFilter, setShelfContextFilter] = useState(() => loadStr("shelfContextFilter", "off"));
   const [viewPrefsGen, setViewPrefsGen] = useState(0);
   const startupApplied = useRef(false);
   const [motionPref, setMotionPref] = useState<"auto" | "1" | "0">(() => {
@@ -213,6 +218,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
   const [cats, setCats] = useState<CatNode[]>([]);
   /* 字段定义：表格列、详情行、排序键、筛选控件全从它来 */
   const [fields, setFields] = useState<FieldDef[]>([]);
+  const filterableFields = useMemo(() => contextFilterFields(fields), [fields]);
 
   const [seriesRows, setSeriesRows] = useState<SeriesInfo[]>([]);
   const [seriesRowsKey, setSeriesRowsKey] = useState("");
@@ -452,6 +458,8 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
 
   useEffect(() => saveStr("startupView", startupView), [startupView]);
   useEffect(() => saveStr("confirmBookDelete", confirmBookDelete ? "1" : "0"), [confirmBookDelete]);
+  useEffect(() => saveStr("tableContextFilter", tableContextFilter), [tableContextFilter]);
+  useEffect(() => saveStr("shelfContextFilter", shelfContextFilter), [shelfContextFilter]);
 
   /* 当前标签在配置里没了（坏数据或别处删掉）就回「全部」 */
   useEffect(() => {
@@ -643,12 +651,20 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
     });
   };
 
-  const clearFilters = () => setTemp({ filter: { ...EMPTY_FILTER }, adv: { ...EMPTY_ADV, fvals: [] }, pausedAdv: [] });
+  const clearFilters = () => setTemp({ filter: { ...EMPTY_FILTER }, adv: { ...EMPTY_ADV, fvals: [] }, contextFilter: undefined, pausedAdv: [] });
   const clearSearch = () => setTemp({ q: "", qNow: "" });
 
   const activeCategories = temp.filter.categories.filter((name) => !temp.filter.pausedCategories.includes(name));
   const includeCategories = activeCategories.filter((name) => !temp.filter.excludedCategories.includes(name));
   const excludeCategories = activeCategories.filter((name) => temp.filter.excludedCategories.includes(name));
+  const activeContextRule = temp.contextFilter?.paused ? undefined : temp.contextFilter;
+  const advancedGroup = temp.adv.group;
+  const activeRules = (advancedGroup?.rules || []).filter((rule) => !rule.paused);
+  // Merge compatible rules so older NAS versions can still apply the common cases.
+  const separateContextRule = activeContextRule && advancedGroup?.join === "or" && activeRules.length > 1;
+  const appliedGroup = activeContextRule && !separateContextRule
+    ? { join: "and" as const, rules: [...activeRules, activeContextRule] }
+    : advancedGroup && { join: advancedGroup.join, rules: activeRules };
   const effectiveAdv: AdvFilter = {
     ...temp.adv,
     ratingMin: temp.pausedAdv.includes("rmin") ? null : temp.adv.ratingMin,
@@ -658,12 +674,8 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
     hasReview: temp.pausedAdv.includes("hasrv") ? null : temp.adv.hasReview,
     note: temp.pausedAdv.includes("note") ? "" : temp.adv.note,
     fvals: (temp.adv.fvals || []).filter((fv) => !temp.pausedAdv.includes("fv-" + fv.key)),
-    group: temp.adv.group
-      ? {
-          join: temp.adv.group.join,
-          rules: temp.adv.group.rules.filter((rule) => !rule.paused).map(({ paused: _paused, ...rule }) => rule)
-        }
-      : undefined
+    group: appliedGroup,
+    contextRule: separateContextRule ? activeContextRule : undefined
   };
 
   const presetKey = JSON.stringify(currentView.filter);
@@ -919,30 +931,30 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [page, views]);
 
-  const openCtx = (e: React.MouseEvent, b: BookRow) => {
+  const openCtx = (e: React.MouseEvent, b: BookRow, cell?: BookFilterCell) => {
     e.preventDefault();
     e.stopPropagation();
+    const rules = contextBookRules(filterableFields, b, cell ? tableContextFilter : shelfContextFilter, cell);
+    const fieldLabel = rules.length ? filterableFields.find(({ key }) => key === rules[0].key)?.label : undefined;
+    const filters: CtxItem[] = rules.map((rule, index) => ({ key: "filter-" + index, label: "按" + fieldLabel + "筛选「" + rule.value + "」" }));
+    const filterItems = filters.length ? [{ key: "s1", label: "", sep: true }, ...filters] : [];
     /* 右键落在已多选的条目上，菜单整批生效，不再只对一本 */
     if (picked.length > 1 && picked.includes(b.id)) {
       const items: CtxItem[] = [
         ...(canAdd ? [{ key: "copyMany", label: "为这 " + picked.length + " 本创建副本" }] : []),
         ...(canDelete ? [{ key: "delMany", label: "删除这 " + picked.length + " 本", danger: true }] : [])
       ];
-      if (items.length) setCtx({ x: e.clientX, y: e.clientY, items, book: b });
+      if (items.length || filters.length) setCtx({ x: e.clientX, y: e.clientY, items: items.length ? [...items, ...filterItems] : filters, book: b, filterRules: rules });
       return;
     }
-    const filters: CtxItem[] = [
-      ...(b.seriesId ? [{ key: "series", label: b.seriesName ? "按《" + b.seriesName + "》筛选" : "按所属系列筛选" }] : []),
-      ...(b.categories.length ? [{ key: "cat", label: "按「" + b.categories[0] + "」筛选" }] : [])
-    ];
     const items: CtxItem[] = [
       { key: "open", label: "查看详情" },
       ...(canAdd ? [{ key: "copy", label: "创建副本" }] : []),
       { key: "copyName", label: "复制书名和作者" },
-      ...(filters.length ? [{ key: "s1", label: "", sep: true }, ...filters] : []),
+      ...filterItems,
       ...(canDelete ? [{ key: "s2", label: "", sep: true }, { key: "del", label: "删除书籍", danger: true }] : [])
     ];
-    setCtx({ x: e.clientX, y: e.clientY, items, book: b });
+    setCtx({ x: e.clientX, y: e.clientY, items, book: b, filterRules: rules });
   };
 
   const pickCtx = async (key: string) => {
@@ -984,8 +996,11 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
         onOk: doDeleteMany
       });
     }
-    if (key === "series" && b.seriesId) patch({ seriesId: b.seriesId });
-    if (key === "cat" && b.categories.length) patch({ categories: [b.categories[0]] });
+    if (key.startsWith("filter-")) {
+      const rule = ctx?.filterRules?.[Number(key.slice(7))];
+      if (rule) setTemp({ contextFilter: rule });
+      return;
+    }
     if (key === "del") {
       const doDeleteOne = async () => {
         await api.deleteBook(b.id);
@@ -1401,6 +1416,17 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
       }
     });
   }
+  if (temp.contextFilter) {
+    const rule = temp.contextFilter;
+    chips.push({
+      key: "context-filter",
+      label: [filterableFields.find((f) => f.key === rule.key)?.label || rule.key, FILTER_OPS[rule.op], rule.value].join(" "),
+      advanced: true,
+      paused: !!rule.paused,
+      togglePause: () => setTemp({ contextFilter: { ...rule, paused: !rule.paused } }),
+      clear: () => setTemp({ contextFilter: undefined })
+    });
+  }
   const advCount =
     [temp.adv.ratingMin, temp.adv.ratingMax, temp.adv.yearFrom, temp.adv.yearTo].filter((x) => x != null).length +
     (temp.adv.hasReview === null ? 0 : 1) +
@@ -1416,7 +1442,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
     temp.filter.states.length > 0 ||
     temp.filter.decades.length > 0 ||
     temp.filter.seriesId !== null ||
-    advCount > 0;
+    advCount > 0 || !!temp.contextFilter;
 
   /* 系列在内存里按册数、名字、均分或最近改动排 */
   const shownSeries = useMemo(() => {
@@ -1828,6 +1854,11 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
           onChangeStartupView={setStartupView}
           confirmBookDelete={confirmBookDelete}
           onChangeConfirmBookDelete={setConfirmBookDelete}
+          contextFilterFields={filterableFields}
+          tableContextFilter={tableContextFilter}
+          onChangeTableContextFilter={setTableContextFilter}
+          shelfContextFilter={shelfContextFilter}
+          onChangeShelfContextFilter={setShelfContextFilter}
           onResetZoom={() => {
             for (const k of [
               "tableZoomSize",

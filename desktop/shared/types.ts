@@ -1,7 +1,7 @@
 /** 主进程与渲染进程共用的类型。改这里两边同时生效。 */
 
 import type { BookSearchField } from "./bookSearch";
-import type { BookFilterGroup } from "./filterRules";
+import type { BookFilterGroup, BookFilterRule } from "./filterRules";
 import type { NewBookInput, NewBookOptions, NewBookResult } from "./bookCreation";
 import type { SkinInstallResult, SkinListResult } from "./skins";
 import type { ViewPreferenceKey, ViewPreferences } from "./viewPreferences";
@@ -157,6 +157,8 @@ export interface BookRow {
 /** 高级筛选的区间与存在性条件，面板里填，空值表示不限 */
 export interface AdvFilter {
   group?: BookFilterGroup;
+  /** 与高级筛选组同时生效的右键条件。 */
+  contextRule?: BookFilterRule;
   ratingMin: number | null;
   ratingMax: number | null;
   yearFrom: number | null;

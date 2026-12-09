@@ -2,35 +2,16 @@ import { app, dialog, ipcMain, shell, type BrowserWindow, type IpcMainInvokeEven
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { UpdateInstallResult, UpdateStatus } from "../shared/updates";
-import { downloadVerifiedInstaller, fetchPublishedVersions, newerVersion, RELEASES_PAGE, type PublishedVersions } from "./releaseUpdates";
-
-type Lookup = { versions: PublishedVersions; message?: string; checkedAt: number };
+import { downloadVerifiedInstaller, selectClientUpdate, RELEASES_PAGE } from "./releaseUpdates";
+import { createUpdateLookup } from "./updateCatalog";
+import { readNasServerVersion } from "./nasClient";
 
 export function registerUpdateIpc(
   mainWindow: () => BrowserWindow | null,
   saveBeforeUpdate: () => Promise<{ ok: boolean; msg?: string }>
 ): void {
-  let cached: Lookup | undefined;
-  let checking: Promise<Lookup> | undefined;
+  const lookup = createUpdateLookup(path.join(app.getPath("userData"), "update-catalog.json"), fetch);
   let installing = false;
-
-  function lookup(refresh = false): Promise<Lookup> {
-    if (checking) return checking;
-    const maxAge = refresh || cached?.message ? 15_000 : 5 * 60_000;
-    if (cached && Date.now() - cached.checkedAt < maxAge) return Promise.resolve(cached);
-    checking = fetchPublishedVersions(fetch)
-      .then((versions) => ({ versions, checkedAt: Date.now() }))
-      .catch((error: unknown) => ({
-        versions: {},
-        message: error instanceof Error && error.message.startsWith("GitHub")
-          ? error.message
-          : "无法查询 GitHub，请检查网络后重试",
-        checkedAt: Date.now()
-      }))
-      .then((result) => { cached = result; return result; })
-      .finally(() => { checking = undefined; });
-    return checking;
-  }
 
   function verifyWindow(event: IpcMainInvokeEvent): BrowserWindow {
     const window = mainWindow();
@@ -40,20 +21,23 @@ export function registerUpdateIpc(
     return window;
   }
 
-  function status(result: Lookup): UpdateStatus {
-    const currentClient = app.getVersion();
-    const { latestClient, latestServer, installer } = result.versions;
-    const clientUpdateAvailable = newerVersion(latestClient, currentClient);
-    return {
-      currentClient, latestClient, latestServer, clientUpdateAvailable,
-      canInstall: clientUpdateAvailable && !!installer && app.isPackaged && process.platform === "win32" && process.arch === "x64",
-      message: result.message
-    };
-  }
+  const supportsInstall = () => app.isPackaged && process.platform === "win32" && process.arch === "x64";
 
   ipcMain.handle("updates:check", async (event, refresh: unknown): Promise<UpdateStatus> => {
     verifyWindow(event);
-    return status(await lookup(refresh === true));
+    const [result, currentServer] = await Promise.all([lookup(refresh === true), readNasServerVersion()]);
+    const currentClient = app.getVersion();
+    const { channel, update } = selectClientUpdate(result.versions, currentClient);
+    return {
+      currentClient, channel, currentServer,
+      latestStableClient: result.versions.clients.stable?.version,
+      latestDevelopmentClient: result.versions.clients.development?.version,
+      latestServer: result.versions.latestServer,
+      clientUpdateAvailable: !!update,
+      canInstall: !!update?.installer && supportsInstall(),
+      checkedAt: result.checkedAt,
+      message: result.message
+    };
   });
   ipcMain.handle("updates:releases", (event) => {
     verifyWindow(event);
@@ -67,15 +51,15 @@ export function registerUpdateIpc(
     let launched = false;
     try {
       const result = await lookup();
-      const { installer, latestClient } = result.versions;
-      if (!status(result).canInstall || !installer) return { ok: false, message: result.message || "当前没有可直接安装的客户端更新" };
+      const { update } = selectClientUpdate(result.versions, app.getVersion());
+      if (!update?.installer || !supportsInstall()) return { ok: false, message: result.message || "当前没有可直接安装的客户端更新" };
       folder = await fs.mkdtemp(path.join(app.getPath("temp"), "booklib-update-"));
       const destination = path.join(folder, "BookLib-Setup.exe");
-      await downloadVerifiedInstaller(installer, destination, fetch);
+      await downloadVerifiedInstaller(update.installer, destination, fetch);
       if (window.isDestroyed()) return { ok: false, message: "更新窗口已关闭" };
       const confirmed = await dialog.showMessageBox(window, {
         type: "question",
-        message: `安装藏书库 v${latestClient}？`,
+        message: `安装藏书库 v${update.version}？`,
         detail: "安装包已通过 SHA-256 校验。继续将保存修改、关闭藏书库并打开安装向导。",
         buttons: ["取消", "安装更新"],
         defaultId: 1,

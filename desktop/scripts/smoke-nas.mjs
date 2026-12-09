@@ -22,9 +22,14 @@ assert.ok(!occupied, "The CDP test port is already in use");
 
 // A loopback proxy counts requests and can fail one poll without touching the NAS container.
 const observed = { events: 0, failEvents: 0, lostWrites: 0, writeBodies: [], assets: new Map(), conditional: 0,
-  assetsBySession: new Map(), firstRequestValidators: 0 };
+  assetsBySession: new Map(), firstRequestValidators: 0, versionReply: undefined };
 const proxy = backend.protocol === "http:" && backend.hostname === "127.0.0.1" ? http.createServer(async (req, res) => {
   const route = new URL(req.url, backend);
+  if (route.pathname === "/api/v1" && observed.versionReply !== undefined) {
+    const status = observed.versionReply === null ? 503 : 200;
+    res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(observed.versionReply));
+    return;
+  }
   if (route.pathname === "/api/v1/events") {
     observed.events++;
     if (observed.failEvents > 0) {
@@ -156,7 +161,7 @@ function evaluate(fn, ...args) {
 
 async function click(label, scope = "body") {
   const clicked = await evaluate((text, selector) => {
-    const button = [...document.querySelectorAll(selector + " button")]
+    const button = [...document.querySelectorAll(selector + ' :is(button, [role="menuitem"])')]
       .find((item) => (item.textContent.trim() === text || item.getAttribute("aria-label") === text) && !item.disabled);
     button?.click();
     return !!button;
@@ -235,12 +240,47 @@ try {
   const serverVersion = JSON.parse(fs.readFileSync(new URL("../../server/package.json", import.meta.url), "utf8")).version;
   const clientVersion = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).version;
   assert.equal(await evaluate(async () => (await window.nasApi.current()).serverVersion), serverVersion);
+  await evaluate(() => document.querySelector('tr[data-book-id="demo-winter"] td[data-col="authors"]').dispatchEvent(
+    new MouseEvent("contextmenu", { bubbles: true, cancelable: true })
+  ));
+  await until("NAS table did not offer the selected field as a filter", () => has(".ctx", "按作者筛选「林舟」"));
+  await click("按作者筛选「林舟」", ".ctx");
+  await until("NAS author filter did not narrow the table", () => evaluate(() => {
+    const ids = [...document.querySelectorAll('.table tbody [data-book-id]')].map((row) => row.dataset.bookId).sort();
+    return ids.join(",") === "demo-spring,demo-winter";
+  }));
+  await evaluate(() => document.querySelector(".adv-chip").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })));
+  await until("Removing the filter did not restore NAS rows", () => has(".body", "窗边漫游"));
+  const combined = await evaluate(async () => (await window.api.listBooks({
+    adv: { group: { join: "or", rules: [
+      { key: "title", op: "eq", value: "冬夜列车" }, { key: "title", op: "eq", value: "窗边漫游" }
+    ] }, contextRule: { key: "authors", op: "eq", value: "林舟" } }
+  })).rows.map((row) => row.id));
+  assert.deepEqual(combined, ["demo-winter"]);
   await evaluate(() => document.querySelector(".nas-more-trigger")?.click());
   await until("The More menu did not open", () => has("#nas-account-panel", "版本与更新"));
   await click("版本与更新", "#nas-account-panel");
   await until("The More panel did not show the client version", () => has("#nas-account-panel .version-rows dd:nth-of-type(1)", "当前 v" + clientVersion));
   assert.ok(await has("#nas-account-panel .version-rows dd:nth-of-type(2)", "当前 v" + serverVersion));
-  assert.ok(await has("#nas-account-panel .version-panel", "服务端更新暂未开放"));
+  assert.ok(await has("#nas-account-panel .version-panel", "GitHub 最新稳定版"));
+  assert.ok(await has("#nas-account-panel .version-panel", "GitHub 最新开发版"));
+  assert.equal(await has("#nas-account-panel .version-panel", "服务端更新暂未开放"), false);
+  await until("The panel did not show the source or check time of the version manifest", () => evaluate(() => {
+    const note = document.querySelector("#nas-account-panel .version-note.dim")?.textContent || "";
+    return note.includes("上次成功检查") || note.includes("随客户端附带的发行记录");
+  }), 15000);
+  if (proxy) {
+    await until("The initial update check did not finish", () => evaluate(() => [...document.querySelectorAll(".version-actions button")]
+      .some((button) => button.textContent === "检查更新" && !button.disabled)), 15000);
+    observed.versionReply = { version: 1, serverVersion: "0.3.13-dev.10" };
+    await click("检查更新", "#nas-account-panel");
+    await until("Checking updates reused the login-time server version", () => has("#nas-account-panel .version-rows dd:nth-of-type(2)", "当前 v0.3.13-dev.10"), 15000);
+    for (const [response, state] of [[{ version: 1 }, "unreported"], [null, "unreachable"]]) {
+      observed.versionReply = response;
+      assert.equal(await evaluate(async () => (await window.api.checkUpdates()).currentServer.state), state);
+    }
+    observed.versionReply = undefined;
+  }
   await click("返回", "#nas-account-panel");
   await until("Returning from version information did not restore More", () => has("#nas-account-panel", "设置…"));
   await click("设置…", "#nas-account-panel");

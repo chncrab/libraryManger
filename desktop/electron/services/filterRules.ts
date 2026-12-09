@@ -18,6 +18,7 @@ const BOOK_COLUMNS: Record<string, string> = {
   publishDate: "publish_date",
   publishYear: "publish_year",
   read: "is_read",
+  reading: "is_reading",
   readStart: "read_start",
   readDate: "read_date",
   rating: "rating",
@@ -81,7 +82,8 @@ export function filterRulesWhere(db: DB, group: BookFilterGroup | undefined, ali
       condition = `(${expr} IS NOT NULL AND ${expr} <> '')`;
     } else {
       if (!raw || (numeric && !Number.isFinite(value))) continue;
-      if (field.type === "date" && !/^\d{4}-\d{2}-\d{2}$/.test(raw)) continue;
+      if (field.type === "date" && !/^\d{4}-\d{2}-\d{2}$/.test(raw) &&
+          !((rule.op === "eq" || rule.op === "neq") && /^\d{4}(?:-\d{1,2}(?:-\d{1,2})?)?$/.test(raw))) continue;
       if (rule.op === "contains" || rule.op === "notContains") {
         condition = `INSTR(LOWER(${expr}), LOWER(?)) > 0`;
       } else {

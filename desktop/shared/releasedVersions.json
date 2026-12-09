@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "clients": {
+    "stable": {
+      "version": "0.3.11",
+      "installer": {
+        "url": "https://github.com/chncrab/libraryManger/releases/download/v0.3.11/booklib-0.3.11-windows-x64-setup.exe",
+        "sha256": "211993efa610884214025710e59ef5b1714d07db02766bdfce2463fadc8eea02",
+        "size": 99086156
+      }
+    }
+  },
+  "latestServer": "0.3.11"
+}

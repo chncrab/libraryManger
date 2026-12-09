@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import api from "../api";
 import type { UpdateStatus } from "../../shared/updates";
+import { parseReleaseVersion } from "../../shared/version";
 import "./VersionPanel.css";
 
 const version = (value?: string) => value ? "v" + value : "未获取";
@@ -51,17 +52,30 @@ export default function VersionPanel({ clientVersion, serverVersion }: {
     }
   }
 
+  const currentClient = status?.currentClient || clientVersion;
+  const channel = status?.channel ?? (parseReleaseVersion(currentClient)?.development === undefined ? "stable" : "development");
+  const latestClient = channel === "stable" ? status?.latestStableClient : status?.latestDevelopmentClient;
   const notice = installing ? "正在下载并校验安装包…"
-    : message || (checking ? "正在查询 GitHub Release…" : status?.message)
-    || (status?.clientUpdateAvailable && !status.canInstall ? "请从 GitHub Release 手动下载安装包"
-      : status?.latestClient && !status.clientUpdateAvailable ? "当前客户端无需更新" : "");
-  const serverText = serverVersion === undefined ? "未连接" : serverVersion === null ? "旧服务端未提供" : version(serverVersion);
+    : message || (checking ? "正在读取版本清单…" : status?.message)
+    || (status?.clientUpdateAvailable && !status.canInstall ? "请从 GitHub Release 手动下载更新包"
+      : latestClient && !status?.clientUpdateAvailable ? "当前通道无需更新" : "");
+  const server = status?.currentServer;
+  const serverText = server?.state === "available" ? version(server.version)
+    : server?.state === "unreachable" ? "获取失败"
+    : server?.state === "unreported" ? "旧服务端未提供"
+    : server?.state === "disconnected" || serverVersion === undefined ? "未连接"
+    : serverVersion === null ? "查询中" : version(serverVersion);
+  const developmentText = status && !status.message && !status.latestDevelopmentClient ? "暂无开发版" : version(status?.latestDevelopmentClient);
 
   return (
     <div className="version-panel">
       <dl className="version-rows">
         <dt>客户端</dt>
-        <dd>当前 {version(status?.currentClient || clientVersion)}<br />GitHub 最新 {version(status?.latestClient)}</dd>
+        <dd>
+          当前 {version(currentClient)}（{channel === "stable" ? "稳定版" : "开发版"}）<br />
+          GitHub 最新稳定版 {version(status?.latestStableClient)}<br />
+          GitHub 最新开发版 {developmentText}
+        </dd>
         <dt>服务端</dt>
         <dd>当前 {serverText}<br />GitHub 最新 {version(status?.latestServer)}</dd>
       </dl>
@@ -74,7 +88,9 @@ export default function VersionPanel({ clientVersion, serverVersion }: {
         }}>GitHub 发布</button>
       </div>
       {notice ? <p className="version-note" role="status">{notice}</p> : null}
-      <p className="version-note dim">服务端更新暂未开放</p>
+      {status ? <p className="version-note dim">{status.checkedAt
+        ? "上次成功检查 " + new Date(status.checkedAt).toLocaleString("zh-CN", { hour12: false })
+        : "版本来自随客户端附带的发行记录"}</p> : null}
     </div>
   );
 }

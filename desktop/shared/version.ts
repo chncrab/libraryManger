@@ -1,47 +1,55 @@
-export type Version = [number, number, number];
-
-/**
- * Matches stable versions only: an optional lowercase "v" followed by three
- * dot-separated numbers. Leading zeros are rejected unless the number is "0".
- */
-const STABLE_VERSION_PATTERN = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
-
-function parsePart(value: string): number | null {
-  const part = Number(value);
-  return Number.isSafeInteger(part) ? part : null;
+export interface ReleaseVersion {
+  major: number;
+  minor: number;
+  patch: number;
+  development?: number;
 }
 
-export function parseVersion(value: unknown): Version | null {
-  if (typeof value !== "string") {
+const RELEASE_VERSION =
+  /^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-dev\.(0|[1-9][0-9]*))?$/;
+
+export function parseReleaseVersion(value: unknown): ReleaseVersion | null {
+  if (typeof value !== "string") return null;
+
+  const match = RELEASE_VERSION.exec(value);
+  if (!match || match[0].length !== value.length) return null;
+
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  const patch = Number(match[3]);
+  const development = match[4] === undefined ? undefined : Number(match[4]);
+
+  if (
+    !Number.isSafeInteger(major) ||
+    !Number.isSafeInteger(minor) ||
+    !Number.isSafeInteger(patch) ||
+    (development !== undefined && !Number.isSafeInteger(development))
+  ) {
     return null;
   }
 
-  const match = STABLE_VERSION_PATTERN.exec(value);
-  if (match === null) {
-    return null;
-  }
-
-  const major = parsePart(match[1]);
-  const minor = parsePart(match[2]);
-  const patch = parsePart(match[3]);
-  if (major === null || minor === null || patch === null) {
-    return null;
-  }
-
-  return [major, minor, patch];
+  return development === undefined
+    ? { major, minor, patch }
+    : { major, minor, patch, development };
 }
 
-export function compareVersion(left: Version, right: Version): number {
-  for (let index = 0; index < 3; index += 1) {
-    if (left[index] !== right[index]) {
-      return left[index] < right[index] ? -1 : 1;
-    }
-  }
-
-  return 0;
+export function formatReleaseVersion(version: ReleaseVersion): string {
+  const base = `${version.major}.${version.minor}.${version.patch}`;
+  return version.development === undefined
+    ? base
+    : `${base}-dev.${version.development}`;
 }
 
-export function releaseVersion(value: unknown): string | undefined {
-  const version = parseVersion(value);
-  return version === null ? undefined : version.join(".");
+export function compareReleaseVersions(
+  a: ReleaseVersion,
+  b: ReleaseVersion,
+): number {
+  const base = a.major - b.major || a.minor - b.minor || a.patch - b.patch;
+  if (base !== 0) return base;
+
+  if (a.development === undefined) {
+    return b.development === undefined ? 0 : 1;
+  }
+  if (b.development === undefined) return -1;
+  return a.development - b.development;
 }

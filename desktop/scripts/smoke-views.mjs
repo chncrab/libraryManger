@@ -80,6 +80,17 @@ function seed(work) {
     add("m1", "苍蓝钢铁 1", "漫画", aoki, 1, true, 7, [scifi]);
     add("m2", "苍蓝钢铁 2", "漫画", aoki, 2, false, null, []);
     add("m3", "星海漫画短篇", "漫画", null, null, false, null, [mystery]);
+    const travel = addCat.run("旅行", 1, 2, topic).lastInsertRowid;
+    link.run("n1", travel);
+    const author = db.prepare("INSERT INTO authors (name) VALUES (?)");
+    const authorLink = db.prepare("INSERT INTO book_authors (book_id, author_id) VALUES (?, ?)");
+    authorLink.run("n1", author.run("甲作者").lastInsertRowid);
+    const coauthor = author.run("乙作者").lastInsertRowid;
+    authorLink.run("n1", coauthor);
+    authorLink.run("n3", coauthor);
+    db.prepare("UPDATE books SET country = '日本' WHERE id = 'n1'").run();
+    const imprint = db.prepare("INSERT INTO fields (key, label, type, ord, filterable) VALUES ('test-imprint', '版本', 'text', 100, 1)").run().lastInsertRowid;
+    db.prepare("INSERT INTO book_field_values (book_id, field_id, val) VALUES ('n1', ?, '初版')").run(imprint);
   })();
   closeDb();
 
@@ -229,6 +240,19 @@ async function smoke() {
   const until = (label, read, timeout) => app.until(label, read, timeout);
   const query = (selector) => run((sel) => Boolean(document.querySelector(sel)), selector);
   const count = (selector) => run((sel) => document.querySelectorAll(sel).length, selector);
+  const rightClick = (selector) => run((sel) => document.querySelector(sel).dispatchEvent(
+    new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 200, clientY: 160 })
+  ), selector);
+  const contextOptions = () => run(() => [...document.querySelectorAll('.ctx [role="menuitem"]')].map((item) => item.textContent.trim()));
+  const closeContext = () => run(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
+  const openSettings = () => run(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: ",", ctrlKey: true, bubbles: true })));
+  const closeSettings = () => run(() => document.querySelector(".settings-dlg .xbtn").click());
+  const setContextPreference = (mode, choice) => run((label, value) => {
+    const row = [...document.querySelectorAll(".settings-dlg label.settings-row")].find((item) => item.firstChild?.textContent === label);
+    const select = row.querySelector("select");
+    select.value = value;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  }, mode, choice);
   const profileConfig = path.join(work, "profile", "config.json");
   const readConfig = () => JSON.parse(fs.readFileSync(profileConfig, "utf8"));
   const bookTitleHandle = '.table:not(.sertable) th[data-col="title"] .col-resize';
@@ -536,9 +560,56 @@ async function smoke() {
     check("固定 ID 不能写进配置", fixedRejected === false);
     check("失败的写入没有动原配置", (await viewsApi()).views.length === 4);
 
+    const firstBook = 'tr[data-book-id="n1"]';
+    await rightClick(firstBook + ' td[data-col="authors"]');
+    await until("作者单元格右键列出实际作者", async () => {
+      const choices = await contextOptions();
+      return choices.includes("按作者筛选「甲作者」") && choices.includes("按作者筛选「乙作者」") && choices.filter((label) => label.includes("筛选")).length === 2;
+    });
+    await run(() => [...document.querySelectorAll('.ctx [role="menuitem"]')]
+      .find((item) => item.textContent.trim() === "按作者筛选「乙作者」").click());
+    await until("作者右键筛选只显示命中的书", async () => (await count(BOOK_ROWS)) === 2 && (await query(".adv-chip")));
+    await rightClick(".adv-chip");
+    await until("移除右键筛选标签后恢复列表", async () => (await count(BOOK_ROWS)) === 11);
+    await rightClick(firstBook + ' td[data-col="country"]');
+    check("自动筛选按国籍列的值生成菜单", (await contextOptions()).includes("按国籍筛选「日本」"));
+    await rightClick(firstBook + ' td[data-col="test-imprint"]');
+    check("右键按自定义字段筛选", (await contextOptions()).includes("按版本筛选「初版」"));
+    await run(() => [...document.querySelectorAll('.ctx [role="menuitem"]')]
+      .find((item) => item.textContent.trim() === "按版本筛选「初版」").click());
+    await until("自定义字段值筛选命中唯一书目", async () => (await count(BOOK_ROWS)) === 1 && (await query(firstBook)));
+    await rightClick(".adv-chip");
+    await until("清除自定义字段筛选", async () => (await count(BOOK_ROWS)) === 11);
+    await rightClick(firstBook + ' td[data-col="categories"] [data-filter-value="旅行"]');
+    const categoryMenu = await contextOptions();
+    check("只按实际点到的分类标签筛选", categoryMenu.includes("按分类筛选「旅行」") && !categoryMenu.includes("按分类筛选「科幻」"));
+    await rightClick(firstBook + ' td[data-col="subtitle"]');
+    check("空单元格保留书本操作", (await contextOptions()).includes("查看详情") && !(await contextOptions()).some((label) => label.includes("筛选")));
+    await closeContext();
+    await openSettings();
+    await until("打开右键筛选设置", () => query(".settings-dlg"));
+    await setContextPreference("表格模式", "off");
+    await closeSettings();
+    await rightClick(firstBook + ' td[data-col="authors"]');
+    check("关闭表格右键筛选后保留复制操作", (await contextOptions()).includes("复制书名和作者") && !(await contextOptions()).some((label) => label.includes("筛选")));
+    await closeContext();
+
     /* ---- 二、四个预设范围 ---- */
     await clickTab("小说");
     await until("小说书架 8 张卡", async () => (await count(".card")) === 8, 10000);
+    const novelCard = '.card[title="银河英雄传说 1 黎明篇"]';
+    await rightClick(novelCard);
+    check("书柜默认关闭右键筛选", (await contextOptions()).includes("查看详情") && !(await contextOptions()).some((label) => label.includes("筛选")));
+    await closeContext();
+    await openSettings();
+    await until("打开书柜右键筛选设置", () => query(".settings-dlg"));
+    await setContextPreference("表格模式", "field:series");
+    await setContextPreference("书柜模式", "field:categories");
+    await until("两种右键筛选偏好写入配置", () => {
+      const prefs = readConfig().viewPreferences;
+      return prefs.tableContextFilter === "field:series" && prefs.shelfContextFilter === "field:categories";
+    });
+    await closeSettings();
     await zoomIn(".grid.shelf-zoom");
     await until("书架封面尺寸写入配置", async () => readConfig().viewPreferences["shelfZoom.book"] > 1);
     const shelfTrack = await readZoom(".grid.shelf-zoom", "--shelf-track");
@@ -699,7 +770,7 @@ async function smoke() {
     await until("当前视图写入配置", async () =>
       readConfig().viewPreferences.lastViewId === (await viewsApi()).views.find((v) => v.name === "乙系列表格").id);
     await run(() => {
-      for (const key of ["bookColumnWidths", "tableZoomSize", "shelfZoom.book", "lastViewId", "startupView"]) {
+      for (const key of ["bookColumnWidths", "tableZoomSize", "shelfZoom.book", "lastViewId", "startupView", "tableContextFilter", "shelfContextFilter"]) {
         localStorage.removeItem("booklib." + key);
       }
     });
@@ -714,9 +785,15 @@ async function smoke() {
     await clickTab("全部");
     await until("重启后恢复拖动后的列宽和表格缩放", async () =>
       (await readTitleWidth()) === 340 && (await readZoom(".table-zoom", "--table-zoom-size")) === "15px");
+    await rightClick(firstBook + ' td[data-col="authors"]');
+    check("表格重启后按指定的系列生成菜单", (await contextOptions()).includes("按系列筛选「银河英雄传说」"));
+    await closeContext();
     await clickTab("小说");
     await until("重启后恢复书架封面尺寸", async () =>
       (await readZoom(".grid.shelf-zoom", "--shelf-track")) === shelfTrack);
+    await rightClick(novelCard);
+    check("书柜重启后保留指定字段及所有可选的分类值", (await contextOptions()).filter((label) => label.startsWith("按分类筛选")).length === 2);
+    await closeContext();
     await run(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: ",", ctrlKey: true, bubbles: true })));
     await until("打开布局设置", () => query(".settings-dlg"));
     await run(() => {

@@ -26,6 +26,8 @@ export const viewPreferenceFormats = {
   startupView: "text",
   lastPage: "text",
   lastViewId: "text",
+  tableContextFilter: "text",
+  shelfContextFilter: "text",
   nasViewLocations: "locations"
 } as const;
 

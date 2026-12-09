@@ -6,6 +6,7 @@ import type { PickItem } from "./Pickers";
 import { colsFromFields, type ColDef } from "../columns";
 import ColumnResizeHandle, { useColumnWidths } from "./ColumnResizeHandle";
 import { useFieldOrder } from "./useFieldOrder";
+import type { BookFilterCell } from "../contextBookFilter";
 import "./fieldOrder.css";
 
 interface Props {
@@ -18,7 +19,7 @@ interface Props {
   /** 被列设置隐藏掉的列 */
   hidden: string[];
   onSelect: (id: string, multi?: boolean) => void;
-  onCtx: (e: React.MouseEvent, b: BookRow) => void;
+  onCtx: (e: React.MouseEvent, b: BookRow, cell: BookFilterCell) => void;
   onPatch: (id: string, p: BookPatch, expected?: BookRow) => void;
   nas?: boolean;
   canEditField?: (field: FieldDef) => boolean;
@@ -170,7 +171,12 @@ export default function TableView({ rows, selected, fields, cats, hidden, onSele
             key={b.id}
             data-book-id={b.id}
             className={selected.includes(b.id) ? "on" : ""}
-            onContextMenu={(e) => onCtx(e, b)}
+            onContextMenu={(e) => {
+              const target = e.target instanceof Element ? e.target : null;
+              const cell = target?.closest<HTMLElement>("td[data-field-cell][data-col]");
+              const tag = target?.closest<HTMLElement>("[data-filter-value]");
+              onCtx(e, b, { field: cell?.dataset.col, value: tag?.dataset.filterValue });
+            }}
           >
             {cols.map((c) => {
               /* 每格补上列名，测试与脚本按列名取格子，不靠第几个孩子 */

@@ -311,10 +311,14 @@ export function bookWhere(
 
   /* 高级筛选：区间与存在性条件，留空的那一项不加 */
   const adv = q.adv;
-  const group = filterRulesWhere(db, adv?.group, alias);
-  if (group.sql) {
-    where.push(group.sql);
-    params.push(...group.params);
+  const contextGroup = adv?.contextRule ? { join: "and" as const, rules: [adv.contextRule] } : undefined;
+  for (const group of [adv?.group, contextGroup]) {
+    if (!group) continue;
+    const clause = filterRulesWhere(db, group, alias);
+    if (clause.sql) {
+      where.push(clause.sql);
+      params.push(...clause.params);
+    }
   }
   if (adv) {
     if (adv.ratingMin != null) (where.push(`${alias}.rating >= ?`), params.push(adv.ratingMin));

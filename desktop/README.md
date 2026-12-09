@@ -11,9 +11,22 @@ npm run dev             # 起 Vite 再起 Electron，改界面热更新
 
 首次启动是选择书库的页面。要导入数据，改 `scripts/import-demo-data.mjs` 的源路径后 `npm run import:demo`。
 
-「更多 → 版本与更新」与「设置 → 快捷键与关于」显示当前客户端、已连接的服务端和 GitHub 上两者的最新正式版本。Windows x64 发行版可下载并校验新安装包，确认后打开安装向导。从 ZIP 启动时，更新按钮同样打开安装向导。服务端继续通过 Docker Compose 更新。
+「更多 → 版本与更新」与「设置 → 快捷键与关于」显示客户端当前通道、GitHub 最新稳定版和开发版，以及服务端的当前版本和最新正式版。Windows x64 客户端按当前通道下载并校验新安装包，确认后打开安装向导。从 ZIP 启动时，更新按钮同样打开安装向导。服务端继续通过 Docker Compose 更新。
 
-发布 Windows 新版本时，将 `booklib-<版本>-windows-x64-setup.exe` 作为 Release 附件上传，并保留 GitHub 为该附件提供的 SHA-256 摘要。服务端版本按同版号的 `booklib-server-<版本>-linux-amd64.tar.gz` 或 `arm64` 镜像附件识别。
+客户端通道由发行包内的 `package.json` 版本确定。稳定版使用 `X.Y.Z`，发布到正式 Release。开发版使用 `X.Y.Z-dev.N`，发布到 Pre-release。标签使用对应版本加 `v` 前缀。Windows 附件使用 `booklib-<版本>-windows-x64-setup.exe` 和 `booklib-<版本>-windows-x64.zip` 文件名，应用内安装使用 GitHub 为 EXE 附件提供的 SHA-256 摘要。服务端最新正式版按同版号的 `booklib-server-<版本>-linux-amd64.tar.gz` 或 `arm64` 镜像附件识别。
+
+### 发布版本清单
+
+客户端从同一仓库的 GitHub Pages 读取 `updates.json`，在本机保存上次成功检查的时间和清单。页面不可访问时使用缓存，首次检查失败时使用客户端内附的 v0.3.11 发行记录。安装包继续从固定的 GitHub Release 下载并校验文件大小和 SHA-256。
+
+仅在获准打包上传且 Release 附件核验完成后发布清单。首次将 GitHub Pages 设置为发布 `gh-pages` 分支的根目录，清单放在该分支的 `updates.json`，可加 `.nojekyll`。以线上清单为合并基准，首次使用 `desktop/shared/releasedVersions.json`。从仓库根目录运行下列命令，替换标签和输入文件路径，输出到新的 `updates.json` 文件。
+
+```powershell
+gh api repos/chncrab/libraryManger/releases/tags/v0.3.12 | Set-Content -Encoding utf8 release.json
+node desktop/scripts/prepare-update-manifest.mjs release.json previous-updates.json updates.json
+```
+
+生成清单前先构建桌面端。脚本只生成本地文件，开发版只更新开发通道。审核后把清单发布到 Pages，并核对 `https://chncrab.github.io/libraryManger/updates.json` 返回的内容。
 
 生产形态：
 

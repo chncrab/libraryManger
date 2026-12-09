@@ -2,7 +2,8 @@ import { app, BrowserWindow, ipcMain, type IpcMainInvokeEvent, type WebContents 
 import { createHash, randomUUID } from "node:crypto";
 import { isIP } from "node:net";
 import { NAS_API_PATH, NAS_API_VERSION } from "../shared/nas";
-import { releaseVersion } from "../shared/version";
+import { formatReleaseVersion, parseReleaseVersion } from "../shared/version";
+import type { ServerVersionStatus } from "../shared/updates";
 import type { NasActivity, NasAppearance, NasConnection, NasProfile, NasProfilePatch, NasResult, NasStatus, NasSyncDirection, NasSyncResult } from "../shared/nas";
 import { hasNasLocalCopy, lastReadingSync, type SyncOutcome } from "./nasSync";
 import { SyncError } from "./services/syncSnapshot";
@@ -145,10 +146,25 @@ async function checkVersion(origin: string, signal?: AbortSignal): Promise<{ ver
   if (status?.version !== NAS_API_VERSION) {
     throw new NasFailure("version", "服务端版本与当前 Windows 客户端不兼容");
   }
+  const release = parseReleaseVersion(status.serverVersion);
   return {
     version: NAS_API_VERSION,
-    serverVersion: releaseVersion(status.serverVersion)
+    serverVersion: release ? formatReleaseVersion(release) : undefined
   };
+}
+
+export async function readNasServerVersion(): Promise<ServerVersionStatus> {
+  const current = session;
+  if (!current) return { state: "disconnected" };
+  try {
+    const { serverVersion } = await checkVersion(current.origin, current.controller.signal);
+    if (session === current) {
+      return serverVersion ? { state: "available", version: serverVersion } : { state: "unreported" };
+    }
+  } catch {
+    if (session === current) return { state: "unreachable" };
+  }
+  return { state: session ? "unreachable" : "disconnected" };
 }
 
 function resetSession(cancelConnection = true): typeof session {

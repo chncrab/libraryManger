@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { pipeline } from "node:stream/promises";
-import { compareVersion, parseVersion, type Version } from "../shared/version";
+import { compareReleaseVersions, formatReleaseVersion, parseReleaseVersion, type ReleaseVersion } from "../shared/version";
+import type { UpdateChannel } from "../shared/updates";
 
 const REPOSITORY = "chncrab/libraryManger";
 export const RELEASES_PAGE = "https://github.com/" + REPOSITORY + "/releases";
-const RELEASES_API = "https://api.github.com/repos/" + REPOSITORY + "/releases?per_page=30";
 const DOWNLOAD_HOSTS = new Set(["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"]);
 
 type GithubAsset = { name?: unknown; size?: unknown; state?: unknown; digest?: unknown; browser_download_url?: unknown };
@@ -18,10 +18,22 @@ export interface InstallerAsset {
   size: number;
 }
 
-export interface PublishedVersions {
-  latestClient?: string;
-  latestServer?: string;
+interface ClientRelease {
+  version: string;
   installer?: InstallerAsset;
+}
+
+export interface PublishedVersions {
+  clients: Partial<Record<UpdateChannel, ClientRelease>>;
+  latestServer?: string;
+}
+
+export interface UpdateManifest extends PublishedVersions {
+  schemaVersion: 1;
+}
+
+function record(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 }
 
 function uploadedAssets(value: unknown): GithubAsset[] {
@@ -30,55 +42,113 @@ function uploadedAssets(value: unknown): GithubAsset[] {
     : [];
 }
 
+function channelOf(version: ReleaseVersion | null): UpdateChannel {
+  return version?.development === undefined ? "stable" : "development";
+}
+
+function installerUrl(tag: string, version: string): string {
+  return `${RELEASES_PAGE}/download/${tag}/booklib-${version}-windows-x64-setup.exe`;
+}
+
+function installerAsset(asset: GithubAsset, url: string): InstallerAsset | undefined {
+  if (typeof asset.size !== "number" || !Number.isSafeInteger(asset.size) || asset.size <= 0 ||
+      typeof asset.digest !== "string" || !/^sha256:[a-f\d]{64}$/i.test(asset.digest) ||
+      asset.browser_download_url !== url) return undefined;
+  return { url, sha256: asset.digest.slice(7).toLowerCase(), size: asset.size };
+}
+
 export function publishedVersions(input: unknown): PublishedVersions {
   if (!Array.isArray(input)) throw new Error("GitHub 返回的发布列表格式有误");
-  const releases: { parts: Version; tag: string; assets: GithubAsset[] }[] = [];
+  const releases: { parts: ReleaseVersion; tag: string; assets: GithubAsset[] }[] = [];
   for (const release of input as GithubRelease[]) {
-    if (!release || release.draft !== false || release.prerelease !== false || typeof release.tag_name !== "string") continue;
-    const parts = parseVersion(release.tag_name);
-    if (parts) releases.push({ parts, tag: release.tag_name, assets: uploadedAssets(release.assets) });
-  }
-  releases.sort((a, b) => compareVersion(b.parts, a.parts));
-  const versions: PublishedVersions = {};
-  for (const { parts, tag, assets } of releases) {
-    const version = parts.join(".");
-    const clientName = `booklib-${version}-windows-x64-setup.exe`;
-    const client = assets.find(({ name }) => name === clientName);
-    if (!versions.latestClient && client) {
-      versions.latestClient = version;
-      const url = `${RELEASES_PAGE}/download/${tag}/${clientName}`;
-      if (typeof client.size === "number" && Number.isSafeInteger(client.size) && client.size > 0 &&
-          typeof client.digest === "string" && /^sha256:[a-f\d]{64}$/i.test(client.digest) &&
-          client.browser_download_url === url) {
-        versions.installer = { url, sha256: client.digest.slice(7).toLowerCase(), size: client.size };
-      }
+    if (!release || release.draft !== false || typeof release.tag_name !== "string") continue;
+    const parts = parseReleaseVersion(release.tag_name);
+    if (parts && release.prerelease === (channelOf(parts) === "development")) {
+      releases.push({ parts, tag: release.tag_name, assets: uploadedAssets(release.assets) });
     }
-    if (!versions.latestServer && assets.some(({ name }) => name === `booklib-server-${version}-linux-amd64.tar.gz`
-      || name === `booklib-server-${version}-linux-arm64.tar.gz`)) {
+  }
+  releases.sort((a, b) => compareReleaseVersions(b.parts, a.parts));
+  const versions: PublishedVersions = { clients: {} };
+  for (const { parts, tag, assets } of releases) {
+    const version = formatReleaseVersion(parts);
+    const channel = channelOf(parts);
+    const packageName = `booklib-${version}-windows-x64`;
+    const setup = assets.find(({ name }) => name === `${packageName}-setup.exe`);
+    if (!versions.clients[channel] && (setup || assets.some(({ name }) => name === `${packageName}.zip`))) {
+      const installer = setup && installerAsset(setup, installerUrl(tag, version));
+      versions.clients[channel] = { version, installer };
+    }
+    if (channel === "stable" && !versions.latestServer && assets.some(({ name }) =>
+      name === `booklib-server-${version}-linux-amd64.tar.gz` || name === `booklib-server-${version}-linux-arm64.tar.gz`)) {
       versions.latestServer = version;
     }
-    if (versions.latestClient && versions.latestServer) break;
+    if (versions.clients.stable && versions.clients.development && versions.latestServer) break;
   }
   return versions;
 }
 
-export function newerVersion(latest: string | undefined, current: string): boolean {
-  const a = parseVersion(latest);
-  const b = parseVersion(current);
-  return !!a && !!b && compareVersion(a, b) > 0;
+export function selectClientUpdate(versions: PublishedVersions, current: string): { channel: UpdateChannel; update?: ClientRelease } {
+  const installed = parseReleaseVersion(current);
+  const channel = channelOf(installed);
+  const candidate = versions.clients[channel];
+  const latest = parseReleaseVersion(candidate?.version);
+  return { channel, update: latest && installed && compareReleaseVersions(latest, installed) > 0 ? candidate : undefined };
 }
 
-export async function fetchPublishedVersions(fetcher: Fetcher): Promise<PublishedVersions> {
-  const response = await fetcher(RELEASES_API, {
-    headers: { Accept: "application/vnd.github+json", "User-Agent": "BookLib-Desktop" },
-    redirect: "error",
-    signal: AbortSignal.timeout(10_000)
-  });
-  if (!response.ok) {
-    if (response.status === 403 || response.status === 429) throw new Error("GitHub 暂时限制了查询，请稍后再试");
-    throw new Error(`GitHub 发布列表读取失败（HTTP ${response.status}）`);
+export function parseUpdateManifest(input: unknown): UpdateManifest {
+  const document = record(input);
+  const clients = record(document?.clients);
+  if (document?.schemaVersion !== 1 || !clients) throw new Error("版本清单格式无效");
+  const manifest: UpdateManifest = { schemaVersion: 1, clients: {} };
+  for (const channel of ["stable", "development"] as const) {
+    if (clients[channel] === undefined) continue;
+    const entry = record(clients[channel]);
+    const parts = parseReleaseVersion(entry?.version);
+    if (!parts || channelOf(parts) !== channel) throw new Error("版本清单的客户端通道无效");
+    const version = formatReleaseVersion(parts);
+    const release: ClientRelease = { version };
+    if (entry?.installer !== undefined) {
+      const asset = record(entry.installer);
+      const url = asset?.url;
+      if (!asset || (url !== installerUrl(`v${version}`, version) && url !== installerUrl(version, version))) {
+        throw new Error("版本清单的安装包地址无效");
+      }
+      const digest = typeof asset.sha256 === "string" ? `sha256:${asset.sha256}` : undefined;
+      release.installer = installerAsset({ size: asset.size, digest, browser_download_url: url }, url);
+      if (!release.installer) throw new Error("版本清单的安装包校验信息无效");
+    }
+    manifest.clients[channel] = release;
   }
-  return publishedVersions(await response.json());
+  if (document.latestServer !== undefined) {
+    const parts = parseReleaseVersion(document.latestServer);
+    if (!parts || channelOf(parts) !== "stable") throw new Error("版本清单的服务端版本无效");
+    manifest.latestServer = formatReleaseVersion(parts);
+  }
+  if (!manifest.clients.stable && !manifest.clients.development && !manifest.latestServer) throw new Error("版本清单为空");
+  return manifest;
+}
+
+export function mergeReleaseIntoManifest(previous: unknown, release: unknown): UpdateManifest {
+  const manifest = parseUpdateManifest(previous);
+  const next = publishedVersions([release]);
+  const compare = (current: string | undefined, candidate: string) => {
+    const installed = parseReleaseVersion(current);
+    const offered = parseReleaseVersion(candidate);
+    if (installed && offered && compareReleaseVersions(offered, installed) < 0) throw new Error("发行版本早于清单中的版本");
+  };
+  if (!next.clients.stable && !next.clients.development && !next.latestServer) throw new Error("该 Release 没有可发布的产物");
+  for (const channel of ["stable", "development"] as const) {
+    const client = next.clients[channel];
+    if (!client) continue;
+    if (!client.installer) throw new Error("该 Release 缺少可校验的 Windows 安装包");
+    compare(manifest.clients[channel]?.version, client.version);
+    manifest.clients[channel] = client;
+  }
+  if (next.latestServer) {
+    compare(manifest.latestServer, next.latestServer);
+    manifest.latestServer = next.latestServer;
+  }
+  return manifest;
 }
 
 async function installerResponse(url: string, fetcher: Fetcher): Promise<Response> {
