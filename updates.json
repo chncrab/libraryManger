@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "clients": {
     "stable": {
-      "version": "0.3.12",
+      "version": "0.3.13",
       "installer": {
-        "url": "https://github.com/chncrab/libraryManger/releases/download/v0.3.12/booklib-0.3.12-windows-x64-setup.exe",
-        "sha256": "905d30945e17ef36e3d83031dfe1865e05ef84b4ef04f62be68840e4e13cc6e5",
-        "size": 99089026
+        "url": "https://github.com/chncrab/libraryManger/releases/download/v0.3.13/booklib-0.3.13-windows-x64-setup.exe",
+        "sha256": "a8281fd0cbe685358071c97a2c7de485ee33ffde448f21c670038d2cefe9bfc8",
+        "size": 99106427
       }
     }
   },
-  "latestServer": "0.3.12"
+  "latestServer": "0.3.13"
 }
