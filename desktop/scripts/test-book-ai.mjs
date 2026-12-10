@@ -1,0 +1,196 @@
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+const { checkBookAi, fillBookAi } = require("../dist-electron/electron/services/bookAiClient.js");
+const { lookupTools, BOOK_AI_DOUBAN_GAP } = require("../dist-electron/electron/services/bookAiTools.js");
+const { createRequestGate } = require("../dist-electron/electron/services/requestGate.js");
+const { parseBookAiReply } = require("../dist-electron/electron/services/bookAiResult.js");
+const { openLibraryDb } = require("../dist-electron/electron/db/index.js");
+const { createDraftBook, createBooks } = require("../dist-electron/electron/services/editService.js");
+const { DEFAULT_BOOK_AI_PROMPT } = require("../dist-electron/shared/bookAi.js");
+const { parseIntervalSeconds } = require("../dist-electron/shared/intervalSeconds.js");
+
+const signal = AbortSignal.timeout(45_000);
+const settings = {
+  baseUrl: "http://127.0.0.1:25754/v1", model: "group/deepseek", wiki: true, douban: false, doubanIntervalSeconds: 60, tools: [],
+  prompt: DEFAULT_BOOK_AI_PROMPT
+};
+const fixtureUrl = "https://ja.wikipedia.org/wiki/Synthetic_fixture";
+const fields = ["authors", "seriesName", "seriesIndex", "publishDate", "categories"];
+const result = {
+  title: "测试卷", authors: ["测试作者"], seriesName: "测试系列", seriesIndex: 2, inferredVolume: true,
+  publishDate: "1901-04", subtitle: "无来源副标题", categories: [
+    { group: "地区", name: "日本" }, { group: "地区", name: "中国" }
+  ],
+  sources: [...fields.map((field) => ({ field, url: fixtureUrl })), { field: "subtitle", url: "https://example.org/fabricated" }]
+};
+const answer = (content) => Response.json({ choices: [{ message: { role: "assistant", content } }] });
+const fixture = () => Response.json({ query: { pages: [{ pageid: 12, fullurl: fixtureUrl, title: "测试卷", extract: "测试作者，1901年4月出版，第二卷" }] } });
+const request = { id: "fixture", title: "测试卷", author: "", categories: [] };
+let requests = 0;
+const network = async (url, init) => {
+  if (String(url).includes("wikipedia.org")) return fixture();
+  assert.equal(String(url), settings.baseUrl + "/chat/completions");
+  const body = JSON.parse(init.body);
+  assert.equal(body.model, settings.model);
+  requests++;
+  if (requests === 1) return Response.json({ choices: [{ message: {
+    role: "assistant", content: null, reasoning_content: "synthetic",
+    tool_calls: [{ id: "call_test", type: "function", function: { name: "wiki_search", arguments: '{"query":"测试卷","lang":"ja"}' } }]
+  } }] });
+  assert.equal(body.messages.at(-2).reasoning_content, "synthetic");
+  assert.equal(body.messages.at(-1).tool_call_id, "call_test");
+  assert.match(body.messages.at(-1).content, /1901/);
+  return answer(JSON.stringify({ candidates: [result] }));
+};
+const [candidate] = await fillBookAi(settings, "fixture-key", request, signal, network);
+assert.equal(candidate.publishDate, "1901-04-01");
+assert.equal(candidate.seriesIndex, 2);
+assert.equal(candidate.inferredVolume, true);
+assert.equal(candidate.subtitle, undefined);
+assert.deepEqual(candidate.categories, [{ group: "地区", name: "日本" }]);
+assert.deepEqual(parseBookAiReply('{"candidates":[{"title":"独立作品"}]}', new Set())[0].authors, []);
+assert.throws(() => parseBookAiReply("malformed", new Set()), /格式无效/);
+assert.equal(parseBookAiReply(JSON.stringify({ candidates: [{ ...result, publishDate: "1901-02-30" }] }),
+  new Set([fixtureUrl]))[0].publishDate, undefined);
+assert.equal(parseBookAiReply(JSON.stringify({ candidates: [{ ...result, publishDate: "1901" }] }),
+  new Set([fixtureUrl]))[0].publishDate, "1901-01-01");
+assert.equal(parseBookAiReply(JSON.stringify({ candidates: [{ ...result, publishDate: "2000-02-29" }] }),
+  new Set([fixtureUrl]))[0].publishDate, "2000-02-29");
+
+let fallbackQueries = 0;
+const fallback = await fillBookAi(settings, "", request, signal, async (url, init) => {
+  if (String(url).includes("wikipedia.org")) { fallbackQueries++; return fixture(); }
+  const body = JSON.parse(init.body);
+  if (body.tools) return Response.json({}, { status: 400 });
+  assert.match(body.messages.at(-1).content, /searchEvidence/);
+  return answer(JSON.stringify({ candidates: [result] }));
+});
+assert.equal(fallbackQueries, 3);
+assert.equal(fallback[0].publishDate, "1901-04-01");
+await assert.rejects(fillBookAi(settings, "", request, AbortSignal.abort(), async () => assert.fail("canceled fetch")));
+
+let doubanCalls = 0;
+let now = Date.now();
+const doubanTimes = [];
+const gate = createRequestGate({ gapMs: BOOK_AI_DOUBAN_GAP, now: () => now, wait: async (ms) => { now += ms; } });
+const simulatedDouban = async (url) => {
+  doubanCalls++;
+  doubanTimes.push(now);
+  assert.ok(String(url).startsWith("https://book.douban.com/subject_search"));
+  if (String(url).includes("blocked")) return new Response("", { status: 429, headers: { "retry-after": "120" } });
+  const items = [1, 2].map((id) => ({ id, title: "豆瓣模拟书目", abstract: "作者 / 出版社 / 2000" }));
+  return new Response("<script>window.__DATA__ = " + JSON.stringify({ items }) + ";</script>");
+};
+const douban = (seconds = 60) => lookupTools({
+  wiki: false, douban: true, doubanIntervalSeconds: seconds, tools: []
+}, simulatedDouban, { gate }).tools[0];
+assert.equal(parseIntervalSeconds(undefined), 60);
+assert.equal(parseIntervalSeconds(" 95 "), 95);
+assert.equal(parseIntervalSeconds(3600), 3600);
+for (const invalid of [59, 3601, "", "1e2", null, true, 90.5, Infinity]) assert.equal(parseIntervalSeconds(invalid), undefined);
+assert.equal((await douban().run({ query: "same" }, signal)).length, 2);
+assert.equal((await douban().run({ query: "same" }, signal)).length, 2);
+assert.equal(doubanCalls, 1);
+assert.equal((await douban(95).run({ query: "custom interval" }, signal)).length, 2);
+assert.match((await douban().run({ query: "blocked" }, signal)).error, /限制访问/);
+assert.match((await douban().run({ query: "after" }, signal)).error, /冷却/);
+assert.equal(doubanCalls, 3);
+assert.equal(doubanTimes[1] - doubanTimes[0], 95_000);
+assert.equal(doubanTimes[2] - doubanTimes[1], 60_000);
+
+let seriesDoubanCalls = 0;
+const isolatedGate = createRequestGate({ gapMs: BOOK_AI_DOUBAN_GAP });
+const [seriesDouban] = lookupTools({ wiki: false, douban: true, doubanIntervalSeconds: 60, tools: [] }, async (url) => {
+  assert.equal(new URL(url).searchParams.get("search_text"), "synthetic-series");
+  seriesDoubanCalls++;
+  return new Response('<script>window.__DATA__ = {"items":[{"id":"90","title":"合成系列"}]};</script>');
+}, { seriesQuery: "synthetic-series", gate: isolatedGate }).tools;
+assert.equal((await seriesDouban.run({ query: "do-not-look-up-individual-volume" }, signal)).length, 1);
+assert.match((await seriesDouban.run({ query: "second-volume" }, signal)).error, /次数/);
+assert.equal(seriesDoubanCalls, 1);
+
+const existing = { title: "测试卷一", seriesIndex: 1 };
+const resultWithTitle = (title, seriesIndex) => ({ ...result, title, seriesIndex,
+  sources: [...result.sources, { field: "title", url: fixtureUrl }] });
+const seriesRequest = { ...request, series: { originalName: "合成系列", members: [existing] } };
+const seriesFill = await fillBookAi(settings, "", seriesRequest, signal, async (url, init) => {
+  if (String(url).includes("wikipedia.org")) return fixture();
+  const body = JSON.parse(init.body);
+  if (body.tools) return answer('{"candidates":[]}');
+  return answer(JSON.stringify({ candidates: [resultWithTitle("已有卷另一译名", 1), resultWithTitle("缺卷", 2),
+    resultWithTitle("重复缺卷", 2), { ...result, title: "无题名依据", seriesIndex: 10 }] }));
+});
+assert.deepEqual(seriesFill.map(({ title, seriesIndex }) => [title, seriesIndex]), [["缺卷", 2]]);
+
+let boundedSearchCalls = 0;
+const bounded = await fillBookAi(settings, "", seriesRequest, signal, async (url, init) => {
+  if (String(url).includes("wikipedia.org")) { boundedSearchCalls++; return fixture(); }
+  const body = JSON.parse(init.body);
+  if (!body.tools) {
+    assert.match(body.messages.at(-1).content, /Synthetic_fixture/);
+    return answer(JSON.stringify({ candidates: [resultWithTitle("预算结束后的缺卷", 3)] }));
+  }
+  const calls = body.messages.some(({ role }) => role === "tool") ? 5 : 1;
+  return Response.json({ choices: [{ message: { role: "assistant", tool_calls: Array.from({ length: calls }, (_, index) => ({
+    id: "budget-" + index, type: "function", function: { name: "wiki_search", arguments: '{"query":"测试卷","lang":"ja"}' }
+  })) } }] });
+});
+assert.equal(boundedSearchCalls, 1);
+assert.equal(bounded[0].seriesIndex, 3);
+
+let formatted = false;
+const repaired = await fillBookAi(settings, "", seriesRequest, signal, async (url, init) => {
+  if (String(url).includes("wikipedia.org")) return fixture();
+  const body = JSON.parse(init.body);
+  if (body.tools) return answer('{"candidates":[]}');
+  const instruction = JSON.parse(body.messages.at(-1).content);
+  if (!instruction.previousReply) return answer('{"candidates":[}');
+  formatted = true;
+  assert.match(instruction.searchEvidence[0].url, /Synthetic_fixture/);
+  return answer(JSON.stringify({ candidates: [resultWithTitle("修正格式后的缺卷", 4)] }));
+});
+assert.ok(formatted);
+assert.equal(repaired[0].seriesIndex, 4);
+
+const db = openLibraryDb(":memory:");
+try {
+  const created = createDraftBook(db, {
+    title: "合成书目", publishDate: "1901-04", newCategories: [{ group: "题材", name: "合成题材" }]
+  });
+  assert.equal(created.ok, true, created.msg);
+  assert.equal(created.book.publishDate, "1901-04");
+  const parent = db.prepare("SELECT parent_id FROM categories WHERE name = ?").get("合成题材");
+  assert.equal(parent.parent_id, db.prepare("SELECT id FROM categories WHERE name = ?").get("题材").id);
+  const failed = createDraftBook(db, { title: "失败事务", newCategories: [
+    { group: "题材", name: "必须回退" }, { group: "无效", name: "无效" }
+  ] });
+  assert.equal(failed.ok, false);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM categories WHERE name = '必须回退'").get().n, 0);
+  const seriesId = Number(db.prepare("INSERT INTO series (name, media_type) VALUES (?, ?)").run("合成系列", "漫画").lastInsertRowid);
+  assert.ok(createDraftBook(db, { seriesId, title: "原有首卷", seriesIndex: 1, authors: ["原有作者"] }).ok);
+  const batch = { mode: "series-complete", seriesId, volumes: [
+    { title: "原有首卷译名", seriesIndex: 1 }, { title: "合成二卷", seriesIndex: 2, publishDate: "1932-08" },
+    { title: "合成二卷重复", seriesIndex: 2 }
+  ] };
+  const completed = createBooks(db, batch);
+  assert.ok(completed.ok, completed.msg);
+  assert.equal(completed.skipped, 2);
+  assert.equal(completed.ids.length, 1);
+  assert.deepEqual(createBooks(db, batch), { ok: true, ids: [], skipped: 3 });
+  assert.deepEqual(db.prepare("SELECT title, media_type, publish_date FROM books WHERE series_id = ? AND series_index = 2").get(seriesId),
+    { title: "合成二卷", media_type: "漫画", publish_date: "1932-08" });
+  assert.equal(createBooks(db, { mode: "series-complete", seriesId,
+    volumes: [{ title: "先写后回滚", seriesIndex: 4 }, { title: "" }] }).ok, false);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM books WHERE title = '先写后回滚'").get().n, 0);
+} finally { db.close(); }
+console.log("AI metadata and series: sources, fallback, cancellation, one-minute throttling, single series lookup, duplicate detection and transactions passed");
+
+if (process.argv.includes("--live-provider")) {
+  assert.ok(process.env.OPENAI_BASE_URL && process.env.OPENAI_API_KEY);
+  const live = { ...settings, baseUrl: process.env.OPENAI_BASE_URL, model: process.env.OPENAI_MODEL || settings.model };
+  const result = await checkBookAi(live, process.env.OPENAI_API_KEY, AbortSignal.timeout(90_000));
+  assert.equal(result.tools, true);
+  console.log("Local DeepSeek: completion and structured tool-calling round trip passed");
+}

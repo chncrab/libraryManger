@@ -1,5 +1,9 @@
 /** Read a small JSON file without trusting Content-Length. */
 export async function readSmallJson(response: Response, maxBytes: number): Promise<unknown> {
+  return JSON.parse(await readSmallText(response, maxBytes)) as unknown;
+}
+
+export async function readSmallText(response: Response, maxBytes: number): Promise<string> {
   const body = response.body;
   if (!body) throw new Error("Response has no body");
   if (Number(response.headers.get("content-length")) > maxBytes) {
@@ -24,7 +28,7 @@ export async function readSmallJson(response: Response, maxBytes: number): Promi
   } finally {
     reader.releaseLock();
   }
-  return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks, received))) as unknown;
+  return new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks, received));
 }
 
 export function retryAfterTime(value: string | null, now: number): number | undefined {

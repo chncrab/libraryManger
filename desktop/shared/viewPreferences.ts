@@ -1,6 +1,18 @@
 import type { SortSpec } from "./types";
 
+export const desktopPreferenceFormats = {
+  theme: "text",
+  darkPreset: "text",
+  lightPreset: "text",
+  buttonStyle: "text",
+  tagScheme: "text",
+  reduceMotion: "text",
+  confirmBookDelete: "text",
+  nasAddress: "text"
+} as const;
+
 export const viewPreferenceFormats = {
+  ...desktopPreferenceFormats,
   bookColumnWidths: "numberMap",
   seriesColumnWidths: "numberMap",
   tableZoomSize: "number",

@@ -4,6 +4,7 @@ import { loadJson, saveJson } from "../store";
 import SettingsStorageTab from "./SettingsStorageTab";
 import SettingsBackupTab from "./SettingsBackupTab";
 import SettingsAboutTab from "./SettingsAboutTab";
+import SettingsBookAiTab from "./SettingsBookAiTab";
 import SettingsSkinTab, { TAG_SCHEMES, type TagScheme } from "./SettingsSkinTab";
 import type { InstalledSkinPack } from "../../shared/skins";
 import type { FieldDef } from "../../shared/types";
@@ -12,7 +13,7 @@ import LegacySyncTools, { type LegacySyncOptions } from "../nas/LegacySyncTools"
 
 export { TAG_SCHEMES, type TagScheme };
 export type StartupViewPref = "all" | "firstShelf" | "last";
-export type SettingsTab = "general" | "library" | "backup" | "skin" | "about";
+export type SettingsTab = "general" | "library" | "backup" | "skin" | "ai" | "about";
 
 export function normalizeTagScheme(v: string): TagScheme {
   return v === "morandi" || v === "dot" || v === "spine" ? v : "soft";
@@ -23,6 +24,8 @@ export function normalizeStartupView(v: string): StartupViewPref {
 }
 
 interface Props {
+  nas: boolean;
+  canManageLibrary: boolean;
   theme: string;
   onChangeTheme: (t: "dark" | "light") => void;
   darkPreset: DarkPreset;
@@ -68,6 +71,7 @@ const NAV_TABS: { id: SettingsTab; label: string }[] = [
   { id: "library", label: "书库" },
   { id: "backup", label: "备份与迁移" },
   { id: "skin", label: "皮肤" },
+  { id: "ai", label: "AI 书目补全" },
   { id: "about", label: "快捷键与关于" }
 ];
 
@@ -90,6 +94,8 @@ function initialRect() {
 }
 
 export default function SettingsDialog({
+  nas,
+  canManageLibrary,
   theme,
   onChangeTheme,
   darkPreset,
@@ -309,6 +315,8 @@ export default function SettingsDialog({
               </>
             ) : tab === "library" ? (
               <SettingsStorageTab
+                nas={nas}
+                canManageLibrary={canManageLibrary}
                 libraryPath={libraryPath}
                 stats={stats}
                 onSay={onSay}
@@ -317,14 +325,17 @@ export default function SettingsDialog({
               />
             ) : tab === "backup" ? (
               <>
-                {!legacySync || legacySync.admin ? <SettingsBackupTab onSay={onSay} onChanged={onChanged} /> : null}
+                {canManageLibrary ? <SettingsBackupTab onSay={onSay} onChanged={onChanged} /> : null}
                 {legacySync ? <LegacySyncTools {...legacySync} /> : null}
               </>
+            ) : tab === "ai" ? (
+              <SettingsBookAiTab />
             ) : tab === "about" ? (
               <SettingsAboutTab libraryPath={libraryPath} stats={stats} onSay={onSay}
                 clientVersion={clientVersion} serverVersion={serverVersion} />
             ) : (
               <SettingsSkinTab
+                canManagePacks={canManageLibrary}
                 theme={theme}
                 onChangeTheme={onChangeTheme}
                 darkPreset={darkPreset}

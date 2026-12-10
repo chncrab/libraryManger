@@ -11,6 +11,14 @@ npm run dev             # 起 Vite 再起 Electron，改界面热更新
 
 首次启动是选择书库的页面。要导入数据，改 `scripts/import-demo-data.mjs` 的源路径后 `npm run import:demo`。
 
+### AI 书目补全
+
+在「设置 → AI 书目补全」填写兼容接口的 Base URL 和模型名称，按需填写 API Key，测试连接后保存。支持本机回环 HTTP，例如 `http://127.0.0.1:25754/v1`，也可以从启动进程成对读取 `OPENAI_BASE_URL` 和 `OPENAI_API_KEY`。表格和书柜都从「新增书目」打开抽屉，输入书名后点「AI 补全」，核对来源和草稿再保存。表格的「新增行」直接在表中插入一行。
+
+维基百科检索默认开启，豆瓣查询可手动开启。自定义检索工具接收 `POST` JSON `{"query":"书名和作者"}`，返回 `{"results":[{"title":"条目标题","url":"https://example.org/book","text":"书目证据"}]}`。用户在 Windows 客户端设置这些工具，本地和 NAS 书库使用相同操作。
+
+从「更多 → 批量补全系列」选择已有系列，使用 AI 查询有来源的缺卷，或手动补录。勾选并确认后才批量添加，已入库的卷会跳过。AI 的豆瓣请求串行，默认间隔 60 秒。可以在「设置 → AI 书目补全」调整请求间隔，每次系列补全最多按系列查一次，遇到限制后至少暂停 15 分钟。
+
 「更多 → 版本与更新」与「设置 → 快捷键与关于」显示客户端当前通道、GitHub 最新稳定版和开发版，以及服务端的当前版本和最新正式版。Windows x64 客户端按当前通道下载并校验新安装包，确认后打开安装向导。从 ZIP 启动时，更新按钮同样打开安装向导。服务端继续通过 Docker Compose 更新。
 
 客户端通道由发行包内的 `package.json` 版本确定。稳定版使用 `X.Y.Z`，发布到正式 Release。开发版使用 `X.Y.Z-dev.N`，发布到 Pre-release。标签使用对应版本加 `v` 前缀。Windows 附件使用 `booklib-<版本>-windows-x64-setup.exe` 和 `booklib-<版本>-windows-x64.zip` 文件名，应用内安装使用 GitHub 为 EXE 附件提供的 SHA-256 摘要。服务端最新正式版按同版号的 `booklib-server-<版本>-linux-amd64.tar.gz` 或 `arm64` 镜像附件识别。
@@ -39,7 +47,7 @@ npx electron .
 
 书库是一个独立文件夹，默认由启动时选择决定，路径记在 `%APPDATA%/booklib/config.json`。开发时可用环境变量直接指过去。
 
-同一文件中的 `viewPreferences` 保存桌面端的列宽、列顺序、书架大小和各页面缩放。本地书库和各 NAS 账号的上次使用视图分别记录。
+同一文件中的 `viewPreferences` 保存界面主题、按钮与标签样式、减少动画、删除确认、NAS 最近连接地址，以及列宽、列顺序、书架大小和各页面缩放。连接 NAS 时这些偏好也保存于当前电脑。本地书库和各 NAS 账号的上次使用视图分别记录。`bookAi` 保存 AI 接口、提示词和豆瓣间隔，API Key 使用 Windows 加密。旧浏览器偏好和旧 `book-ai.json` 可自动迁移。共享视图、账号权限、公共分类和字段、共享皮肤管理以及 NAS 备份设置由管理员调整。
 
 ```bash
 BOOKLIB_ROOT=/path/to/我的书库 npm run dev

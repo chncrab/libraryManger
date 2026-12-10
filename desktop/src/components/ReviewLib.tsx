@@ -26,6 +26,7 @@ interface Props {
   dirInfo?: { dir: string; exist: boolean; files: number } | null;
   onRefreshDir?: () => void;
   readOnly?: boolean;
+  canManageLibrary?: boolean;
   nas?: boolean;
 }
 
@@ -93,6 +94,7 @@ export default function ReviewLib({
   dirInfo,
   onRefreshDir,
   readOnly = false,
+  canManageLibrary = true,
   nas = false
 }: Props) {
   const [selKey, setSelKey] = useState<string | null>(null);
@@ -851,8 +853,8 @@ export default function ReviewLib({
     { key: "importFolder", label: "导入目录…" },
     { key: "export", label: "导出全部书评…" },
     { key: "openDir", label: "打开书评目录" },
-    { key: "fillFront", label: "补全前置元数据…", sep: true },
-    { key: "stripFront", label: "移除前置元数据" },
+    ...(canManageLibrary ? [{ key: "fillFront", label: "补全前置元数据…", sep: true },
+      { key: "stripFront", label: "移除前置元数据" }] : []),
     { key: "diag", label: "存储诊断", sep: true }
   ];
 

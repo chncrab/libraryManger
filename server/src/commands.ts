@@ -5,12 +5,11 @@ import { libraryCommands } from "../../desktop/electron/services/libraryCommands
 import type { LibraryPaths } from "../../desktop/electron/services/libraryService";
 import { ReviewRuntime } from "../../desktop/electron/services/reviewRuntime";
 import { getBook } from "../../desktop/electron/services/bookService";
-import { getAutoBackupConfig } from "../../desktop/electron/services/libraryService";
 import { autoBackupWithReviews } from "../../desktop/electron/services/reviewBackup";
 import type { BookPatch, BookRow } from "../../desktop/shared/types";
 import type { NasGrants } from "../../desktop/shared/nas";
 import { NAS_READ_COMMANDS, type NasEvent } from "../../desktop/shared/nasCommands";
-import { libraryFiles } from "./files";
+import { libraryFiles, serverBackupConfig } from "./files";
 import { coverCommands } from "./coverCommands";
 import { CommandError } from "./requestError";
 import { checkReading, initReading, openReadingView, readingFields, updateReading, withBookReading } from "./reading";
@@ -22,6 +21,7 @@ const EVENTS = new Set(["library:reviews-changed", "reviews:saveState", "cats:ch
 const DB_WRITES = /^(books:(setRead|setRating|create|createDraft|update)|cats:(saveDraft|create|color|rename|parent|remove|move)|fields:(create|update|type|remove|restore|move|addOption|renameOption|removeOption)|settings:set|views:save|backup:setConfig)$/;
 const PERSONAL_READS = /^(books:(list|get|facets|fieldSuggestions)|series:(list|books|avg|review)|reviews:(list|read|search)|read:\w+)$/;
 const ADD_BOOKS = /^books:(create|createDraft|copy|copyMany)$/;
+const COVER_BACKFILL_ARG: Record<string, number> = { "covers:apply": 2, "covers:queueAccept": 1, "covers:batchStart": 0 };
 const REMOVE_BOOKS = /^books:(delete|restore)$/;
 
 type Access = { accountId: string; admin: boolean; grants: NasGrants };
@@ -35,8 +35,11 @@ function permitted(access: Access, input: CommandInput): boolean {
   if (access.admin) return true;
   const { name, args } = input;
   if (name.startsWith("backup:") || name.startsWith("files:") || name.startsWith("settings:") && name !== "settings:get" ||
-      name === "views:save") return false;
+      name === "views:save" || name === "reviews:fillFront" || name === "reviews:stripFront") return false;
   if (NAS_READ_COMMANDS.has(name)) return true;
+  if (/^(cats|fields):/.test(name)) return false;
+  const backfill = COVER_BACKFILL_ARG[name];
+  if (backfill !== undefined && args[backfill]) return false;
   if (ADD_BOOKS.test(name)) return access.grants.addBooks;
   if (REMOVE_BOOKS.test(name)) return access.grants.deleteBooks;
   if (name === "books:setRead" || name === "books:setRating") return access.grants.reading;
@@ -209,6 +212,15 @@ export function createCommandService(initialDb: DB, paths: LibraryPaths, configR
             }
           }
           const id = String(args[0]);
+          if (!access.admin && (input.name === "books:createDraft" || input.name === "books:update")) {
+            const patch = checkedPatch(input.name === "books:createDraft" ? args[0] : args[1]);
+            const categories = patch.categories;
+            const exists = D().prepare("SELECT 1 FROM categories WHERE name = ?");
+            if ("newCategories" in patch || (Array.isArray(categories) && categories.some((name) =>
+              typeof name === "string" && name.trim() && !exists.get(name.trim())))) {
+              throw new CommandError(403, "只有管理员可以新建共享分类");
+            }
+          }
           if (input.name === "books:setRead") return updateReading(D(), access.accountId, id, { isRead: args[1] as boolean });
           if (input.name === "books:setRating") return updateReading(D(), access.accountId, id, { rating: args[1] as number | null });
           if (input.name === "books:createDraft") {
@@ -304,7 +316,7 @@ export function createCommandService(initialDb: DB, paths: LibraryPaths, configR
       return job;
     },
     async autoBackup() {
-      const config = getAutoBackupConfig(paths.backupDir);
+      const config = serverBackupConfig(configRoot, paths.backupDir);
       if (!config.enabled) return;
       const job = writeTail.catch(() => undefined).then(async () => {
         for (const peer of peers) if (!peer.flush().ok) return;

@@ -3,6 +3,7 @@ import api from "../api";
 import type { CoverApplyResult, CoverCandidate } from "../../shared/types";
 
 interface Props {
+  canBackfill?: boolean;
   bookId: string;
   bookTitle: string;
   bookAuthors: string[];
@@ -15,7 +16,7 @@ interface Props {
  * 其余当关键词。候选铺成网格，点一张就落盘，落盘仍走换封面那条老路，
  * 命名与换图都还是原来那套。
  */
-export default function CoverSearch({ bookId, bookTitle, bookAuthors, onApplied, onClose }: Props) {
+export default function CoverSearch({ bookId, bookTitle, bookAuthors, onApplied, onClose, canBackfill = true }: Props) {
   const [q, setQ] = useState(bookTitle);
   const [list, setList] = useState<CoverCandidate[]>([]);
   const [thumbs, setThumbs] = useState<Record<string, string>>({});
@@ -77,7 +78,7 @@ export default function CoverSearch({ bookId, bookTitle, bookAuthors, onApplied,
     setApplying(c.id);
     setMsg("");
     try {
-      const r = await api.applyCover(bookId, c, backfill);
+      const r = await api.applyCover(bookId, c, canBackfill && backfill);
       if (!r.ok) {
         setMsg(r.msg || "没换成");
         return;
@@ -143,11 +144,11 @@ export default function CoverSearch({ bookId, bookTitle, bookAuthors, onApplied,
         </div>
 
         <div className="cad-foot">
-          <label className="cad-chk">
+          {canBackfill ? <><label className="cad-chk">
             <input type="checkbox" checked={backfill} onChange={(e) => setBackfill(e.target.checked)} />
             顺带补全书目信息
           </label>
-          <span className="dim">只填空着的，已有值不动</span>
+          <span className="dim">只填空着的，已有值不动</span></> : null}
           <span className="spacer" />
           {cached ? <span className="dim">用的是二十四小时内的缓存</span> : null}
           {msg && list.length ? <span className="dim">{msg}</span> : null}

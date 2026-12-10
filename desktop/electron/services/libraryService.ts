@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { isViewPreferenceKey, normalizeViewPreferences, type ViewPreferences } from "../../shared/viewPreferences";
+import { desktopPreferenceFormats, isViewPreferenceKey, normalizeViewPreferences, type ViewPreferences } from "../../shared/viewPreferences";
+import type { BookAiSettings } from "../../shared/bookAi";
 
 /**
  * 一个书库就是一个普通文件夹，里面装着自己全部的用户数据。
@@ -97,6 +98,8 @@ export interface AppConfig {
   autoBackup?: boolean;
   backupKeep?: number;
   viewPreferences?: ViewPreferences;
+  desktopPreferencesMigrated?: boolean;
+  bookAi?: { settings: BookAiSettings; encrypted?: string };
 }
 
 export function clampBackupKeep(v: unknown): number {
@@ -113,6 +116,8 @@ export function readConfig(userData: string): AppConfig {
       recent: Array.isArray(c.recent) ? c.recent.filter((x) => typeof x === "string").slice(0, 8) : [],
       autoBackup: typeof c.autoBackup === "boolean" ? c.autoBackup : true,
       backupKeep: clampBackupKeep(c.backupKeep),
+      ...(c.desktopPreferencesMigrated === true ? { desktopPreferencesMigrated: true } : {}),
+      ...(c.bookAi && typeof c.bookAi === "object" && !Array.isArray(c.bookAi) ? { bookAi: c.bookAi } : {}),
       ...(c.viewPreferences !== undefined ? { viewPreferences: normalizeViewPreferences(c.viewPreferences) } : {})
     };
   } catch {
@@ -136,9 +141,15 @@ export function writeConfig(userData: string, cfg: AppConfig): boolean {
 
 export function loadViewPreferences(userData: string, legacy: unknown): ViewPreferences {
   const config = readConfig(userData);
-  if (config.viewPreferences) return config.viewPreferences;
-  const viewPreferences = normalizeViewPreferences(legacy);
-  writeConfig(userData, { ...config, viewPreferences });
+  if (config.viewPreferences && config.desktopPreferencesMigrated) return config.viewPreferences;
+  const old = normalizeViewPreferences(legacy);
+  const viewPreferences = config.viewPreferences ?? old;
+  if (config.viewPreferences) {
+    for (const key of Object.keys(desktopPreferenceFormats) as (keyof typeof desktopPreferenceFormats)[]) {
+      if (viewPreferences[key] === undefined && old[key] !== undefined) viewPreferences[key] = old[key];
+    }
+  }
+  writeConfig(userData, { ...config, viewPreferences, desktopPreferencesMigrated: true });
   return viewPreferences;
 }
 

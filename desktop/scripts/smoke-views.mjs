@@ -511,6 +511,20 @@ async function smoke() {
     check("「全部」表格含所有媒介", allTitles.includes("银河英雄传说 1 黎明篇") && allTitles.includes("苍蓝钢铁 1"));
     check("「全部」工具栏计数一致", (await totalText()).includes("共 11 本"), await totalText());
 
+    const statesCell = '.active-cell[data-col="states"]';
+    await run(() => {
+      const row = [...document.querySelectorAll(".table tbody tr")].find((tr) => tr.querySelector("td.title")?.textContent.includes("银河英雄传说 1"));
+      row.querySelector('td[data-col="states"]').click();
+    });
+    await until("直接展开拥有下拉", () => query(statesCell + " .mp-pop"));
+    check("表格拥有下拉隐藏小三角", await run((sel) => {
+      const arrow = document.querySelector(sel + " .mp-arrow");
+      return !arrow || getComputedStyle(arrow).display === "none";
+    }, statesCell));
+    check("拥有下拉无保存按钮", !(await query(statesCell + " .mp-pop button")));
+    await run((sel) => document.querySelector(sel + ' .mp-i[data-pick-name="实体"]').click(), statesCell);
+    await until("拥有选项当次保存", async () => (await run(() => window.api.getBook("n1"))).book.states.includes("实体"));
+
     // 模拟旧版升级，书库路径和旧的浏览器偏好都已存在。
     await run(() => {
       localStorage.setItem("booklib.bookColumnWidths", JSON.stringify({ title: 284 }));
@@ -526,6 +540,28 @@ async function smoke() {
     check("迁移保留原书库路径", readConfig().root === library);
     check("旧列宽从 localStorage 落入 JSON", readConfig().viewPreferences.bookColumnWidths.title === 284);
     await until("旧单项排序键继续可用", async () => readConfig().viewPreferences.sorts?.[0]?.key === "title");
+    const existingPreferences = readConfig();
+    delete existingPreferences.desktopPreferencesMigrated;
+    for (const key of ["theme", "tagScheme", "confirmBookDelete", "nasAddress"]) delete existingPreferences.viewPreferences[key];
+    fs.writeFileSync(profileConfig, JSON.stringify(existingPreferences), "utf8");
+    await run(() => {
+      localStorage.setItem("booklib.theme", "dark");
+      localStorage.setItem("booklib.tagScheme", "dot");
+      localStorage.setItem("booklib.confirmBookDelete", "0");
+      localStorage.setItem("booklib.nasAddress", "https://fixture.example.org");
+      localStorage.setItem("booklib.bookColumnWidths", JSON.stringify({ title: 330 }));
+    });
+    await reload();
+    await until("已有配置补充旧设备设置", () => {
+      const cfg = readConfig();
+      const prefs = cfg.viewPreferences;
+      return cfg.desktopPreferencesMigrated && prefs.theme === "dark" && prefs.tagScheme === "dot" &&
+        prefs.confirmBookDelete === "0" && prefs.nasAddress === "https://fixture.example.org";
+    });
+    check("已有列宽优先于旧浏览器值", readConfig().viewPreferences.bookColumnWidths.title === 284);
+    await run(() => localStorage.setItem("booklib.tagScheme", "soft"));
+    await reload();
+    await until("读取磁盘配置恢复标签样式", () => run(() => document.documentElement.dataset.tagScheme === "dot"));
 
     const handle = await run((sel) => {
       const rect = document.querySelector(sel).getBoundingClientRect();
@@ -869,6 +905,77 @@ async function smoke() {
     await until("阅读页无通用搜索框", async () => !(await query(".topbar .search")));
     await clickTab("全部");
     await until("切回书库时临时搜索保留", async () => (await count(BOOK_ROWS)) === 5 && (await searchValue()) === "星海", 10000);
+
+    const namedButton = (scope, title) => run((selector, name) => {
+      const button = [...document.querySelectorAll(selector + " button")].find((item) => item.textContent.trim() === name);
+      if (!button || button.disabled) return false;
+      button.click();
+      return true;
+    }, scope, title);
+    await setSearch("");
+    await until("验证新增前书目加载", async () => (await count(BOOK_ROWS)) === 11);
+    assert(await namedButton(".toolbar", "新增书目"));
+    await until("新增书目打开统一抽屉", () => query(".new-book-drawer .book-ai-draft"));
+    assert(await namedButton(".new-book-drawer", "取消"));
+    check("取消新增书目不插表格行", (await count(BOOK_ROWS)) === 11);
+    assert(await namedButton(".toolbar", "新增行"));
+    await until("新增行直接写入表格", async () => (await count(BOOK_ROWS)) === 12);
+    check("新增行不打开录入抽屉", !(await query(".new-book-drawer")));
+    await run(() => document.querySelector(".nas-more-trigger").click());
+    assert(await namedButton(".nas-account-panel", "批量补全系列…"));
+    await until("批量补全打开独立窗口", () => query(".series-completion"));
+    assert(await run(() => {
+      const select = document.querySelector(".series-completion select");
+      const option = [...select.options].find((item) => item.textContent.includes("星海纪行"));
+      if (!option) return false;
+      select.value = option.value;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      return true;
+    }));
+    await until("系列卷目载入", () => namedButton(".series-completion", "手动添加卷册"));
+    await run(() => {
+      const write = (selector, value) => {
+        const input = document.querySelector(selector);
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, value);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      };
+      write('.series-completion input[aria-label="书名"]', "星海纪行合成补卷");
+      write('.series-completion input[aria-label="卷号"]', "3");
+    });
+    check("确认前补卷未入库", (await count(BOOK_ROWS)) === 12);
+    assert(await namedButton(".series-completion", "确定添加 1 卷"));
+    await until("确认后补卷入库并关闭窗口", async () => !await query(".series-completion") && (await count(BOOK_ROWS)) === 13);
+
+    const aiConfig = path.join(work, "profile", "book-ai.json");
+    const { BOOK_AI_PUBLICATION_DATE_RULE, DEFAULT_BOOK_AI_PROMPT } = require("../dist-electron/shared/bookAi.js");
+    fs.writeFileSync(aiConfig, JSON.stringify({
+      settings: { baseUrl: "http://127.0.0.1:25754/v1", model: "synthetic", wiki: true, douban: true, tools: [],
+        prompt: DEFAULT_BOOK_AI_PROMPT.replace(BOOK_AI_PUBLICATION_DATE_RULE, "只有年份或年月时保持日期精度。") }
+    }));
+    async function openAiSettings() {
+      await openSettings();
+      await until("设置窗口出现", () => query(".settings-dlg"));
+      assert(await namedButton(".settings-dlg", "AI 书目补全"));
+      await until("豆瓣间隔设置显示", () => query('.book-ai-settings input[type="number"]'));
+    }
+    const getInterval = () => run(() => document.querySelector('.book-ai-settings input[type="number"]').value);
+    const setIntervalValue = (value) => run((seconds) => {
+      const input = document.querySelector('.book-ai-settings input[type="number"]');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, seconds);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    }, value);
+    await openAiSettings();
+    check("旧配置的豆瓣间隔默认 60 秒", await getInterval() === "60");
+    check("旧默认提示词升级到出版日补齐规则", (await run(() => document.querySelector(".book-ai-settings textarea").value))
+      .includes(BOOK_AI_PUBLICATION_DATE_RULE));
+    await setIntervalValue("95");
+    assert(await namedButton(".book-ai-settings", "保存设置"));
+    await until("豆瓣间隔保存到客户端配置", async () => readConfig().bookAi?.settings.doubanIntervalSeconds === 95);
+    check("旧 AI 设置迁移时保留本机界面偏好", readConfig().viewPreferences.tagScheme === "dot");
+    await closeSettings();
+    await openAiSettings();
+    check("重新打开设置读取保存的豆瓣间隔", await getInterval() === "95");
+    await closeSettings();
     checkNoExceptions();
 
     console.log("\n视图冒烟通过");

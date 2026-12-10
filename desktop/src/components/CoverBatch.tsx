@@ -3,6 +3,7 @@ import api from "../api";
 import type { CoverBatchState, CoverQueueItem } from "../../shared/types";
 
 interface Props {
+  canBackfill?: boolean;
   onClose: () => void;
   /** 批量落了封面，书架和表格要重取 */
   onChanged: () => void;
@@ -24,7 +25,7 @@ const EMPTY: CoverBatchState = {
  * 打分到阈值的直接落盘，不到的进左边那张队列表，等你逐条接受或跳过，
  * 不按相似度硬配。撞上豆瓣限速就整批停下，剩下的一本不动。
  */
-export default function CoverBatch({ onClose, onChanged }: Props) {
+export default function CoverBatch({ onClose, onChanged, canBackfill = true }: Props) {
   const [st, setSt] = useState<CoverBatchState>(EMPTY);
   const [queue, setQueue] = useState<CoverQueueItem[]>([]);
   const [thumbs, setThumbs] = useState<Record<string, string>>({});
@@ -73,7 +74,7 @@ export default function CoverBatch({ onClose, onChanged }: Props) {
 
   const start = async () => {
     setMsg("");
-    const s = await api.startCoverBatch(backfill);
+    const s = await api.startCoverBatch(canBackfill && backfill);
     if (s) setSt(s);
     if (s && s.total === 0) setMsg(s.stopReason || "没有缺封面的书");
   };
@@ -88,7 +89,7 @@ export default function CoverBatch({ onClose, onChanged }: Props) {
     setBusy(true);
     setMsg("");
     try {
-      const r = await api.acceptQueuedCover(it.bookId, backfill);
+      const r = await api.acceptQueuedCover(it.bookId, canBackfill && backfill);
       if (!r.ok) {
         setMsg(r.msg || "没换成");
         return;
@@ -127,10 +128,10 @@ export default function CoverBatch({ onClose, onChanged }: Props) {
           <button className="mini" disabled={!st.running} onClick={() => void stop()}>
             停止
           </button>
-          <label className="cad-chk">
+          {canBackfill ? <label className="cad-chk">
             <input type="checkbox" checked={backfill} onChange={(e) => setBackfill(e.target.checked)} />
             顺带补全书目信息
-          </label>
+          </label> : null}
           <span className="spacer" />
           <span className="dim">
             {st.total

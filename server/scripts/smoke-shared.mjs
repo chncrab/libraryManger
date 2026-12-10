@@ -39,6 +39,7 @@ if (process.argv.includes("--after-recreate")) {
   assert.equal((await get(api + "/books/" + id, member.token)).book.readDate, "2026-02-03");
   assert.ok((await get(api + "/skins", member.token)).packs.some((pack) => pack.id === "smoke-skin"));
   assert.equal((await login(owner, password)).profile.nickname, "合成管理员");
+  assert.deepEqual(await command((await login(owner, password)).token, "backup:getConfig", []), { enabled: false, keep: 15 });
   console.log("共享书库、账号资料、权限与皮肤在容器重建后均保留");
 } else {
   const { setup } = await get("/web/setup");
@@ -58,7 +59,7 @@ if (process.argv.includes("--after-recreate")) {
   const { accounts } = await get("/web/accounts");
   const viewer = accounts.find(({ username }) => username === "viewer");
   const roles = ({ role, enabled, grants }) => ({ role, enabled, grants });
-  const permissions = { ...roles(viewer), grants: { ...viewer.grants, reading: false } };
+  const permissions = { ...roles(viewer), grants: { ...viewer.grants, reading: false, addBooks: true, metadata: true } };
   await request("/web/accounts/" + viewer.id, { method: "PATCH", data: { permissions, expected: roles(viewer) } });
 
   const admin = await login(owner, password);
@@ -66,6 +67,13 @@ if (process.argv.includes("--after-recreate")) {
   const sameAccount = await login("reader-a");
   const b = await login("reader-b");
   const view = await login("viewer");
+  await command(view.token, "settings:set", ["review_front", "0"], 403);
+  await command(view.token, "reviews:stripFront", [], 403);
+  await command(view.token, "cats:create", ["越权分类", null], 403);
+  await command(view.token, "fields:create", [{}], 403);
+  await command(view.token, "covers:batchStart", [true], 403);
+  await command(view.token, "backup:setConfig", [{ enabled: false }], 403);
+  assert.deepEqual(await command(admin.token, "backup:setConfig", [{ enabled: false, keep: 15 }]), { enabled: false, keep: 15 });
   assert.equal(a.library.name, admin.library.name);
   assert.equal(a.library.layout, "table");
   assert.notEqual(a.library.id, b.library.id);
@@ -106,14 +114,40 @@ if (process.argv.includes("--after-recreate")) {
   const compact = await get(api + "/reading?ifStamp=" + state.stamp, a.token);
   assert.deepEqual(compact, { unchanged: true, stamp: state.stamp, generation: state.generation });
   assert.ok(Array.isArray((await get(api + "/reading?ifStamp=" + state.stamp, b.token)).records));
-  const changedCatalog = await command(admin.token, "books:createDraft", [{ title: "同步目录变更测试", mediaType: "小说" }]);
+  const aiDraft = { title: "同步目录变更测试", mediaType: "小说", publishDate: "1920-06",
+    newCategories: [{ group: "题材", name: "AI 合成题材" }] };
+  await command(view.token, "books:createDraft", [aiDraft], 403);
+  const changedCatalog = await command(admin.token, "books:createDraft", [aiDraft]);
   assert.ok(changedCatalog.ok);
+  assert.equal(changedCatalog.book.publishDate, "1920-06");
+  assert.ok(changedCatalog.book.categories.includes("AI 合成题材"));
   assert.ok((await get(api + "/events", sameAccount.token)).catalogGeneration > afterB.catalogGeneration);
   const afterChange = await get(api + "/reading?ifStamp=" + state.stamp, a.token);
   assert.ok(afterChange.bookIds.includes(changedCatalog.book.id));
   assert.notEqual(state.stamp, afterChange.stamp);
   await send(api + "/reading", { expected: state.revision, expectedStamp: state.stamp, records: [] }, { token: a.token, status: 409 });
   await command(admin.token, "books:delete", [changedCatalog.book.id]);
+  const firstVolume = await command(admin.token, "books:createDraft", [{
+    title: "合成首卷", seriesName: "合成批量系列", seriesIndex: 1
+  }]);
+  const seriesId = firstVolume.book.seriesId;
+  assert.ok(seriesId);
+  const batchInput = { mode: "series-complete", seriesId, volumes: [
+    { title: "已有首卷译名", seriesIndex: 1 },
+    { title: "合成二卷", seriesIndex: 2, publishDate: "1920-06" },
+    { title: "合成三卷", seriesIndex: 3 }
+  ] };
+  await command(a.token, "books:create", [batchInput], 403);
+  const batch = await command(view.token, "books:create", [batchInput]);
+  assert.equal(batch.ok, true, batch.msg);
+  assert.equal(batch.ids.length, 2);
+  assert.equal(batch.skipped, 1);
+  const sameBatch = await command(view.token, "books:create", [batchInput]);
+  assert.deepEqual(sameBatch, { ok: true, ids: [], skipped: 3 });
+  const volumes = await command(admin.token, "series:books", [seriesId]);
+  assert.deepEqual(volumes.map(({ seriesIndex }) => seriesIndex), [1, 2, 3]);
+  assert.equal(volumes[1].publishDate, "1920-06");
+  for (const id of [firstVolume.book.id, ...batch.ids]) await command(admin.token, "books:delete", [id]);
   const next = state.records.map((record) => ({ ...record, readDate: "2026-02-03" }));
   await send(api + "/reading", { expected: state.revision, records: next }, { token: a.token });
   await send(api + "/reading", { expected: state.revision, records: [] }, { token: a.token, status: 409 });
@@ -130,7 +164,7 @@ if (process.argv.includes("--after-recreate")) {
   await command(a.token, "files:export", ["installation"], 403);
   const backup = await command(admin.token, "files:export", ["installation"]);
   const names = backup.entries.map(({ name }) => name);
-  for (const name of ["library/library.db", "config/.accounts/accounts.json", "config/skins/smoke-skin/manifest.json"]) {
+  for (const name of ["library/library.db", "config/.accounts/accounts.json", "config/settings/config.json", "config/skins/smoke-skin/manifest.json"]) {
     assert.ok(names.includes(name), "完整备份缺少 " + name);
   }
   await command(admin.token, "files:close", [backup.id]);

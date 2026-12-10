@@ -301,7 +301,6 @@ export function FieldEditor({ field, values, onCommit: commit, autoOpen, onDismi
         autoOpen={autoOpen}
         onDismiss={onDismiss}
         flat={!grouped}
-        staged={isStates}
         onCommit={(names) => onCommit(names)}
       />
       </div>

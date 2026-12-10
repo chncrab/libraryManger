@@ -51,7 +51,7 @@ BOOKLIB_LIBRARY_DIR=./library
 BOOKLIB_CONFIG_DIR=./config
 ```
 
-`library` 保存书目库、个人阅读记录、封面和书评。已有书库可在首次设置前放入 `library.db`、`covers/` 和 `reviews/`。`config` 保存初始化状态、账号、权限、头像和皮肤。管理员可在 Windows「设置 → 皮肤」上传现有格式的皮肤包，用户的选择按账号保存。搬迁时成对恢复备份中的两个目录。
+`library` 保存书目库、个人阅读记录、封面、书评和共享书库的数据结构。已有书库可在首次设置前放入 `library.db`、`covers/` 和 `reviews/`。`config` 保存初始化状态、账号、权限、头像、共享皮肤及自动备份策略。管理员可管理共享视图、分类、字段、书评元数据策略和皮肤包。Windows 界面外观和 AI 接口属于各电脑的客户端配置。搬迁时成对恢复备份中的两个目录。
 
 ## 服务配置
 

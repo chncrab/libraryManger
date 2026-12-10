@@ -39,7 +39,7 @@ interface Props {
   presetMedia?: string;
   unit?: ViewUnit;
   onChange: (patch: Partial<FilterState>) => void;
-  onManageCats: () => void;
+  onManageCats?: () => void;
   onCategoryChanged: () => void;
 }
 
@@ -111,9 +111,9 @@ export default function Sidebar({ facets, filter, presetMedia = "", unit = "book
 
       <h4 className="h4row">
         分类
-        <button className="mini xs" onClick={onManageCats} title="新增大分类与小标签">
+        {onManageCats ? <button className="mini xs" onClick={onManageCats} title="新增大分类与小标签">
           管理
-        </button>
+        </button> : null}
       </h4>
       {shown.map(({ c, depth }) => (
         <div
@@ -125,7 +125,7 @@ export default function Sidebar({ facets, filter, presetMedia = "", unit = "book
           }
           onClick={(e) => pick("categories", c.name, e)}
           onContextMenu={(e) => {
-            if (typeof c.id !== "number") return;
+            if (!onManageCats || typeof c.id !== "number") return;
             e.preventDefault();
             setEditingTag({ id: c.id, name: c.name, color: c.color });
           }}

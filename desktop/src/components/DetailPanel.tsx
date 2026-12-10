@@ -20,6 +20,7 @@ interface Props {
   onClose: () => void;
   onSaved: () => void;
   canMaintain?: boolean;
+  canManageLibrary?: boolean;
   canEditField?: (field: FieldDef) => boolean;
   refresh?: number;
   saveNasBook?: (book: BookRow, patch: BookPatch) => Promise<BookRow | null>;
@@ -31,7 +32,7 @@ interface Loaded {
 }
 
 /* 详情是右侧抽屉，点外侧遮罩或按 Esc 收起，和 demo 一致；字段全部可直接改，改完自动落库 */
-export default function DetailPanel({ id, fields, cats, onClose, onSaved, canMaintain = true, canEditField, refresh, saveNasBook }: Props) {
+export default function DetailPanel({ id, fields, cats, onClose, onSaved, canMaintain = true, canManageLibrary = true, canEditField, refresh, saveNasBook }: Props) {
   const [data, setData] = useState<Loaded | null>(null);
   /* 大图开着的时候，Esc 先收大图，别把整个抽屉一起收掉 */
   const [coverOpen, setCoverOpen] = useState(false);
@@ -83,6 +84,7 @@ export default function DetailPanel({ id, fields, cats, onClose, onSaved, canMai
             onClose={onClose}
             onSaved={onSaved}
             canMaintain={canMaintain}
+            canManageLibrary={canManageLibrary}
             canEditField={canEditField}
             saveNasBook={saveNasBook}
             onPatched={(nb) => setData((d) => (d?.book.id === nb.id ? { ...d, book: nb } : d))}
@@ -103,6 +105,7 @@ function Body({
   onSaved,
   onPatched,
   canMaintain,
+  canManageLibrary,
   canEditField,
   saveNasBook
 }: {
@@ -115,6 +118,7 @@ function Body({
   onSaved: () => void;
   onPatched: (b: BookRow) => void;
   canMaintain: boolean;
+  canManageLibrary: boolean;
   canEditField?: (field: FieldDef) => boolean;
   saveNasBook?: Props["saveNasBook"];
 }) {
@@ -306,7 +310,7 @@ function Body({
         />, document.body
       ) : null}
 
-      {editingTag ? (
+      {editingTag && canManageLibrary ? (
         <CategoryTagDialog
           tag={editingTag}
           onClose={() => setEditingTag(null)}
@@ -319,6 +323,7 @@ function Body({
 
       {finding ? (
         <CoverSearch
+          canBackfill={canManageLibrary}
           bookId={b.id}
           bookTitle={b.title}
           bookAuthors={b.authors || []}

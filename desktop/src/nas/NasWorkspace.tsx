@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { NasConnection, NasSavedLogin } from "../../shared/nas";
+import { loadStr, saveStr } from "../store";
 import "./nas.css";
 
-const ADDRESS_KEY = "booklib.nasAddress";
+const ADDRESS_KEY = "nasAddress";
 
 function Connect({ notice, onConnect, onBack, switchingAccount, beforeLogin }: {
   notice: string;
@@ -11,7 +12,7 @@ function Connect({ notice, onConnect, onBack, switchingAccount, beforeLogin }: {
   switchingAccount?: boolean;
   beforeLogin?: (address: string, username: string) => boolean;
 }) {
-  const [address, setAddress] = useState(() => localStorage.getItem(ADDRESS_KEY) || "");
+  const [address, setAddress] = useState(() => loadStr(ADDRESS_KEY, ""));
   const [username, setUsername] = useState("booklib");
   const [password, setPassword] = useState("");
   const [saved, setSaved] = useState<NasSavedLogin[]>([]);
@@ -55,7 +56,7 @@ function Connect({ notice, onConnect, onBack, switchingAccount, beforeLogin }: {
         setMessage({ text: result.message, error: true });
         return;
       }
-      localStorage.setItem(ADDRESS_KEY, result.value.address);
+      saveStr(ADDRESS_KEY, result.value.address);
       onConnect(result.value);
     } catch {
       setMessage({ text: "无法登录，请检查连接后重试", error: true });

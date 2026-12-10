@@ -10,6 +10,7 @@ import ReadView from "./components/ReadView";
 import CtxMenu, { type CtxItem } from "./components/CtxMenu";
 import NasAccount from "./nas/NasAccount";
 import type { NasActivity, NasConnection, NasStatus } from "../shared/nas";
+import { compareReleaseVersions, parseReleaseVersion } from "../shared/version";
 import { useBookDrafts } from "./nas/useBookDrafts";
 import { hasNasDrafts } from "./nas/drafts";
 import CategoryAdmin from "./components/CategoryAdmin";
@@ -48,7 +49,7 @@ import {
 import type { InstalledSkinPack } from "../shared/skins";
 import type { ViewLocation } from "../shared/viewPreferences";
 import NewBookDrawer from "./components/NewBookDrawer";
-import NewBookDialog from "./components/NewBookDialog";
+import SeriesCompletionDialog from "./components/SeriesCompletionDialog";
 import useTableZoom from "./components/TableZoom";
 import { copyText } from "./clip";
 import { loadJson, loadStr, removePref, saveJson, saveStr } from "./store";
@@ -167,16 +168,16 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
   const [sorts, setSorts] = useState<SortSpec[]>(() => normalizeSorts(loadJson<unknown>("sorts", DEFAULT_SORTS)));
   const [hidden, setHidden] = useState<string[]>(() => loadJson<string[]>("cols", DEFAULT_HIDDEN));
   const appearance = nasAccount?.appearance;
-  const [theme, setTheme] = useState(() => appearance?.theme || (nas ? "dark" : loadStr("theme", "dark")));
-  const [darkPreset, setDarkPreset] = useState<DarkPreset>(() => normalizeDarkPreset(appearance?.darkPreset ||
-    (nas ? "obsidian" : loadStr("darkPreset", "obsidian")), true));
-  const [lightPreset, setLightPreset] = useState<LightPreset>(() => normalizeLightPreset(appearance?.lightPreset ||
-    (nas ? "paper" : loadStr("lightPreset", "paper")), true));
-  const [buttonStyle, setButtonStyle] = useState<ButtonStyle>(() => normalizeButtonStyle(appearance?.buttonStyle ||
-    (nas ? "raised" : loadStr("buttonStyle", "raised")), true));
-  const savedAppearance = useRef(JSON.stringify(appearance));
+  const [theme, setTheme] = useState(() => loadStr("theme", appearance?.theme || "dark"));
+  const [darkPreset, setDarkPreset] = useState<DarkPreset>(() => normalizeDarkPreset(loadStr("darkPreset", appearance?.darkPreset || "obsidian"), true));
+  const [lightPreset, setLightPreset] = useState<LightPreset>(() => normalizeLightPreset(loadStr("lightPreset", appearance?.lightPreset || "paper"), true));
+  const [buttonStyle, setButtonStyle] = useState<ButtonStyle>(() => normalizeButtonStyle(loadStr("buttonStyle", appearance?.buttonStyle || "raised"), true));
   const canAdd = !nas || nasAccount?.grants?.addBooks !== false;
   const canMaintain = !nas || nasAccount?.grants?.metadata !== false;
+  const canManageLibrary = !nas || nasAccount?.admin === true;
+  const nasRelease = parseReleaseVersion(nasAccount?.serverVersion);
+  const canAddDraftCategory = canManageLibrary &&
+    (!nas || Boolean(nasRelease && compareReleaseVersions(nasRelease, { major: 0, minor: 3, patch: 13, development: 0 }) >= 0));
   const canRead = !nas || nasAccount?.grants?.reading !== false;
   const canDelete = !nas || nasAccount?.grants?.deleteBooks !== false;
   const canEditField = (field: FieldDef) => /^(isRead|isReading|readStart|readDate|rating)$/.test(field.patchKey) ? canRead : canMaintain;
@@ -505,19 +506,6 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
   }, [refreshSkins]);
 
   useEffect(() => {
-    if (!nas || !skinsLoaded || skinSafeMode || nasStatus === "offline") return;
-    const value = { theme: theme === "light" ? "light" as const : "dark" as const, darkPreset, lightPreset, buttonStyle };
-    const serialized = JSON.stringify(value);
-    if (serialized === savedAppearance.current) return;
-    const timer = window.setTimeout(() => {
-      void window.nasApi.saveAppearance(value).then((result) => {
-        if (result.ok) savedAppearance.current = serialized;
-      }).catch(() => undefined);
-    }, 350);
-    return () => window.clearTimeout(timer);
-  }, [theme, darkPreset, lightPreset, buttonStyle, nas, skinsLoaded, skinSafeMode, nasStatus]);
-
-  useEffect(() => {
     if (!skinsLoaded) return;
     const ext = collectExternalPresets(skinPacks);
     const validDark = DARK_PRESETS.some((p) => p.id === darkPreset)
@@ -541,12 +529,10 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
     document.documentElement.dataset.darkPreset = darkPreset;
     document.documentElement.dataset.lightPreset = lightPreset;
     document.documentElement.dataset.btnStyle = buttonStyle;
-    if (!nas) {
-      saveStr("theme", theme);
-      saveStr("darkPreset", darkPreset);
-      saveStr("lightPreset", lightPreset);
-      saveStr("buttonStyle", buttonStyle);
-    }
+    saveStr("theme", theme);
+    saveStr("darkPreset", darkPreset);
+    saveStr("lightPreset", lightPreset);
+    saveStr("buttonStyle", buttonStyle);
     syncExternalSkinStyles({ packs: skinPacks, activeDarkId: darkPreset, activeLightId: lightPreset, safeMode: skinSafeMode });
 
     const ext = skinSafeMode ? { dark: [], light: [], controls: [] } : collectExternalPresets(skinPacks);
@@ -578,7 +564,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
         symbolColor: fb.fg
       }).catch(() => undefined);
     }
-  }, [theme, darkPreset, lightPreset, buttonStyle, skinPacks, skinSafeMode, skinsLoaded, nas]);
+  }, [theme, darkPreset, lightPreset, buttonStyle, skinPacks, skinSafeMode, skinsLoaded]);
   useEffect(() => {
     document.documentElement.dataset.tagScheme = tagScheme;
     saveStr("tagScheme", tagScheme);
@@ -1043,11 +1029,11 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
     return result;
   };
 
-  const beginNewBook = async () => {
+  const beginNewBook = async (insertRow = false) => {
     const draft = newBookDefaults(preset, temp.filter, effectiveAdv, fields, includeCategories, facets?.series);
     setPicked([]);
     setSerPanel(null);
-    if (layout === "shelf") {
+    if (!insertRow) {
       setNewDraft(draft);
       return;
     }
@@ -1075,21 +1061,10 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
 
   const addBooks = async (input: NewBookInput) => {
     const result = await api.createBooks(input);
-    if (!result.ok || !result.ids?.length) return result;
-    const resetView = unit !== "book" || layout !== "table" || tempDirty || !!temp.q || !!viewMedia ||
-        currentView.filter.categories.length > 0 || currentView.filter.keywords.length > 0 || currentView.filter.read !== "all";
-    if (resetView) {
-      selectView(FIXED_VIEW_ID);
-      setTemps((prev) => ({ ...prev, [FIXED_VIEW_ID]: makeTemp() }));
-    }
-    setPicked([]);
-    const entries = await Promise.allSettled(result.ids.map((id) => api.getBook(id)));
-    setNewRows({
-      key: resetView ? JSON.stringify([info?.libraryRoot, FIXED_VIEW_ID, "table", ALL_VIEW.filter, "", EMPTY_TEMP.filter, EMPTY_TEMP.adv]) : newRowsKey,
-      rows: entries.flatMap((entry) => entry.status === "fulfilled" && entry.value ? [entry.value.book] : [])
-    });
+    if (!result.ok) return result;
     setBatchAddOpen(false);
-    say("已新增 " + result.ids.length + " 本书");
+    const added = result.ids?.length ?? 0;
+    say(`已添加 ${added} 卷` + (result.skipped ? `，跳过 ${result.skipped} 卷已有书目` : ""));
     bump();
     return result;
   };
@@ -1242,9 +1217,9 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
   const syncBusy = nasStatus === "syncing";
 
   const moreItems: CtxItem[] = [
-    ...(page === "library" && canAdd ? [{ key: "batchAdd", label: "批量录入书目…" }] : []),
-    ...(canMaintain ? [{ key: "covers", label: "批量匹配封面…" },
-      { key: "cats", label: "分类管理…" }, { key: "fields", label: "字段管理…" }] : []),
+    ...(page === "library" && canAdd ? [{ key: "batchAdd", label: "批量补全系列…" }] : []),
+    ...(canMaintain ? [{ key: "covers", label: "批量匹配封面…" }] : []),
+    ...(canManageLibrary ? [{ key: "cats", label: "分类管理…" }, { key: "fields", label: "字段管理…" }] : []),
     ...(nas ? nasAccount?.admin ? [{ key: "backupMenu", label: "备份与迁移", children: [
       { key: "backup", label: "立即备份…" },
       { key: "restore", label: "从备份恢复或导入数据库…" },
@@ -1492,7 +1467,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
       presetMedia={viewMedia}
       unit={unit}
       onChange={patch}
-      onManageCats={() => setCadmin(true)}
+      onManageCats={canManageLibrary ? () => setCadmin(true) : undefined}
       onCategoryChanged={bump}
     />
   );
@@ -1591,6 +1566,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
             隐藏列
           </button>
         ) : null}
+        {canAdd && layout === "table" ? <button className="mini" onClick={() => void beginNewBook(true)} disabled={!fields.length}>新增行</button> : null}
         {canAdd ? <button className="mini primary" onClick={() => void beginNewBook()} disabled={!fields.length}>新增书目</button> : null}
       </div>
     </div>
@@ -1604,10 +1580,10 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
         active={page === "library"}
         onSelect={selectView}
         onAdd={() => setEditor({ view: null })}
-        onMenu={(e, v) => setVctx({ x: e.clientX, y: e.clientY, view: v })}
-        onDelete={(v) => setDelView(v)}
-        onMove={moveView}
-        addDisabled={!viewsLoaded || (nas && !nasAccount?.admin)}
+        onMenu={(e, v) => { if (canManageLibrary) setVctx({ x: e.clientX, y: e.clientY, view: v }); }}
+        onDelete={(v) => { if (canManageLibrary) setDelView(v); }}
+        onMove={(from, to) => { if (canManageLibrary) moveView(from, to); }}
+        addDisabled={!viewsLoaded || !canManageLibrary}
       />
       <header className="topbar">
         {page === "library" ? (
@@ -1676,6 +1652,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
           <ReviewLib
             key={"rl-" + viewPrefsGen}
             readOnly={!canMaintain}
+            canManageLibrary={canManageLibrary}
             nas={nas}
             reviews={reviews}
             q={reviewQuery}
@@ -1796,11 +1773,13 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
       </div>
 
       <DetailPanel id={selected} fields={fields} cats={cats} onClose={() => setPicked([])} onSaved={saveAndRefresh}
-        canEditField={canEditField} canMaintain={canMaintain} refresh={nas ? tick : undefined} saveNasBook={nas ? bookDrafts.save : undefined} />
+        canEditField={canEditField} canMaintain={canMaintain} canManageLibrary={canManageLibrary}
+        refresh={nas ? tick : undefined} saveNasBook={nas ? bookDrafts.save : undefined} />
       {page === "library" && newDraft ? (
-        <NewBookDrawer initial={newDraft} fields={fields} cats={cats} nas={nas} onSave={saveNewBook} onClose={() => setNewDraft(null)} />
+        <NewBookDrawer initial={newDraft} fields={fields} cats={cats} nas={nas} canCreateCategory={canAddDraftCategory}
+          onSave={saveNewBook} onClose={() => setNewDraft(null)} />
       ) : null}
-      {batchAddOpen ? <NewBookDialog onClose={() => setBatchAddOpen(false)} loadOptions={api.newBookOptions} onCreate={addBooks} /> : null}
+      {batchAddOpen ? <SeriesCompletionDialog onClose={() => setBatchAddOpen(false)} onCreate={addBooks} /> : null}
 
       {serPanel ? (
         <SeriesPanel
@@ -1828,11 +1807,13 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
         />
       ) : null}
 
-      {cadmin ? <CategoryAdmin onClose={() => setCadmin(false)} onChanged={bump} /> : null}
-      {fadmin ? <FieldAdmin onClose={() => setFadmin(false)} onChanged={bump} /> : null}
-      {cbatch ? <CoverBatch onClose={() => setCbatch(false)} onChanged={bump} /> : null}
+      {cadmin && canManageLibrary ? <CategoryAdmin onClose={() => setCadmin(false)} onChanged={bump} /> : null}
+      {fadmin && canManageLibrary ? <FieldAdmin onClose={() => setFadmin(false)} onChanged={bump} /> : null}
+      {cbatch ? <CoverBatch canBackfill={canManageLibrary} onClose={() => setCbatch(false)} onChanged={bump} /> : null}
       {settingsOpen ? (
         <SettingsDialog
+          nas={nas}
+          canManageLibrary={canManageLibrary}
           theme={theme}
           onChangeTheme={setTheme}
           darkPreset={darkPreset}

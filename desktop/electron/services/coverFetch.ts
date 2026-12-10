@@ -419,13 +419,14 @@ const rawIsbn = (http: Http, isbn: string) =>
 const rawSubject = (http: Http, id: string) => fromSubjectPage(http, "https://book.douban.com/subject/" + id + "/");
 
 /** 关键词搜。结果缓存一份，手动搜与批量共用 */
-export async function searchKeyword(db: DB, http: Http, kw: string): Promise<{ list: CoverCandidate[]; cached: boolean }> {
+export async function searchKeyword(db: DB, http: Http, kw: string, mode: "auto" | "site" = "auto"): Promise<{ list: CoverCandidate[]; cached: boolean }> {
   const q = String(kw || "").trim();
   if (!q) return { list: [], cached: false };
-  const hit = cacheGet(db, "search", q);
+  const key = mode === "site" ? "search-site" : "search";
+  const hit = cacheGet(db, key, q);
   if (hit) return { list: hit as CoverCandidate[], cached: true };
-  const list = await rawKeyword(http, q);
-  if (list.length) cacheSet(db, "search", q, list);
+  const list = await (mode === "site" ? rawSite : rawKeyword)(http, q);
+  if (list.length) cacheSet(db, key, q, list);
   return { list, cached: false };
 }
 

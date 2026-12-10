@@ -69,6 +69,7 @@ function packKindLabel(pack: InstalledSkinPack): string {
 }
 
 interface Props {
+  canManagePacks: boolean;
   theme: string;
   onChangeTheme: (t: "dark" | "light") => void;
   darkPreset: DarkPreset;
@@ -89,6 +90,7 @@ interface Props {
 }
 
 export default function SettingsSkinTab({
+  canManagePacks,
   theme,
   onChangeTheme,
   darkPreset,
@@ -255,21 +257,21 @@ export default function SettingsSkinTab({
         </div>
 
         <div className="settings-actions">
-          <button type="button" className="mini primary" disabled={busy} onClick={() => void installZip()}>
+          {canManagePacks ? <><button type="button" className="mini primary" disabled={busy} onClick={() => void installZip()}>
             安装皮肤包 (.zip)…
           </button>
           <button type="button" className="mini" disabled={busy} onClick={() => void installDir()}>
             导入文件夹…
-          </button>
+          </button></> : null}
           <button type="button" className="mini" disabled={busy} onClick={() => void exportTemplate()}>
             导出模板…
           </button>
-          <button type="button" className="mini" disabled={busy} onClick={() => void api.openSkinsDir()}>
+          {canManagePacks ? <button type="button" className="mini" disabled={busy} onClick={() => void api.openSkinsDir()}>
             打开皮肤目录
-          </button>
+          </button> : null}
         </div>
 
-        <div
+        {canManagePacks ? <div
           className={"skin-dropzone" + (dragOver ? " over" : "")}
           onDragOver={(e) => {
             e.preventDefault();
@@ -280,7 +282,7 @@ export default function SettingsSkinTab({
         >
           <span>将 .zip 皮肤包或未压缩皮肤文件夹直接拖到此处即可安装</span>
           {skinsDir ? <span className="dim">目录：{skinsDir}</span> : null}
-        </div>
+        </div> : null}
 
         {skinSafeMode ? (
           <div className="settings-warn">
@@ -331,14 +333,14 @@ export default function SettingsSkinTab({
                     >
                       {pack.darkTheme || pack.lightTheme ? (pack.controls ? "整套启用" : "启用主题") : "启用控件"}
                     </button>
-                    <button
+                    {canManagePacks ? <button
                       type="button"
                       className="mini xs danger"
                       disabled={busy}
                       onClick={() => setUninstallAsk(pack)}
                     >
                       卸载
-                    </button>
+                    </button> : null}
                   </div>
                 </div>
               );
@@ -399,7 +401,7 @@ export default function SettingsSkinTab({
                     <span className="skin-card-badges">
                       {pack ? <span className="skin-badge ext">外置</span> : null}
                       {active ? <span className="skin-badge">使用中</span> : null}
-                      {pack ? (
+                      {pack && canManagePacks ? (
                         <button
                           type="button"
                           className="skin-card-del"
@@ -457,7 +459,7 @@ export default function SettingsSkinTab({
                     <span className="skin-card-badges">
                       {pack ? <span className="skin-badge ext">外置</span> : null}
                       {active ? <span className="skin-badge">使用中</span> : null}
-                      {pack ? (
+                      {pack && canManagePacks ? (
                         <button
                           type="button"
                           className="skin-card-del"
@@ -517,7 +519,7 @@ export default function SettingsSkinTab({
                   <span className="skin-card-badges">
                     {b.pack ? <span className="skin-badge ext">外置</span> : null}
                     {active ? <span className="skin-badge">使用中</span> : null}
-                    {b.pack ? (
+                    {b.pack && canManagePacks ? (
                       <button
                         type="button"
                         className="skin-card-del"

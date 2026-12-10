@@ -1,12 +1,14 @@
 import { randomUUID } from "node:crypto";
 import type { DB } from "../db";
 import type { BookPatch, BookRow } from "../../shared/types";
-import type { NewBookInput, NewBookOptions, NewBookResult, DraftBookInput } from "../../shared/bookCreation";
+import { isSameSeriesVolume, type NewBookInput, type NewBookOptions, type NewBookResult, type DraftBookInput, type SeriesVolume } from "../../shared/bookCreation";
+import { BOOK_AI_GROUPS } from "../../shared/bookAi";
 import { seriesDisplay } from "../../shared/seriesText";
 import { getBook } from "./bookService";
 import { copyCoverFor, renameCoverFor } from "./coverService";
 import { setCustom } from "./fieldService";
 import { rebuildFts } from "../db/fts";
+import { createCategory } from "./categoryService";
 
 /* 索引重写搬去了 db/fts，那边开库的迁移流程也要用。
    这里再导出一次，外部一直是从 editService 拿的 */
@@ -316,6 +318,7 @@ const NEW_BOOK_MODES = new Set<string>(["series-one", "series-many", "author", "
  */
 export function createBooks(db: DB, input: NewBookInput): NewBookResult {
   const p = input || ({} as NewBookInput);
+  if (p.mode === "series-complete") return completeSeries(db, p);
   if (!NEW_BOOK_MODES.has(String(p.mode))) return { ok: false, msg: "新增方式不对" };
 
   let count = 1;
@@ -385,6 +388,49 @@ export function createBooks(db: DB, input: NewBookInput): NewBookResult {
   }
 }
 
+function completeSeries(db: DB, { seriesId, volumes }: NewBookInput): NewBookResult {
+  if (!Number.isSafeInteger(seriesId) || !seriesId || seriesId < 1 ||
+      !Array.isArray(volumes) || !volumes.length || volumes.length > 100) {
+    return { ok: false, msg: "请选择系列，并填写 1 到 100 卷书目" };
+  }
+  const clean = (value: unknown, limit = 240) => typeof value === "string" ? value.trim().slice(0, limit) : "";
+  const run = db.transaction((): NewBookResult => {
+    const series = db.prepare("SELECT media_type FROM series WHERE id = ?").get(seriesId) as { media_type: string } | undefined;
+    if (!series) throw new Error("这个系列已不存在");
+    const known = db.prepare(`SELECT title, original_title AS originalTitle, series_index AS seriesIndex
+      FROM books WHERE series_id = ? AND deleted_at IS NULL`).all(seriesId) as SeriesVolume[];
+    const authors = db.prepare(`SELECT a.name FROM books b JOIN book_authors ba ON ba.book_id = b.id
+      JOIN authors a ON a.id = ba.author_id
+      WHERE b.id = (SELECT id FROM books WHERE series_id = ? AND deleted_at IS NULL
+        ORDER BY series_index IS NULL, series_index, created_at, id LIMIT 1) ORDER BY ba.ord`).pluck().all(seriesId) as string[];
+    const ids: string[] = [];
+    let skipped = 0;
+    for (const volume of volumes) {
+      const title = clean(volume?.title);
+      const seriesIndex = volume?.seriesIndex ?? null;
+      if (!title || title === "未命名" || (seriesIndex !== null &&
+          (typeof seriesIndex !== "number" || !Number.isFinite(seriesIndex) || seriesIndex < 0 || seriesIndex > 10000))) {
+        throw new Error("请检查书名和卷号");
+      }
+      const draft: DraftBookInput = {
+        title, seriesIndex, seriesId, mediaType: series.media_type,
+        originalTitle: clean(volume.originalTitle), subtitle: clean(volume.subtitle),
+        originalSubtitle: clean(volume.originalSubtitle), publishDate: clean(volume.publishDate, 10),
+        country: clean(volume.country), authors: Array.isArray(volume.authors) && volume.authors.length
+          ? volume.authors.slice(0, 8).map((value) => clean(value)).filter(Boolean) : authors
+      };
+      if (known.some((book) => isSameSeriesVolume(book, draft as SeriesVolume))) { skipped++; continue; }
+      const result = createDraftBook(db, draft);
+      if (!result.ok || !result.book) throw new Error(result.msg || "新增书目失败");
+      ids.push(result.book.id);
+      known.push({ ...draft, title });
+    }
+    return { ok: true, ids, skipped };
+  });
+  try { return run.immediate(); }
+  catch (error) { return { ok: false, msg: error instanceof Error ? error.message : "批量补全失败" }; }
+}
+
 /**
  * 新建一条草稿。先插一行「未命名」，再交给 updateBook 写字段、分类、状态与索引，
  * 两段同一个事务，失败连空行一起回滚。
@@ -412,6 +458,30 @@ export function createDraftBook(db: DB, input: DraftBookInput): { ok: boolean; b
   const id = randomUUID();
   const at = now();
   const run = db.transaction(() => {
+    if (p.newCategories !== undefined) {
+      if (!Array.isArray(p.newCategories) || p.newCategories.length > 5) throw new Error("新分类数量无效");
+      const categories = new Set(patch.categories ?? []);
+      const added = new Map<string, number>();
+      const lookup = db.prepare("SELECT id, parent_id FROM categories WHERE name = ?");
+      for (const item of p.newCategories) {
+        const group = BOOK_AI_GROUPS.find((value) => value === item?.group);
+        const name = typeof item?.name === "string" ? item.name.trim() : "";
+        if (!group || !name || name.length > 80) throw new Error("新分类名称或分组无效");
+        const count = (added.get(group) ?? 0) + 1;
+        if (count > (group === "地区" ? 1 : 2)) throw new Error("新分类超过分组数量限制");
+        added.set(group, count);
+        const parent = lookup.get(group) as { id: number; parent_id: number | null } | undefined;
+        if (!parent || parent.parent_id !== null) throw new Error("找不到分类分组「" + group + "」");
+        const existing = lookup.get(name) as { parent_id: number | null } | undefined;
+        if (existing && existing.parent_id !== parent.id) throw new Error("同名分类位于其他分组");
+        if (!existing) {
+          const result = createCategory(db, name, parent.id);
+          if (!result.ok) throw new Error(result.msg || "创建分类失败");
+        }
+        categories.add(name);
+      }
+      patch.categories = [...categories];
+    }
     db.prepare(
       `INSERT INTO books (id, title, media_type, series_id, created_at, updated_at)
        VALUES (?, '未命名', ?, ?, ?, ?)`

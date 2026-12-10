@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 import type { CategoryDraftResult } from "../shared/categoryDraft";
 import type { NasApi } from "../shared/nas";
+import type { BookAiApi } from "../shared/bookAi";
 import type {
   BooklibApi,
   BookPatch,
@@ -230,3 +231,12 @@ const nasApi: NasApi = {
   read: (operation, args) => ipcRenderer.invoke("nas:read", operation, args)
 };
 contextBridge.exposeInMainWorld("nasApi", nasApi);
+
+const bookAi: BookAiApi = {
+  settings: () => ipcRenderer.invoke("book-ai:settings"),
+  save: (settings, key) => ipcRenderer.invoke("book-ai:save", settings, key),
+  test: (settings, key) => ipcRenderer.invoke("book-ai:test", settings, key),
+  fill: (request) => ipcRenderer.invoke("book-ai:fill", request),
+  cancel: (id) => ipcRenderer.send("book-ai:cancel", id)
+};
+contextBridge.exposeInMainWorld("bookAi", bookAi);

@@ -6,7 +6,8 @@ import { pipeline } from "node:stream/promises";
 import Database from "better-sqlite3";
 import { openLibraryDb, type DB } from "../../desktop/electron/db";
 import { setCoverFromFile } from "../../desktop/electron/services/coverService";
-import { getAutoBackupConfig, setAutoBackupConfig, type LibraryPaths } from "../../desktop/electron/services/libraryService";
+import { getAutoBackupConfig, setAutoBackupConfig, writeConfig, type LibraryPaths } from "../../desktop/electron/services/libraryService";
+import { migratedPreference } from "../../desktop/shared/migratedPreference";
 import { backupReviewLibrary, listReviewBackups, restoreReviewLibrary } from "../../desktop/electron/services/reviewBackup";
 import { exportFileReviews, importFileReviews } from "../../desktop/electron/services/reviewFileTools";
 import { prepareReviewIndex } from "../../desktop/electron/services/reviewStartup";
@@ -79,6 +80,15 @@ async function cloneFiles(from: string, to: string): Promise<void> {
   }
 }
 
+export function serverBackupConfig(configRoot: string, legacyRoot: string) {
+  const settings = path.join(configRoot, "settings");
+  return migratedPreference(
+    fs.existsSync(path.join(settings, "config.json")) ? getAutoBackupConfig(settings) : undefined,
+    () => fs.existsSync(path.join(legacyRoot, "config.json")) ? getAutoBackupConfig(legacyRoot) : undefined,
+    (policy) => writeConfig(settings, { root: "", recent: [], autoBackup: policy.enabled, backupKeep: policy.keep })
+  ) ?? getAutoBackupConfig(settings);
+}
+
 export function libraryFiles(D: () => DB, paths: LibraryPaths, configRoot: string, notify: (event: string) => void, lifecycle: {
   beforeReplace(): void;
   flush: () => void;
@@ -137,6 +147,8 @@ export function libraryFiles(D: () => DB, paths: LibraryPaths, configRoot: strin
           fs.copyFileSync(path.join(configRoot, ".accounts", "accounts.json"), path.join(config, ".accounts", "accounts.json"));
           const skins = path.join(configRoot, "skins");
           if (fs.existsSync(skins)) await cloneFiles(skins, path.join(config, "skins"));
+          const settings = path.join(configRoot, "settings");
+          if (fs.existsSync(settings)) await cloneFiles(settings, path.join(config, "settings"));
         }
         if (databaseStamp(D()) !== stamp) throw new CommandError(409, "导出期间书库已变化，请重试");
       } else if (scope === "backup") {
@@ -256,8 +268,11 @@ export function libraryFiles(D: () => DB, paths: LibraryPaths, configRoot: strin
       } finally { fs.rmSync(stage, { recursive: true, force: true }); }
     },
     "backup:list": backups,
-    "backup:getConfig": () => getAutoBackupConfig(paths.backupDir),
-    "backup:setConfig": (patch: { enabled?: boolean; keep?: number }) => setAutoBackupConfig(paths.backupDir, patch || {}),
+    "backup:getConfig": () => serverBackupConfig(configRoot, paths.backupDir),
+    "backup:setConfig": (patch: { enabled?: boolean; keep?: number }) => {
+      serverBackupConfig(configRoot, paths.backupDir);
+      return setAutoBackupConfig(path.join(configRoot, "settings"), patch || {});
+    },
     "backup:now": async () => {
       lifecycle.flush();
       const file = await backupReviewLibrary(D(), paths.reviewDir, paths.backupDir);

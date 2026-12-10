@@ -4,12 +4,25 @@
  */
 
 import type { BookPatch } from "./types";
+import type { BookAiCategory } from "./bookAi";
 
-export type NewBookMode = "series-one" | "series-many" | "author" | "blank";
+export type NewBookMode = "series-one" | "series-many" | "series-complete" | "author" | "blank";
+
+export type SeriesVolume = Pick<BookPatch, "originalTitle" | "subtitle" | "originalSubtitle" | "seriesIndex" |
+  "publishDate" | "authors" | "country"> & { title: string };
+
+export function isSameSeriesVolume(left: SeriesVolume, right: SeriesVolume): boolean {
+  if (left.seriesIndex != null && right.seriesIndex != null) return left.seriesIndex === right.seriesIndex;
+  const names = (item: SeriesVolume) => [item.title, item.originalTitle].filter(Boolean)
+    .map((name) => name!.normalize("NFKC").replace(/\s+/g, "").toLowerCase()).filter((name) => name && name !== "未命名");
+  const known = names(left);
+  return names(right).some((name) => known.includes(name));
+}
 
 /** 新建草稿：与编辑用同一套字段，系列优先按 id 精确指定 */
 export interface DraftBookInput extends BookPatch {
   seriesId?: number | null;
+  newCategories?: BookAiCategory[];
 }
 
 export interface NewBookInput {
@@ -20,6 +33,7 @@ export interface NewBookInput {
   authorId?: number;
   /** 系列批量新增的册数，1 到 100 */
   count?: number;
+  volumes?: SeriesVolume[];
   /** 按作者或空白新增时的媒介 */
   mediaType?: "小说" | "漫画";
 }
@@ -33,4 +47,5 @@ export interface NewBookResult {
   ok: boolean;
   msg?: string;
   ids?: string[];
+  skipped?: number;
 }

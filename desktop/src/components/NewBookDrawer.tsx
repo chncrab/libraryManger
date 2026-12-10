@@ -3,6 +3,7 @@ import { setNasDraftDirty } from "../nas/drafts";
 import type { DraftBookInput } from "../../shared/bookCreation";
 import type { BookPatch, CatNode, FieldDef } from "../../shared/types";
 import { FieldEditor, patchOf } from "./FieldRenderer";
+import BookAiDraft from "./BookAiDraft";
 
 interface Props {
   initial: DraftBookInput;
@@ -11,18 +12,19 @@ interface Props {
   onSave: (draft: DraftBookInput) => Promise<{ ok: boolean; msg?: string }>;
   onClose: () => void;
   nas?: boolean;
+  canCreateCategory?: boolean;
 }
 
 function fieldValues(field: FieldDef, draft: DraftBookInput): string[] {
   if (!field.builtin) return draft.custom?.[field.key] || [];
-  const value = draft[field.patchKey as keyof DraftBookInput];
+  const value = draft[field.patchKey as keyof BookPatch];
   if (Array.isArray(value)) return value;
   if (typeof value === "boolean") return value ? ["1"] : [];
   if (typeof value === "number" || typeof value === "string") return value === "" ? [] : [String(value)];
   return [];
 }
 
-export default function NewBookDrawer({ initial, fields, cats, onSave, onClose, nas }: Props) {
+export default function NewBookDrawer({ initial, fields, cats, onSave, onClose, nas, canCreateCategory = true }: Props) {
   const [draft, setDraft] = useState<DraftBookInput>(() => ({ mediaType: "小说", ...initial }));
   const current = useRef(draft);
   const saving = useRef(false);
@@ -35,7 +37,7 @@ export default function NewBookDrawer({ initial, fields, cats, onSave, onClose, 
     return () => setNasDraftDirty(current, false);
   }, [nas]);
 
-  const change = (patch: BookPatch) => {
+  const change = (patch: DraftBookInput) => {
     if (saving.current) return;
     const previous = current.current;
     const next = { ...previous, ...patch };
@@ -96,13 +98,18 @@ export default function NewBookDrawer({ initial, fields, cats, onSave, onClose, 
                   onChange={(event) => change({ title: event.target.value })} />
               </span>
             </div>
+          </div>
+          <BookAiDraft draft={draft} current={() => current.current} cats={cats} canCreateCategory={canCreateCategory} change={change} />
+          <div className="kv edit">
             {usable.map((field) => (
               <div key={field.key}>
                 <span>{field.label}</span>
                 <span className="ctl">
-                  <FieldEditor field={field} values={fieldValues(field, draft)}
+                  {field.patchKey === "publishDate" ? <input aria-label="出版日期" value={draft.publishDate || ""}
+                    placeholder="YYYY、YYYY-MM 或 YYYY-MM-DD" onChange={(event) => change({ publishDate: event.target.value })} />
+                  : <FieldEditor field={field} values={fieldValues(field, draft)}
                     pickAll={field.patchKey === "categories" ? cats : undefined}
-                    onCommit={(values) => change(patchOf(field, values))} />
+                    onCommit={(values) => change(patchOf(field, values))} />}
                 </span>
               </div>
             ))}

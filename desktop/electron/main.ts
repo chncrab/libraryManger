@@ -5,6 +5,7 @@ import { pathToFileURL } from "node:url";
 import { callNasCommand, fetchNasCover, nasConnection, nasHasUnsaved, nasSelected, nasSyncInProgress, registerNasIpc, restoreNasOnStartup, suspendNas } from "./nasClient";
 import { handleNasChannel } from "./nasBridge";
 import { registerUpdateIpc } from "./updateIpc";
+import { registerBookAiIpc } from "./bookAiIpc";
 import { nasLocalLibrary, synchronizeLibrary, type LocalSyncLibrary } from "./nasSync";
 import { applySyncSnapshot, captureSync, inspectSyncSnapshot, recoverLibrarySync, SyncError } from "./services/syncSnapshot";
 import { openDb, closeDb } from "./db";
@@ -888,6 +889,7 @@ async function confirmNasClose(): Promise<boolean> {
 }
 
 function registerIpc(): void {
+  registerBookAiIpc(() => win);
   registerUpdateIpc(() => win, async () => {
     if (libraryBusy || syncing || nasSyncInProgress()) return { ok: false, msg: "请等待书库切换或同步完成，再安装更新" };
     if (nasHasUnsaved()) return { ok: false, msg: "请先处理 NAS 中未保存或待确认的修改" };
