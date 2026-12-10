@@ -2,9 +2,10 @@ import { app, BrowserWindow, dialog, ipcMain, protocol, net, shell } from "elect
 import path from "node:path";
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
-import { callNasCommand, fetchNasCover, nasConnection, nasHasUnsaved, nasSelected, nasSyncInProgress, registerNasIpc, restoreNasOnStartup, suspendNas } from "./nasClient";
+import { callNasCommand, fetchNasCover, nasConnection, nasHasUnsaved, nasOnline, nasSelected, nasSyncInProgress, registerNasIpc, restoreNasOnStartup, suspendNas, validateRestoredNas } from "./nasClient";
 import { handleNasChannel } from "./nasBridge";
 import { registerUpdateIpc } from "./updateIpc";
+import { acknowledgePortableStartup, recoverPortableOnStartup, type PreparedPortableUpdate } from "./portableUpdate";
 import { registerBookAiIpc } from "./bookAiIpc";
 import { nasLocalLibrary, synchronizeLibrary, type LocalSyncLibrary } from "./nasSync";
 import { applySyncSnapshot, captureSync, inspectSyncSnapshot, recoverLibrarySync, SyncError } from "./services/syncSnapshot";
@@ -615,6 +616,7 @@ function createWindow(): void {
 }
 
 let appQuitting = false;
+let portableUpdate: PreparedPortableUpdate | undefined;
 
 const err = (e: unknown) => ({ ok: false, msg: e instanceof Error ? e.message : String(e) });
 
@@ -896,7 +898,7 @@ function registerIpc(): void {
     const saved = await flushReviews("update");
     if (!saved.ok) return saved;
     const remote = nasConnection();
-    if (remote && remote.grants?.metadata !== false) {
+    if (remote && nasOnline() && remote.grants?.metadata !== false) {
       try {
         const flushed = await callNasCommand<{ ok: boolean; msg?: string }>("reviews:flush");
         if (!flushed.ok) return flushed;
@@ -906,6 +908,18 @@ function registerIpc(): void {
     }
     if (autoBackupTask) await autoBackupTask.catch(() => undefined);
     return saved;
+  }, (prepared) => {
+    portableUpdate?.cancel();
+    portableUpdate = prepared;
+    app.quit();
+  }, () => {
+    const config = readConfig(userData());
+    return [lib?.root || "", rootFromEnv() || "", config.root, ...config.recent];
+  });
+  ipcMain.on("startup:presented", (event) => {
+    if (win?.webContents !== event.sender || event.senderFrame?.parent !== null) return;
+    acknowledgePortableStartup();
+    validateRestoredNas();
   });
   const handle: typeof ipcMain.handle = (channel, run) => ipcMain.handle(channel, (event, ...args) => {
     if (!nasSelected() || channel === "startup:open") return run(event, ...args);
@@ -1500,7 +1514,15 @@ if (!app.requestSingleInstanceLock()) {
 
   app.setAppUserModelId("cn.chncrab.booklib");
 
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
+    try {
+      if (await recoverPortableOnStartup()) {
+        app.exit(0);
+        return;
+      }
+    } catch (error) {
+      dialog.showErrorBox("无法自动恢复便携版", error instanceof Error ? error.message : String(error));
+    }
     protocol.handle("cover", (req) => {
       const url = new URL(req.url);
       const version = url.searchParams.get("v")?.slice(0, 100) || "";
@@ -1569,11 +1591,23 @@ if (!app.requestSingleInstanceLock()) {
           return;
         }
         if (autoBackupTask) await autoBackupTask.catch(() => undefined);
+        if (portableUpdate) {
+          try { await portableUpdate.start(); }
+          catch (error) {
+            dialog.showErrorBox("无法启动便携版更新", error instanceof Error ? error.message : String(error));
+            return;
+          }
+          portableUpdate = undefined;
+        }
         await suspendNas();
         appQuitting = true;
         quitAllowed = true;
         app.quit();
       } finally {
+        if (!quitAllowed && portableUpdate) {
+          try { portableUpdate.cancel(); }
+          finally { portableUpdate = undefined; }
+        }
         quitFlushing = false;
       }
     })();

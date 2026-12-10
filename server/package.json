@@ -1,6 +1,6 @@
 {
   "name": "booklib-server",
-  "version": "0.3.13",
+  "version": "0.3.14-dev.1",
   "private": true,
   "license": "GPL-3.0-only",
   "engines": { "node": ">=22" },

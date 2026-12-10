@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import api from "../api";
-import type { UpdateStatus } from "../../shared/updates";
+import type { UpdateDownload, UpdateStatus } from "../../shared/updates";
 import { parseReleaseVersion } from "../../shared/version";
 import "./VersionPanel.css";
 
@@ -13,10 +13,12 @@ export default function VersionPanel({ clientVersion, serverVersion }: {
   const [status, setStatus] = useState<UpdateStatus>();
   const [checking, setChecking] = useState(true);
   const [installing, setInstalling] = useState(false);
+  const [download, setDownload] = useState<UpdateDownload>(null);
   const [message, setMessage] = useState("");
 
   useEffect(() => {
     let active = true;
+    const unsubscribe = api.onUpdateDownload(setDownload);
     void api.checkUpdates().then((result) => {
       if (active) setStatus(result);
     }).catch(() => {
@@ -24,7 +26,7 @@ export default function VersionPanel({ clientVersion, serverVersion }: {
     }).finally(() => {
       if (active) setChecking(false);
     });
-    return () => { active = false; };
+    return () => { active = false; unsubscribe(); };
   }, []);
 
   async function refresh() {
@@ -55,9 +57,11 @@ export default function VersionPanel({ clientVersion, serverVersion }: {
   const currentClient = status?.currentClient || clientVersion;
   const channel = status?.channel ?? (parseReleaseVersion(currentClient)?.development === undefined ? "stable" : "development");
   const latestClient = channel === "stable" ? status?.latestStableClient : status?.latestDevelopmentClient;
-  const notice = installing ? "正在下载并校验安装包…"
+  const packageName = status?.packageType === "portable" ? "便携版 ZIP" : "安装版 EXE";
+  const notice = download ? `正在下载 ${packageName}，${Math.floor(100 * download.received / download.total)}%`
+    : installing ? "正在准备客户端更新…"
     : message || (checking ? "正在读取版本清单…" : status?.message)
-    || (status?.clientUpdateAvailable && !status.canInstall ? "请从 GitHub Release 手动下载更新包"
+    || (status?.clientUpdateAvailable && !status.canInstall ? `当前没有可用的 ${packageName} 自动更新，可查看 GitHub 发布页`
       : latestClient && !status?.clientUpdateAvailable ? "当前通道无需更新" : "");
   const server = status?.currentServer;
   const serverText = server?.state === "available" ? version(server.version)
@@ -72,7 +76,7 @@ export default function VersionPanel({ clientVersion, serverVersion }: {
       <dl className="version-rows">
         <dt>客户端</dt>
         <dd>
-          当前 {version(currentClient)}（{channel === "stable" ? "稳定版" : "开发版"}）<br />
+          当前 {version(currentClient)}（{channel === "stable" ? "稳定版" : "开发版"}{status ? " · " + packageName : ""}）<br />
           GitHub 最新稳定版 {version(status?.latestStableClient)}<br />
           GitHub 最新开发版 {developmentText}
         </dd>
@@ -83,6 +87,7 @@ export default function VersionPanel({ clientVersion, serverVersion }: {
         <button type="button" className="mini" disabled={checking || installing} onClick={() => void refresh()}>检查更新</button>
         <button type="button" className="mini primary" disabled={checking || installing || !status?.canInstall}
           onClick={() => void install()}>更新客户端</button>
+        {download ? <button type="button" className="mini" onClick={() => void api.cancelUpdate().catch(() => undefined)}>取消下载</button> : null}
         <button type="button" className="mini" onClick={() => {
           void api.openUpdateReleases().catch(() => setMessage("无法打开 GitHub Release"));
         }}>GitHub 发布</button>

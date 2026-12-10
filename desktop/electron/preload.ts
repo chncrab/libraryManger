@@ -23,6 +23,13 @@ const api: BooklibApi = {
   startLibrary: () => ipcRenderer.invoke("startup:open"),
   checkUpdates: (refresh) => ipcRenderer.invoke("updates:check", refresh),
   installUpdate: () => ipcRenderer.invoke("updates:install"),
+  cancelUpdate: () => ipcRenderer.invoke("updates:cancel"),
+  onUpdateDownload: (cb) => {
+    const listener: Parameters<typeof ipcRenderer.on>[1] = (_event, value) => cb(value);
+    ipcRenderer.on("updates:progress", listener);
+    return () => ipcRenderer.removeListener("updates:progress", listener);
+  },
+  startupPresented: () => ipcRenderer.send("startup:presented"),
   openUpdateReleases: () => ipcRenderer.invoke("updates:releases"),
   loadViewPreferences: (legacy) => ipcRenderer.invoke("viewPrefs:load", legacy),
   setViewPreference: (key, value) => ipcRenderer.invoke("viewPrefs:set", key, value),
@@ -193,6 +200,13 @@ const nasApi: NasApi = {
   logout: () => ipcRenderer.invoke("nas:logout"),
   current: () => ipcRenderer.invoke("nas:current"),
   refresh: () => ipcRenderer.invoke("nas:refresh"),
+  cacheInfo: () => ipcRenderer.invoke("nas:cacheInfo"),
+  clearCache: () => ipcRenderer.invoke("nas:clearCache"),
+  onConnection: (cb) => {
+    const listener: Parameters<typeof ipcRenderer.on>[1] = (_event, value) => cb(value);
+    ipcRenderer.on("nas:connection", listener);
+    return () => ipcRenderer.removeListener("nas:connection", listener);
+  },
   onActivity: (cb) => {
     const listener = (_event: Electron.IpcRendererEvent, value: Parameters<typeof cb>[0]) => cb(value);
     ipcRenderer.on("nas:activity", listener);

@@ -22,9 +22,14 @@ assert.ok(!occupied, "The CDP test port is already in use");
 
 // A loopback proxy counts requests and can fail one poll without touching the NAS container.
 const observed = { events: 0, failEvents: 0, lostWrites: 0, writeBodies: [], assets: new Map(), conditional: 0,
-  assetsBySession: new Map(), firstRequestValidators: 0, versionReply: undefined };
+  assetsBySession: new Map(), firstRequestValidators: 0, versionReply: undefined, offline: false, commands: 0 };
 const proxy = backend.protocol === "http:" && backend.hostname === "127.0.0.1" ? http.createServer(async (req, res) => {
   const route = new URL(req.url, backend);
+  if (route.pathname === "/api/v1/commands") observed.commands++;
+  if (observed.offline && route.pathname.startsWith("/api/v1")) {
+    res.writeHead(503, { "content-type": "application/json" }).end('{"error":"synthetic outage"}');
+    return;
+  }
   if (route.pathname === "/api/v1" && observed.versionReply !== undefined) {
     const status = observed.versionReply === null ? 503 : 200;
     res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(observed.versionReply));
@@ -136,14 +141,13 @@ function connect(target) {
 }
 
 let next = 0;
-function evaluate(fn, ...args) {
+function debugCommand(method, params, label = method) {
   const id = ++next;
-  const expression = "(" + fn.toString() + ")(" + args.map((value) => JSON.stringify(value)).join(",") + ")";
   const transport = socket;
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       transport.removeEventListener("message", handler);
-      reject(new Error("CDP evaluation timed out: " + fn.toString().replace(/\s+/g, " ").slice(0, 160) + "\n" + logs));
+      reject(new Error("CDP evaluation timed out: " + label + "\n" + logs));
     }, 12_000);
     function handler(event) {
       const msg = JSON.parse(event.data);
@@ -152,11 +156,18 @@ function evaluate(fn, ...args) {
       transport.removeEventListener("message", handler);
       if (msg.error || msg.result?.exceptionDetails) {
         reject(new Error(msg.error?.message || msg.result.exceptionDetails.exception?.description || "CDP evaluation failed"));
-      } else resolve(msg.result?.result?.value);
+      } else resolve(msg.result);
     }
     transport.addEventListener("message", handler);
-    transport.send(JSON.stringify({ id, method: "Runtime.evaluate", params: { expression, returnByValue: true, awaitPromise: true } }));
+    transport.send(JSON.stringify({ id, method, params }));
   });
+}
+
+async function evaluate(fn, ...args) {
+  const expression = "(" + fn.toString() + ")(" + args.map((value) => JSON.stringify(value)).join(",") + ")";
+  const response = await debugCommand("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true },
+    fn.toString().replace(/\s+/g, " ").slice(0, 160));
+  return response?.result?.value;
 }
 
 async function click(label, scope = "body") {
@@ -330,6 +341,10 @@ try {
     await until("The recovered connection did not reconcile the library", () =>
       evaluate(() => window.__pollTest.refreshes > 0 && window.__pollTest.status === "connected"), 10_000);
     phase = "同账号跨设备更新与丢失保存响应";
+    // CDP can drive a background window, but Chromium only delivers normal form blur
+    // events when the document has focus.
+    await debugCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
+    assert.ok(await evaluate(() => document.hasFocus()), "The rating editor test needs document focus");
     const login = await fetch(backend.origin + "/api/v1/session", { method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ username, password }) }).then((res) => res.json());
     const before = await evaluate(() => window.__pollTest.refreshes);
@@ -350,7 +365,12 @@ try {
     await until("Same-account write did not trigger automatic refresh",
       () => evaluate((count) => window.__pollTest.refreshes > count, before), 75_000);
     assert.equal(await evaluate((selector) => document.querySelector(selector)?.value, ratingCell + " input"), "8.8");
-    await evaluate((selector) => document.querySelector(selector)?.blur(), ratingCell + " input");
+    assert.ok(await evaluate((selector) => {
+      const input = document.querySelector(selector);
+      if (document.activeElement !== input) return false;
+      input.blur();
+      return true;
+    }, ratingCell + " input"), "Rating editor lost focus before the conflict check");
     await until("The conflict dialog did not preserve both values", () => has(".nas-draft-dialog", "8.7"));
     assert.ok(await has(".nas-draft-dialog", "8.8"));
     const stale = await evaluate(async (opened) =>
@@ -432,6 +452,50 @@ try {
   assert.equal(await evaluate(async () => (await window.nasApi.current())?.address), new URL(server).origin);
   await click("书库", ".topbar");
   await until("The application did not reopen the remembered NAS library", () => has(".body", "冬夜列车"));
+  if (proxy) {
+    phase = "NAS 磁盘缓存跨重启与重连";
+    await evaluate(() => window.nasApi.refresh());
+    const query = { q: "冬夜", limit: 10, offset: 0 };
+    const bookId = "demo-winter";
+    const expected = await evaluate(async (args, id) => {
+      const review = (await window.api.reviews()).find((entry) => entry.bookId === id);
+      if (!review) throw new Error("Missing synthetic review");
+      return { list: await window.api.listBooks(args), book: await window.api.getBook(id),
+        review: await window.api.readReview(review.kind, review.id), reviewId: review.id, reviewKind: review.kind };
+    }, query, bookId);
+    assert.ok(expected.list.rows.length);
+    assert.match(expected.review.md, /合成书评/);
+    assert.ok(await readCover(cover));
+    assert.ok(await evaluate(async () => (await window.nasApi.cacheInfo()).value.bytes > 0));
+    await closeNormally();
+    observed.offline = true;
+    const previousCommands = observed.commands;
+    await launch();
+    await until("Offline restart did not render the cached library", () => has(".body", "冬夜列车"));
+    assert.ok(await has(".nas-drafts", "离线缓存"));
+    const saved = await evaluate(async (args, id, reviewId, reviewKind) => ({
+      list: await window.api.listBooks(args), book: await window.api.getBook(id),
+      review: await window.api.readReview(reviewKind, reviewId),
+      missing: await window.api.listBooks({ q: "从未查询的内容" }).catch((error) => error.message),
+      rejected: await window.api.updateBook(id, { rating: 0 }).catch((error) => error.message)
+    }), query, bookId, expected.reviewId, expected.reviewKind);
+    assert.deepEqual(saved.list, expected.list);
+    assert.deepEqual(saved.book, expected.book);
+    assert.equal(saved.review.md, expected.review.md);
+    assert.match(saved.missing, /缓存/);
+    assert.match(saved.rejected, /暂停写入/);
+    assert.ok(await readCover(cover));
+    assert.equal(observed.commands, previousCommands, "Offline cache sent book queries or writes");
+    observed.offline = false;
+    const conditions = observed.conditional;
+    await evaluate(() => window.nasApi.refresh());
+    await until("Cached session could not reauthenticate", async () => !await has(".nas-drafts", "离线缓存"));
+    assert.ok(await readCover(cover));
+    assert.ok(observed.conditional > conditions, "Disk cover did not carry ETag across restart");
+    assert.deepEqual(await evaluate(() => window.nasApi.clearCache()), { ok: true, value: true });
+    assert.equal(await evaluate(async () => (await window.nasApi.cacheInfo()).value.bytes), 0);
+    phase = "原有 NAS 功能";
+  }
   await evaluate(() => document.querySelector(".nas-more-trigger")?.click());
   for (const hidden of ["切换书库", "目录与路径"]) assert.equal(await has("#nas-account-panel", hidden), false);
   await click("合成管理员", "#nas-account-panel");
@@ -499,11 +563,12 @@ try {
   assert.equal(await evaluate(async () => (await window.nasApi.current()).profile.nickname), "桌面烟测读者");
   if (proxy) {
     const previousHits = coverHits();
+    const priorValidatorCount = observed.firstRequestValidators;
     const readerCover = new URL(cover);
     readerCover.searchParams.set("v", "reader-cache-test");
     assert.ok(await readCover(readerCover.href));
     assert.equal(coverHits() - previousHits, 1, "Reader did not fetch the cover in its own session");
-    assert.equal(observed.firstRequestValidators, 0, "A new session reused a cached validator");
+    assert.equal(observed.firstRequestValidators, priorValidatorCount, "A different account reused another account's validator");
   }
 
   phase = "推送与拉取";
@@ -556,6 +621,8 @@ try {
   assert.equal(disabled.status, 200);
   await evaluate(() => window.nasApi.refresh());
   await until("Expired NAS session did not return to sign-in", () => has(".nas-connect", "NAS 登录已失效"));
+  assert.equal(remembered().resume, false);
+  assert.equal(await evaluate(() => window.nasApi.current()), null);
   console.log("Windows NAS 冒烟通过：菜单、书库读写、封面缓存、断线补查、会话失效、空同步与冲突保留");
 } catch (error) {
   console.error("Windows 测试阶段：" + phase + "\n" + logs);

@@ -143,6 +143,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
   const [dinfo, setDinfo] = useState<{ dir: string; covers: number; books: number; reviews: number } | null>(null);
   const [scopedFacets, setScopedFacets] = useState<{ media: string; value: Facets } | null>(null);
   const [rows, setRows] = useState<BookRow[]>([]);
+  const [browseError, setBrowseError] = useState("");
   const [total, setTotal] = useState(0);
   /* rows 属于哪个查询 key。key 一变就先不画旧数据，等新请求回来再换 */
   const [rowsKey, setRowsKey] = useState("");
@@ -172,14 +173,15 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
   const [darkPreset, setDarkPreset] = useState<DarkPreset>(() => normalizeDarkPreset(loadStr("darkPreset", appearance?.darkPreset || "obsidian"), true));
   const [lightPreset, setLightPreset] = useState<LightPreset>(() => normalizeLightPreset(loadStr("lightPreset", appearance?.lightPreset || "paper"), true));
   const [buttonStyle, setButtonStyle] = useState<ButtonStyle>(() => normalizeButtonStyle(loadStr("buttonStyle", appearance?.buttonStyle || "raised"), true));
-  const canAdd = !nas || nasAccount?.grants?.addBooks !== false;
-  const canMaintain = !nas || nasAccount?.grants?.metadata !== false;
-  const canManageLibrary = !nas || nasAccount?.admin === true;
+  const nasWritable = nas && nasStatus !== "offline";
+  const canAdd = !nas || (nasWritable && nasAccount?.grants?.addBooks !== false);
+  const canMaintain = !nas || (nasWritable && nasAccount?.grants?.metadata !== false);
+  const canManageLibrary = !nas || (nasWritable && nasAccount?.admin === true);
   const nasRelease = parseReleaseVersion(nasAccount?.serverVersion);
   const canAddDraftCategory = canManageLibrary &&
     (!nas || Boolean(nasRelease && compareReleaseVersions(nasRelease, { major: 0, minor: 3, patch: 13, development: 0 }) >= 0));
-  const canRead = !nas || nasAccount?.grants?.reading !== false;
-  const canDelete = !nas || nasAccount?.grants?.deleteBooks !== false;
+  const canRead = !nas || (nasWritable && nasAccount?.grants?.reading !== false);
+  const canDelete = !nas || (nasWritable && nasAccount?.grants?.deleteBooks !== false);
   const canEditField = (field: FieldDef) => /^(isRead|isReading|readStart|readDate|rating)$/.test(field.patchKey) ? canRead : canMaintain;
   const [skinPacks, setSkinPacks] = useState<InstalledSkinPack[]>([]);
   const [skinWarnings, setSkinWarnings] = useState<string[]>([]);
@@ -323,14 +325,14 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
 
   useEffect(() => {
     if (!info?.hasLibrary) return;
-    api.dataInfo().then(setDinfo);
+    void api.dataInfo().then(setDinfo).catch(() => undefined);
   }, [tick, info?.hasLibrary]);
 
   /* 任何写操作之后把书评清单也重拉一遍，删掉的那篇不该还留在左栏 */
   const reloadReviews = useCallback(() => api.reviews().then(setReviews), []);
   useEffect(() => {
     if (!info?.hasLibrary || page !== "review") return;
-    reloadReviews();
+    void reloadReviews().catch((error) => { if (nas) say(error?.message || "此书评列表尚无可用缓存"); });
   }, [page, tick, reloadReviews, info?.hasLibrary]);
 
   useEffect(() => {
@@ -348,17 +350,17 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
      新建视图的编辑器在书评页也能打开，所以这里只按库门禁，不按页面 */
   useEffect(() => {
     if (!info?.hasLibrary) return;
-    api.categoryTree().then(setCats);
+    void api.categoryTree().then(setCats).catch(() => undefined);
   }, [tick, info?.hasLibrary]);
 
   useEffect(() => {
     if (!info?.hasLibrary || page !== "library") return;
-    api.listFields().then(setFields);
+    void api.listFields().then(setFields).catch(() => undefined);
   }, [tick, page, info?.hasLibrary]);
 
   useEffect(() => {
     if (!info?.hasLibrary || page !== "review") return;
-    api.reviewDirInfo().then(setDirInfo);
+    void api.reviewDirInfo().then(setDirInfo).catch(() => undefined);
   }, [tick, page, info?.hasLibrary]);
 
   /* 在书库的 reviews 文件夹里改了 md，主进程同步完会喊一声，界面这边重取 */
@@ -738,6 +740,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
       offsetRef.current = 0;
     }
     setLoading(true);
+    setBrowseError("");
     loadingRef.current = true;
     const want = Math.max(PAGE, sameQuery ? keep.current.count : 0);
     api
@@ -755,8 +758,10 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
           if (scrollRef.current) scrollRef.current.scrollTop = top;
         });
       })
-      .catch(() => {
-        if (!alive || seq !== bookSeq.current || nas) return;
+      .catch((error) => {
+        if (!alive || seq !== bookSeq.current) return;
+        if (nas) setBrowseError(error?.message?.includes("缓存") ? "此页尚无可用缓存，联网后可查看" : "书目读取失败，请刷新后重试");
+        if (nas && sameQuery && keep.current.count) return;
         setRowsKey(bookKey);
         setRows([]);
         setTotal(0);
@@ -784,6 +789,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
     let alive = true;
     const seq = ++seriesSeq.current;
     setSeriesLoading(true);
+    setBrowseError("");
     api
       .seriesList(buildSeriesQuery())
       .then((list) => {
@@ -791,8 +797,9 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
         setSeriesRowsKey(seriesKey);
         setSeriesRows(Array.isArray(list) ? list : []);
       })
-      .catch(() => {
-        if (!alive || seq !== seriesSeq.current || nas) return;
+      .catch((error) => {
+        if (!alive || seq !== seriesSeq.current) return;
+        if (nas) setBrowseError(error?.message?.includes("缓存") ? "此系列列表尚无可用缓存，联网后可查看" : "系列读取失败，请刷新后重试");
         setSeriesRowsKey(seriesKey);
         setSeriesRows([]);
       })
@@ -821,7 +828,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
         offsetRef.current += r.rows.length;
         keep.current.count = offsetRef.current;
       })
-      .catch(() => {})
+      .catch((error) => { if (nas && seq === bookSeq.current) say(error?.message || "此页尚无可用缓存，联网后可查看"); })
       .finally(() => {
         if (seq === bookSeq.current) loadingRef.current = false;
       });
@@ -1441,8 +1448,9 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
   }, [seriesRows, seriesRowsKey, seriesKey, serSorts]);
 
   useEffect(() => {
-    if (skinsLoaded && (infoError || (info && (!info.hasLibrary || rowsKey === bookKey)))) onStartupReady();
-  }, [skinsLoaded, info, infoError, rowsKey, bookKey, onStartupReady]);
+    const displayed = page !== "library" || (unit === "series" ? seriesRowsKey === seriesKey : rowsKey === bookKey);
+    if (skinsLoaded && (infoError || (info && (!info.hasLibrary || displayed)))) onStartupReady();
+  }, [skinsLoaded, info, infoError, page, unit, rowsKey, bookKey, seriesRowsKey, seriesKey, onStartupReady]);
 
   /* 还没选书库就先把整页换成选择页，主界面一律不铺 */
   if (!info?.hasLibrary) {
@@ -1637,7 +1645,10 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
           onPick={(key) => { void pickMore(key); }} connect={() => { void leaveAccount(true); }}
           exit={() => { void leaveAccount(false); }} />
       </header>
-      {nas && nasStatus === "offline" ? <div className="nas-drafts" role="status">NAS 连接中断，恢复连接后可继续保存。</div> : null}
+      {nas && nasStatus === "offline" ? <div className="nas-drafts" role="status">
+        离线缓存 · 只读。{(nasActivity.confirmedAt ?? nasAccount?.confirmedAt)
+          ? " 最近确认 " + new Date((nasActivity.confirmedAt ?? nasAccount?.confirmedAt)!).toLocaleString("zh-CN") : ""}
+      </div> : null}
       {bookDrafts.render}
 
       <div className="body" onMouseDownCapture={(e) => {
@@ -1685,7 +1696,8 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
                     {pinned.length ? (
                       <section className="new-series-books" aria-label="新增书目">
                         <TableView rows={pinned} selected={picked} fields={fields} cats={cats} hidden={hidden}
-                          onSelect={pickBook} onCtx={openCtx} onPatch={patchBook} canEditField={canEditField} newBookId={pinned[0]?.id} nas={nas} />
+                          onSelect={pickBook} onCtx={openCtx} onPatch={patchBook} canEditField={canEditField} newBookId={pinned[0]?.id}
+                          nas={nas} offline={nasStatus === "offline"} />
                       </section>
                     ) : null}
                       <SeriesTable key={"st-" + viewPrefsGen} list={shownSeries} onOpen={setSerPanel} />
@@ -1764,7 +1776,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
                     <div className="eg-path">{dinfo?.dir || info.libraryRoot}</div>
                   </div>
                 ) : (
-                  <div className="empty">{loading ? "读取中…" : "没有符合条件的书"}</div>
+                  <div className="empty">{loading ? "读取中…" : browseError || "没有符合条件的书"}</div>
                 )}
               </div>
             </div>
@@ -1774,7 +1786,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
 
       <DetailPanel id={selected} fields={fields} cats={cats} onClose={() => setPicked([])} onSaved={saveAndRefresh}
         canEditField={canEditField} canMaintain={canMaintain} canManageLibrary={canManageLibrary}
-        refresh={nas ? tick : undefined} saveNasBook={nas ? bookDrafts.save : undefined} />
+        refresh={nas ? tick : undefined} saveNasBook={nas ? bookDrafts.save : undefined} offline={nasStatus === "offline"} />
       {page === "library" && newDraft ? (
         <NewBookDrawer initial={newDraft} fields={fields} cats={cats} nas={nas} canCreateCategory={canAddDraftCategory}
           onSave={saveNewBook} onClose={() => setNewDraft(null)} />

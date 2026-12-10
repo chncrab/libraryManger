@@ -11,6 +11,8 @@ import { NAS_READ_COMMANDS, type NasEvent } from "../shared/nasCommands";
 import { disableNasResume, nasLoginPassword, readNasLogin, rememberNasLogin, rememberNasNickname, savedNasAccounts } from "./nasCredentials";
 import { makePollSchedule, nasPollInterval } from "./pollSchedule";
 import { retryOperation } from "./retryOperation";
+import { cacheNasLogin, cacheScope, cachedNasLogin, clearNasCache, NAS_CACHE_LIMIT, nasCacheBytes,
+  readNasCache, readNasConfirmation, readNasCoverBytes, writeNasCache, writeNasConfirmation, writeNasCoverBytes } from "./nasDiskCache";
 
 type Revisions = { generation?: number; catalogGeneration?: number; instance?: string };
 type PendingCommand = { replay: () => Promise<void>; cancel: () => void };
@@ -47,6 +49,8 @@ type NasSession = {
   activity: NasActivity;
   pending: Set<PendingCommand>;
   writing: number;
+  cacheEpoch: number;
+  resume?: () => string;
 };
 let session: NasSession | undefined;
 let connecting: AbortController | undefined;
@@ -54,9 +58,18 @@ let selected = false;
 let restoring: Promise<string> | undefined;
 let rendererUnsaved = false;
 const EVENT_NAMES = new Set(["library:reviews-changed", "reviews:saveState", "cats:changed", "backup:changed", "covers:batchProgress"]);
+const CACHEABLE_COMMANDS = new Set([
+  "books:list", "books:get", "books:facets", "books:countries", "series:avg", "series:list", "series:books", "series:review",
+  "reviews:list", "reviews:read", "reviews:search", "reviews:fileName", "reviews:dirInfo", "read:timeline", "read:stats",
+  "data:info", "cats:tree", "fields:list", "views:list", "covers:thumb", "covers:detail", "covers:queue", "covers:batchState"
+]);
 
 export const nasSelected = () => selected;
 export const nasConnection = () => session?.details || null;
+export const nasOnline = () => session?.online === true;
+export function validateRestoredNas(): void {
+  if (session?.resume) void session.poller?.trigger();
+}
 export const nasSyncInProgress = () => session?.syncing === true;
 export const nasHasUnsaved = () => rendererUnsaved || (!!session && (session.writing > 0 || session.pending.size > 0));
 
@@ -141,6 +154,7 @@ async function jsonResponse<T>(response: Response): Promise<T> {
 
 async function checkVersion(origin: string, signal?: AbortSignal): Promise<{ version: number; serverVersion?: string }> {
   const response = await fetchNas(origin, NAS_API_PATH, {}, signal);
+  unavailable(response);
   if (response.status === 404) throw new NasFailure("version", "服务端不支持 v1 接口");
   const status = await jsonResponse<{ version?: number; serverVersion?: unknown }>(response);
   if (status?.version !== NAS_API_VERSION) {
@@ -184,6 +198,8 @@ function resetSession(cancelConnection = true): typeof session {
 
 function expire(current: NonNullable<typeof session>): void {
   if (session !== current) return;
+  try { disableNasResume(); } catch { /* The revoked session is still discarded. */ }
+  clearNasCache(cacheScope(current.details));
   resetSession();
   if (!current.window.isDestroyed()) current.window.send("nas:expired");
 }
@@ -223,6 +239,40 @@ function offline(current: NasSession): void {
   current.needsRefresh = true;
 }
 
+function checkReadAccess(current: NasSession, response: Response): void {
+  if (response.status === 401 || response.status === 403) {
+    void response.body?.cancel().catch(() => undefined);
+    expire(current);
+    throw new NasFailure("auth", "当前 NAS 登录或浏览权限已失效，请重新登录");
+  }
+}
+
+function confirmed(current: NasSession, refreshed = false): void {
+  const checkedAt = Date.now();
+  activity(current, { confirmedAt: checkedAt, ...(refreshed ? { refreshedAt: checkedAt } : {}) });
+  writeNasConfirmation(cacheScope(current.details), checkedAt);
+}
+
+function browseCache<T>(current: NasSession, key: string): T {
+  const entry = readNasCache<{ value: T }>(cacheScope(current.details), key);
+  if (entry && Object.hasOwn(entry, "value")) return entry.value;
+  throw new NasFailure("connection", "此内容尚无可用缓存，联网后可查看");
+}
+
+function browseKey(name: string, args: unknown[]): string {
+  return JSON.stringify([name, args], (_key, value: unknown) =>
+    value && typeof value === "object" && !Array.isArray(value)
+      ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0))
+      : value);
+}
+
+function unavailable(response: Response): void {
+  if (response.status === 502 || response.status === 503 || response.status === 504) {
+    void response.body?.cancel().catch(() => undefined);
+    throw new Error("NAS temporarily unavailable");
+  }
+}
+
 function refreshNas(current: NasSession): Promise<void> | undefined {
   if (current !== session) return;
   current.needsRefresh = true;
@@ -236,10 +286,33 @@ function poll(current: NasSession): void {
   current.poller = makePollSchedule(async () => {
     if (current !== session) return true;
     try {
+      if (current.resume) {
+        if (connecting) return false;
+        const { username } = current.details;
+        let authenticated: Awaited<ReturnType<typeof authenticateNas>>;
+        try {
+          authenticated = await authenticateNas(current.origin, username, current.resume(), current.controller.signal);
+        } catch (error) {
+          if (error instanceof NasFailure && (error.code === "auth" || error.code === "version")) expire(current);
+          return false;
+        }
+        if (current !== session || connecting) return false;
+        const oldScope = cacheScope(current.details);
+        current.token = authenticated.token;
+        current.details = authenticated.details;
+        current.revisions = authenticated.revisions;
+        current.resume = undefined;
+        current.cacheEpoch++;
+        current.covers.clear();
+        current.coverBytes = 0;
+        if (oldScope !== cacheScope(current.details)) clearNasCache(oldScope);
+        cacheNasLogin(current.details);
+        current.window.send("nas:connection", current.details);
+      }
       const response = await fetchNas(current.origin, NAS_API_PATH + "/events", {
         headers: { authorization: "Bearer " + current.token }
       }, current.controller.signal);
-      if (response.status === 401) { expire(current); return true; }
+      checkReadAccess(current, response);
       const data = await jsonResponse<{ events: NasEvent[] } & Revisions>(response);
       if (current !== session || current.window.isDestroyed()) return true;
       emit(current, data.events);
@@ -258,11 +331,12 @@ function poll(current: NasSession): void {
         if (!current.online) return false;
       }
       if (current.needsRefresh || changed) {
+        current.cacheEpoch++;
         current.needsRefresh = false;
         current.books.clear();
         for (const cover of current.covers.values()) cover.checkedAt = 0;
         current.window.send("nas:refreshRequired");
-        activity(current, { refreshedAt: Date.now() });
+        confirmed(current, true);
       }
       return true;
     } catch {
@@ -283,7 +357,7 @@ function poll(current: NasSession): void {
 }
 
 async function revoke(previous: typeof session): Promise<void> {
-  if (!previous) return;
+  if (!previous?.token) return;
   try {
     await fetchNas(previous.origin, NAS_API_PATH + "/session", {
       method: "DELETE",
@@ -317,33 +391,47 @@ function savedPassword(address: string, username: string): string {
   }
 }
 
+async function authenticateNas(origin: string, username: string, password: string, signal: AbortSignal) {
+  const { serverVersion } = await checkVersion(origin, signal);
+  const response = await fetchNas(origin, NAS_API_PATH + "/session", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ username, password })
+  }, signal);
+  if (response.status === 401 || response.status === 403) throw new NasFailure("auth", "账号或密码错误，请重新输入密码");
+  unavailable(response);
+  const data = await jsonResponse<{ token?: string; library?: Pick<NasConnection, "id" | "name" | "readOnly" | "layout"> } &
+    Pick<NasConnection, "profile" | "grants" | "admin" | "owner" | "appearance"> & Revisions>(response);
+  if (data?.library?.readOnly !== false || typeof data.library.name !== "string" ||
+      typeof data.token !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(data.token)) {
+    throw new NasFailure("version", "服务端未返回有效的读写书库会话");
+  }
+  if (signal.aborted) throw new NasFailure("connection", "连接已取消");
+  const details: NasConnection = { ...data.library, address: origin, username, serverVersion,
+    profile: data.profile, grants: data.grants, admin: data.admin, owner: data.owner, appearance: data.appearance };
+  details.lastSyncedAt = lastReadingSync(details);
+  return { details, token: data.token,
+    revisions: { instance: data.instance, catalogGeneration: data.catalogGeneration, generation: data.generation } };
+}
+
+function makeSession(window: WebContents, details: NasConnection, controller: AbortController, token: string,
+  revisions: Revisions): NasSession {
+  return { origin: details.address, token, controller, details, window, books: new Map(), online: !!token, syncing: false, synced: false,
+    covering: false, needsRefresh: true, covers: new Map(), coverRequests: new Map(), coverBytes: 0, revisions,
+    activity: { confirmedAt: readNasConfirmation(cacheScope(details)) },
+    pending: new Set(), writing: 0, cacheEpoch: 0 };
+}
+
 async function connectNas(window: WebContents, origin: string, username: string, password: string): Promise<NasConnection> {
   connecting?.abort();
   const controller = new AbortController();
   connecting = controller;
   try {
-    const { serverVersion } = await checkVersion(origin, controller.signal);
-    const response = await fetchNas(origin, NAS_API_PATH + "/session", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ username, password })
-    }, controller.signal);
-    if (response.status === 401) throw new NasFailure("auth", "账号或密码错误，请重新输入密码");
-    const data = await jsonResponse<{ token?: string; library?: Pick<NasConnection, "id" | "name" | "readOnly" | "layout"> } &
-      Pick<NasConnection, "profile" | "grants" | "admin" | "owner" | "appearance"> & Revisions>(response);
-    if (data?.library?.readOnly !== false || typeof data.library.name !== "string" ||
-        typeof data.token !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(data.token)) {
-      throw new NasFailure("version", "服务端未返回有效的读写书库会话");
-    }
-    if (controller.signal.aborted) throw new NasFailure("connection", "连接已取消");
-    const details: NasConnection = { ...data.library, address: origin, username, serverVersion,
-      profile: data.profile, grants: data.grants, admin: data.admin, owner: data.owner, appearance: data.appearance };
-    details.lastSyncedAt = lastReadingSync(details);
+    const { details, token, revisions } = await authenticateNas(origin, username, password, controller.signal);
     void revoke(resetSession(false));
-    session = { origin, token: data.token, controller, details, window, books: new Map(), online: true, syncing: false, synced: false,
-      covering: false, needsRefresh: true, covers: new Map(), coverRequests: new Map(), coverBytes: 0,
-      revisions: { instance: data.instance, catalogGeneration: data.catalogGeneration, generation: data.generation },
-      activity: {}, pending: new Set(), writing: 0 };
+    session = makeSession(window, details, controller, token, revisions);
+    cacheNasLogin(details);
+    confirmed(session);
     selected = true;
     poll(session);
     return details;
@@ -360,9 +448,21 @@ export function restoreNasOnStartup(window: WebContents, started: () => void): P
     started();
     try {
       const origin = originOf(saved.address);
-      await connectNas(window, origin, saved.username, savedPassword(origin, saved.username));
+      const password = savedPassword(origin, saved.username);
+      const cached = cachedNasLogin(origin, saved.username);
+      if (cached) {
+        const current = session = makeSession(window, cached, new AbortController(), "", {});
+        current.resume = () => savedPassword(origin, saved.username);
+        selected = true;
+        poll(current);
+        return "";
+      }
+      await connectNas(window, origin, saved.username, password);
       return "";
     } catch (error) {
+      if (error instanceof NasFailure && ["auth", "version"].includes(error.code)) {
+        try { disableNasResume(); } catch { /* Login will still require credentials. */ }
+      }
       const reason = error instanceof NasFailure ? error.message : "请检查服务和网络后重试";
       return "无法自动连接 NAS。" + reason;
     }
@@ -445,8 +545,15 @@ async function sendNasCommand<T = unknown>(name: string, args: unknown[], expect
   const id = typeof args[0] === "string" ? args[0] : "";
   const versioned = !!id && SERIAL_BOOK_WRITES.test(name);
   const write = !NAS_READ_COMMANDS.has(name);
+  const cacheKey = CACHEABLE_COMMANDS.has(name) ? browseKey(name, args) : undefined;
+  const scope = cacheScope(current.details);
+  const cacheEpoch = current.cacheEpoch;
   const tracksSave = write && !name.startsWith("files:") && name !== "reviews:flush" &&
     (name !== "reviews:stage" || args[3] === true);
+  if (!write && !current.online) {
+    if (cacheKey) return browseCache<T>(current, cacheKey);
+    throw new NasFailure("connection", "请连接 NAS 后查看此内容");
+  }
   if (write && (!current.online || current.pending.size)) {
     throw new NasFailure("connection", "NAS 暂停写入，请恢复连接并确认在途保存后重试");
   }
@@ -469,7 +576,9 @@ async function sendNasCommand<T = unknown>(name: string, args: unknown[], expect
       headers: { authorization: "Bearer " + current.token, "content-type": "application/json" },
       body
     }, current.controller.signal, 90_000);
-    if (response.status === 401) expire(current);
+    if (cacheKey) checkReadAccess(current, response);
+    else if (response.status === 401) expire(current);
+    unavailable(response);
     return jsonResponse<{ value?: T; events: NasEvent[] }>(response);
   };
   if (write) {
@@ -489,6 +598,9 @@ async function sendNasCommand<T = unknown>(name: string, args: unknown[], expect
       data = await waitForCommand(current, send);
     }
     if (current !== session) throw new NasFailure("connection", "NAS 书库已切换");
+    if (cacheKey && current.cacheEpoch === cacheEpoch && data.value !== undefined) {
+      writeNasCache(scope, cacheKey, { value: data.value });
+    }
     if (versioned || name === "covers:upload" || name === "covers:reset" || name === "covers:apply") current.books.delete(id);
     if (name === "backup:restore") current.books.clear();
     if (!NAS_READ_COMMANDS.has(name) && !/^(files:|reviews:flush)/.test(name)) current.synced = false;
@@ -510,6 +622,7 @@ async function sendNasCommand<T = unknown>(name: string, args: unknown[], expect
       console.warn("[nas] 请求失败", name, failure.name, failure.cause?.code || "");
       offline(current);
       sendStatus(current);
+      if (cacheKey && current === session) return browseCache<T>(current, cacheKey);
     }
     if (session === current && !current.window.isDestroyed()) current.window.send("nas:notice", message);
     if (write) activity(current, { save: "error", error: message });
@@ -606,10 +719,25 @@ export function registerNasIpc(ownsWindow: (event: IpcMainInvokeEvent) => boolea
     if (session?.syncing) throw new Error("请等待同步完成再退出账号");
     if (allow(event)) await disconnectNas();
   });
-  ipcMain.handle("nas:current", (event) => allow(event) ? nasConnection() : null);
+  ipcMain.handle("nas:current", (event) => allow(event) && session
+    ? { ...session.details, offline: !session.online, confirmedAt: session.activity.confirmedAt } : null);
   ipcMain.handle("nas:refresh", async (event) => {
     if (allow(event) && session) await refreshNas(session);
   });
+  ipcMain.handle("nas:cacheInfo", (event) => result(event, async () => {
+    const current = session;
+    if (!current) throw new NasFailure("auth", "请先登录 NAS");
+    return { bytes: nasCacheBytes(cacheScope(current.details)), limit: NAS_CACHE_LIMIT, confirmedAt: current.activity.confirmedAt };
+  }));
+  ipcMain.handle("nas:clearCache", (event) => result(event, async () => {
+    const current = session;
+    if (!current) throw new NasFailure("auth", "请先登录 NAS");
+    current.cacheEpoch++;
+    if (!clearNasCache(cacheScope(current.details))) throw new NasFailure("request", "无法清理缓存，请稍后重试");
+    current.covers.clear();
+    current.coverBytes = 0;
+    return true as const;
+  }));
   ipcMain.on("nas:unsaved", (event, value: unknown) => {
     if (ownsWindow(event) && event.senderFrame?.parent === null) rendererUnsaved = value === true;
   });
@@ -698,19 +826,34 @@ export function registerNasIpc(ownsWindow: (event: IpcMainInvokeEvent) => boolea
   ipcMain.handle("nas:read", (event, operation: string, args: unknown) => result(event, async () => {
     const current = session;
     if (!current) throw new NasFailure("auth", "登录已失效，请重新登录");
-    const response = await fetchNas(current.origin, NAS_API_PATH + readPath(operation, args), {
-      headers: { authorization: "Bearer " + current.token }
-    }, current.controller.signal);
-    if (response.status === 401) expire(current);
-    return jsonResponse(response);
+    const route = readPath(operation, args);
+    const key = "read:" + route;
+    if (!current.online) return browseCache(current, key);
+    const cacheEpoch = current.cacheEpoch;
+    try {
+      const response = await fetchNas(current.origin, NAS_API_PATH + route, {
+        headers: { authorization: "Bearer " + current.token }
+      }, current.controller.signal);
+      checkReadAccess(current, response);
+      unavailable(response);
+      const value = await jsonResponse(response);
+      if (session !== current) throw new NasFailure("connection", "NAS 书库已切换");
+      if (current.cacheEpoch === cacheEpoch) writeNasCache(cacheScope(current.details), key, { value });
+      return value;
+    } catch (error) {
+      if (error instanceof NasFailure || session !== current) throw error;
+      offline(current);
+      sendStatus(current);
+      return browseCache(current, key);
+    }
   }));
 }
 
 export async function nasSessionRequest<T>(pathname: string, data?: unknown): Promise<T> {
   const current = session;
   if (!current) throw new NasFailure("auth", "请先登录 NAS");
-  if (data !== undefined && (!current.online || current.pending.size)) {
-    throw new NasFailure("connection", "NAS 暂停写入，请恢复连接后重试");
+  if (!current.online || (data !== undefined && current.pending.size)) {
+    throw new NasFailure("connection", "请恢复 NAS 连接后重试");
   }
   try {
     const response = await fetchNas(current.origin, NAS_API_PATH + pathname, {
@@ -759,7 +902,8 @@ async function loadCover(current: NasSession, id: string, version: string, cache
   const response = await fetchNas(current.origin, NAS_API_PATH + "/assets/" + id, {
     headers: { authorization: "Bearer " + current.token, ...(cached?.etag ? { "if-none-match": cached.etag } : {}) }
   }, current.controller.signal);
-  if (response.status === 401) expire(current);
+  checkReadAccess(current, response);
+  unavailable(response);
   if (response.status === 304 && cached) return { ...cached, version, checkedAt: Date.now() };
   const type = response.headers.get("content-type");
   const size = Number(response.headers.get("content-length"));
@@ -787,10 +931,29 @@ async function loadCover(current: NasSession, id: string, version: string, cache
   return { bytes, type, version, etag: response.headers.get("etag") || undefined, checkedAt: Date.now() };
 }
 
+function coverFromDisk(scope: string, id: string): CachedCover | undefined {
+  const file = readNasCoverBytes(scope, id);
+  if (!file) return;
+  const cut = file.indexOf(10);
+  if (cut < 0 || cut > 2048 || cut === file.length - 1) return;
+  try {
+    const { type, etag, version } = JSON.parse(file.subarray(0, cut).toString("utf8"));
+    if (!/^image\/(png|jpeg|gif|webp|bmp)$/.test(type) || typeof version !== "string") return;
+    return { bytes: new Uint8Array(file.subarray(cut + 1)), type, version,
+      etag: typeof etag === "string" && /^[\x20-\x7e]{1,512}$/.test(etag) ? etag : undefined, checkedAt: 0 };
+  } catch {
+    return;
+  }
+}
+
 export async function fetchNasCover(id: string, version = ""): Promise<Response> {
   const current = session;
   if (!current || !/^[A-Za-z0-9_-]{1,340}$/.test(id)) return new Response(null, { status: 404 });
-  const cached = current.covers.get(id);
+  const scope = cacheScope(current.details);
+  const cached = current.covers.get(id) ?? coverFromDisk(scope, id);
+  const offlineResponse = () => cached && (!version || cached.version === version)
+    ? coverResponse(cached) : new Response(null, { status: 404 });
+  if (!current.online) return offlineResponse();
   const ageLimit = version && version !== "0" ? 5 * 60_000 : 15_000;
   if (current.online && cached?.version === version && Date.now() - cached.checkedAt < ageLimit) {
     rememberCover(current, id, cached);
@@ -799,8 +962,15 @@ export async function fetchNasCover(id: string, version = ""): Promise<Response>
   const key = id + ":" + version;
   let request = current.coverRequests.get(key);
   if (!request) {
+    const epoch = current.cacheEpoch;
     request = loadCover(current, id, version, cached).then((cover) => {
-      if (cover && current === session) rememberCover(current, id, cover);
+      if (cover && current === session && current.cacheEpoch === epoch) {
+        rememberCover(current, id, cover);
+        if (cover.bytes !== cached?.bytes || cover.version !== cached.version) {
+          const header = Buffer.from(JSON.stringify({ type: cover.type, version, etag: cover.etag }) + "\n");
+          writeNasCoverBytes(scope, id, Buffer.concat([header, cover.bytes]));
+        }
+      }
       return cover;
     }).finally(() => current.coverRequests.delete(key));
     current.coverRequests.set(key, request);
@@ -808,7 +978,12 @@ export async function fetchNasCover(id: string, version = ""): Promise<Response>
   try {
     const cover = await request;
     return cover && current === session ? coverResponse(cover) : new Response(null, { status: 404 });
-  } catch {
+  } catch (error) {
+    if (current === session && !(error instanceof NasFailure)) {
+      offline(current);
+      sendStatus(current);
+      return offlineResponse();
+    }
     return new Response(null, { status: 502 });
   }
 }

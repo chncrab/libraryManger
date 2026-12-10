@@ -22,6 +22,7 @@ interface Props {
   canMaintain?: boolean;
   canManageLibrary?: boolean;
   canEditField?: (field: FieldDef) => boolean;
+  offline?: boolean;
   refresh?: number;
   saveNasBook?: (book: BookRow, patch: BookPatch) => Promise<BookRow | null>;
 }
@@ -32,8 +33,9 @@ interface Loaded {
 }
 
 /* 详情是右侧抽屉，点外侧遮罩或按 Esc 收起，和 demo 一致；字段全部可直接改，改完自动落库 */
-export default function DetailPanel({ id, fields, cats, onClose, onSaved, canMaintain = true, canManageLibrary = true, canEditField, refresh, saveNasBook }: Props) {
+export default function DetailPanel({ id, fields, cats, onClose, onSaved, canMaintain = true, canManageLibrary = true, canEditField, offline, refresh, saveNasBook }: Props) {
   const [data, setData] = useState<Loaded | null>(null);
+  const [loadError, setLoadError] = useState("");
   /* 大图开着的时候，Esc 先收大图，别把整个抽屉一起收掉 */
   const [coverOpen, setCoverOpen] = useState(false);
   const [revTick, setRevTick] = useState(0);
@@ -47,9 +49,14 @@ export default function DetailPanel({ id, fields, cats, onClose, onSaved, canMai
   useEffect(() => {
     if (!id) return;
     let alive = true;
+    setLoadError("");
     api.getBook(id).then((d) => {
       if (alive) setData(d);
-    }).catch(() => undefined);
+    }).catch((error) => {
+      if (!alive) return;
+      setData((previous) => previous?.book.id === id ? previous : null);
+      setLoadError(error?.message?.includes("缓存") ? "此书目详情尚无可用缓存，联网后可查看" : "暂时无法读取书目详情");
+    });
     return () => {
       alive = false;
     };
@@ -67,16 +74,17 @@ export default function DetailPanel({ id, fields, cats, onClose, onSaved, canMai
     return () => window.removeEventListener("keydown", onKey);
   }, [id, onClose, coverOpen]);
 
-  const open = !!id && !!data;
+  const matchingData = data?.book.id === id ? data : null;
+  const open = !!id && (!!matchingData || !!loadError);
 
   return (
     <>
       <div className={"mask drawer-mask" + (open ? " on" : "")} onClick={onClose} />
       <aside className={"drawer" + (open ? " on" : "")} aria-hidden={!open}>
-        {data ? (
+        {matchingData ? (
           <Body
-            key={data.book.id}
-            data={data}
+            key={matchingData.book.id}
+            data={matchingData}
             fields={fields}
             cats={cats}
             coverOpen={coverOpen}
@@ -86,10 +94,17 @@ export default function DetailPanel({ id, fields, cats, onClose, onSaved, canMai
             canMaintain={canMaintain}
             canManageLibrary={canManageLibrary}
             canEditField={canEditField}
+            offline={offline}
             saveNasBook={saveNasBook}
             onPatched={(nb) => setData((d) => (d?.book.id === nb.id ? { ...d, book: nb } : d))}
           />
-        ) : null}
+        ) : loadError && id ? <div className="dwrap">
+          <div className="dh">
+            <h2>书目详情</h2>
+            <button type="button" className="xbtn" onClick={onClose} aria-label="关闭">×</button>
+          </div>
+          <div className="db" role="status">{loadError}</div>
+        </div> : null}
       </aside>
     </>
   );
@@ -107,6 +122,7 @@ function Body({
   canMaintain,
   canManageLibrary,
   canEditField,
+  offline,
   saveNasBook
 }: {
   data: Loaded;
@@ -120,9 +136,11 @@ function Body({
   canMaintain: boolean;
   canManageLibrary: boolean;
   canEditField?: (field: FieldDef) => boolean;
+  offline?: boolean;
   saveNasBook?: Props["saveNasBook"];
 }) {
   const b = data.book;
+  const [focusedEdit, setFocusedEdit] = useState<string>();
   const [editingTag, setEditingTag] = useState<CatNode | null>(null);
   const [msg, setMsg] = useState("");
   const [finding, setFinding] = useState(false);
@@ -195,11 +213,12 @@ function Body({
 
   const row = (key: string) => {
     const field = byKey.get(key);
+    const preserveEditor = offline && focusedEdit === key;
     const body = () => {
-      if (!field) return canMaintain ? <SeriesNameField book={b} onPatched={onPatched} onSaved={onSaved} flash={flash}
+      if (!field) return canMaintain || preserveEditor ? <SeriesNameField book={b} onPatched={onPatched} onSaved={onSaved} flash={flash}
         saveNasBook={saveNasBook} /> :
         <span>{b.seriesOriginal || "—"}</span>;
-      if (canEditField && !canEditField(field)) return <FieldCell field={field} row={b} pickAll={cats}
+      if (canEditField && !canEditField(field) && !preserveEditor) return <FieldCell field={field} row={b} pickAll={cats}
         readOnly editing={false} onPatch={() => undefined} onDismiss={() => undefined} />;
       if (field.patchKey !== "categories") return editor(field);
       return (
@@ -236,7 +255,11 @@ function Body({
         }}
       >
         <span>{field?.label || "系列原名"}</span>
-        <span className="ctl">{body()}</span>
+        <span className="ctl" onFocusCapture={(event) => {
+          if (event.target instanceof Element && event.target.matches("input, textarea, [contenteditable=true]")) setFocusedEdit(key);
+        }} onBlurCapture={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget)) setFocusedEdit((current) => current === key ? undefined : current);
+        }}>{body()}</span>
         <span className="detail-grip" draggable aria-hidden="true" title="拖动调整位置"
           onDragStart={(event) => {
             dragField.current = key;

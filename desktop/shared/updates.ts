@@ -1,4 +1,6 @@
 export type UpdateChannel = "stable" | "development";
+export type UpdatePackage = "installer" | "portable";
+export type UpdateDownload = { received: number; total: number } | null;
 
 export type ServerVersionStatus =
   | { state: "available"; version: string }
@@ -7,6 +9,7 @@ export type ServerVersionStatus =
 export interface UpdateStatus {
   currentClient: string;
   channel: UpdateChannel;
+  packageType: UpdatePackage;
   latestStableClient?: string;
   latestDevelopmentClient?: string;
   currentServer: ServerVersionStatus;

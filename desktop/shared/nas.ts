@@ -31,6 +31,8 @@ export interface NasConnection extends NasLibrary {
   layout?: "grid" | "table";
   lastSyncedAt?: number;
   notice?: string;
+  offline?: boolean;
+  confirmedAt?: number;
 }
 
 export type NasSavedLogin = Pick<NasConnection, "address"> & { username: string; nickname?: string };
@@ -38,6 +40,7 @@ export type NasSyncDirection = "auto" | "push" | "pull";
 export type NasStatus = "local" | "connected" | "offline" | "syncing" | "synced";
 export type NasActivity = {
   refreshedAt?: number;
+  confirmedAt?: number;
   save?: "saving" | "pending" | "saved" | "error";
   error?: string;
 };
@@ -105,6 +108,9 @@ export interface NasApi {
   logout(): Promise<void>;
   current(): Promise<NasConnection | null>;
   refresh(): Promise<void>;
+  cacheInfo(): Promise<NasResult<{ bytes: number; limit: number; confirmedAt?: number }>>;
+  clearCache(): Promise<NasResult<true>>;
+  onConnection(cb: (connection: NasConnection) => void): () => void;
   onActivity(cb: (activity: NasActivity) => void): () => void;
   setUnsaved(unsaved: boolean): void;
   hasLegacyCopy(): Promise<boolean>;

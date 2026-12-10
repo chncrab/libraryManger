@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { app, dialog, shell, type BrowserWindow } from "electron";
-import { callNasCommand, disconnectNas, nasConnection, nasSessionRequest } from "./nasClient";
+import { callNasCommand, disconnectNas, nasConnection, nasOnline, nasSessionRequest } from "./nasClient";
 import { NAS_DEVICE_CHANNELS } from "../shared/nasCommands";
 import type { NasConnection } from "../shared/nas";
 import type { LibraryOpenResult, ReviewIoSummary } from "../shared/types";
@@ -186,7 +186,11 @@ export async function handleNasChannel(channel: string, args: unknown[], ctx: Co
 
   switch (channel) {
     case "app:info": {
-      const data = await run<{ books: number; reviews: number; orphans: number }>("data:info");
+      const data = await run<{ books: number; reviews: number; orphans: number }>("data:info").catch((error) => {
+        inSession(origin);
+        if (nasOnline()) throw error;
+        return { books: 0, reviews: 0, orphans: 0 };
+      });
       return { version: app.getVersion(), hasLibrary: true, libraryRoot: origin.address, dbFile: origin.address,
         reviewDir: origin.address + "/reviews", bookCount: data.books, reviewCount: data.reviews, orphanCount: data.orphans };
     }

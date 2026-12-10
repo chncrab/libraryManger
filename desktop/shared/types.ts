@@ -712,6 +712,9 @@ export interface BooklibApi {
   startLibrary(): Promise<{ hasLibrary: boolean; error: string; nasError?: string }>;
   checkUpdates(refresh?: boolean): Promise<UpdateStatus>;
   installUpdate(): Promise<UpdateInstallResult>;
+  cancelUpdate(): Promise<void>;
+  onUpdateDownload(cb: (download: import("./updates").UpdateDownload) => void): () => void;
+  startupPresented(): void;
   openUpdateReleases(): Promise<void>;
   loadViewPreferences(legacy: ViewPreferences): Promise<ViewPreferences>;
   setViewPreference(key: ViewPreferenceKey, value: unknown): Promise<boolean>;
