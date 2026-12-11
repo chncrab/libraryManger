@@ -8,6 +8,19 @@
         "sha256": "a8281fd0cbe685358071c97a2c7de485ee33ffde448f21c670038d2cefe9bfc8",
         "size": 99106427
       }
+    },
+    "development": {
+      "version": "0.3.14-dev.1",
+      "installer": {
+        "url": "https://github.com/chncrab/libraryManger/releases/download/v0.3.14-dev.1/booklib-0.3.14-dev.1-windows-x64-setup.exe",
+        "sha256": "f9bec227acda8a0501700de3d518a2f2d1b2b63dd5dbe2ef50de67a0007413d3",
+        "size": 99116423
+      },
+      "portable": {
+        "url": "https://github.com/chncrab/libraryManger/releases/download/v0.3.14-dev.1/booklib-0.3.14-dev.1-windows-x64.zip",
+        "sha256": "fe7d401b18f7fe0ddacb39b2d4f6b753106d15a3875f556f29ffcfe0276de182",
+        "size": 131184275
+      }
     }
   },
   "latestServer": "0.3.13"
