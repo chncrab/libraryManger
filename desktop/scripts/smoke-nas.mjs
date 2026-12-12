@@ -22,7 +22,8 @@ assert.ok(!occupied, "The CDP test port is already in use");
 
 // A loopback proxy counts requests and can fail one poll without touching the NAS container.
 const observed = { events: 0, failEvents: 0, lostWrites: 0, writeBodies: [], assets: new Map(), conditional: 0,
-  assetsBySession: new Map(), firstRequestValidators: 0, versionReply: undefined, offline: false, commands: 0 };
+  assetsBySession: new Map(), firstRequestValidators: 0, versionReply: undefined, offline: false, commands: 0,
+  drawerWrites: null, listGate: null, listReads: null };
 const proxy = backend.protocol === "http:" && backend.hostname === "127.0.0.1" ? http.createServer(async (req, res) => {
   const route = new URL(req.url, backend);
   if (route.pathname === "/api/v1/commands") observed.commands++;
@@ -54,11 +55,18 @@ const proxy = backend.protocol === "http:" && backend.hostname === "127.0.0.1" ?
   }
   let body;
   let drop = false;
-  if (observed.lostWrites && route.pathname === "/api/v1/commands") {
+  if ((observed.lostWrites || observed.drawerWrites || observed.listReads !== null) && route.pathname === "/api/v1/commands") {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     body = Buffer.concat(chunks);
     const command = JSON.parse(body.toString());
+    if (command.name === "books:list" && observed.listReads !== null) {
+      observed.listReads++;
+      if (observed.listGate && command.args[0]?.quickFacets?.some(rule => rule.value === "review")) {
+        await observed.listGate;
+      }
+    }
+    if (command.name === "books:update") observed.drawerWrites?.push(command.args.slice(0, 2));
     if (command.name === "books:update" && command.args[1]?.rating === 9.4) {
       observed.writeBodies.push(body.toString());
       drop = observed.lostWrites-- > 1;
@@ -372,13 +380,77 @@ try {
   const coverRequestsBefore = coverHits();
   assert.ok(await readCover(cover));
   assert.ok(await readCover(cover));
+  const pixels = await evaluate(async (src) => {
+    const image = new Image();
+    await new Promise((resolve, reject) => {
+      image.onload = resolve;
+      image.onerror = () => reject(new Error("封面读取失败"));
+      image.src = src;
+    });
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 1;
+    const context = canvas.getContext("2d");
+    context.drawImage(image, 0, 0, 1, 1);
+    try { return [...context.getImageData(0, 0, 1, 1).data]; }
+    catch (error) { return error.name; }
+  }, cover);
+  assert.ok(Array.isArray(pixels), `NAS cover pixels are unreadable: ${pixels}`);
   if (proxy) {
     assert.ok(coverHits() - coverRequestsBefore <= 1, "The same cover missed the session cache");
+    phase = "延迟筛选保留书架与热封面";
+    await click("书柜", ".toolbar");
+    const captureCover = () => evaluate((src) => {
+      const image = [...document.querySelectorAll(".catalog-shelf .card img")].find(item => item.src === src);
+      if (!image) return false;
+      image.loading = "eager";
+      if (!image.complete || !image.naturalWidth) return false;
+      window.__warmCover = image;
+      return true;
+    }, cover);
+    await until("The shelf did not display the warm cover", captureCover);
+    const shelfHits = coverHits();
+    observed.listReads = 0;
+    let releaseList;
+    observed.listGate = new Promise(resolve => { releaseList = resolve; });
+    try {
+      assert.ok(await evaluate(() => {
+        const filter = [...document.querySelectorAll(".quick-facet")].find(item => item.firstElementChild?.textContent === "有书评");
+        filter?.click();
+        return !!filter;
+      }));
+      await until("The delayed filter did not start", () => observed.listReads === 1);
+      assert.ok(await evaluate(() => {
+        const image = window.__warmCover;
+        return document.querySelector(".catalog-results-status") && image.isConnected && image.naturalWidth > 0 &&
+          document.querySelectorAll(".catalog-shelf .card").length === 3;
+      }), "Filtering replaced the mounted shelf before the result arrived");
+    } finally {
+      releaseList();
+      observed.listGate = null;
+    }
+    await until("Delayed filter result did not replace the previous results", () => evaluate(() =>
+      document.querySelectorAll(".catalog-shelf .card").length === 1 && window.__warmCover.isConnected));
+    assert.equal(coverHits(), shelfHits, "Filtering fetched the same cover again");
+    const completedReads = observed.listReads;
+    await click("阅读记录", ".topbar");
+    await until("Reading page did not render", () => has(".topbar .seg .on", "阅读记录"));
+    assert.equal(await evaluate(() => window.__warmCover.isConnected && window.__warmCover.closest(".catalog-page").hidden), true);
+    await click("书库", ".topbar");
+    await until("Returning to the shelf did not reuse the warm cover", () => evaluate(() =>
+      window.__warmCover.isConnected && window.__warmCover.naturalWidth > 0 && !window.__warmCover.closest(".catalog-page").hidden));
+    assert.equal(coverHits(), shelfHits, "Returning to the shelf fetched the same cover again");
+    assert.equal(observed.listReads, completedReads, "Returning to an unchanged shelf repeated the catalog query");
+    observed.listReads = null;
+    await click("清除条件", ".toolbar");
+    await until("Clearing the filter did not restore the shelf", () => evaluate(() => document.querySelectorAll(".catalog-shelf .card").length === 3));
+    await click("表格", ".toolbar");
+    await until("The catalog did not return to the table", () => has(".table", "冬夜列车"));
     const conditionalBefore = observed.conditional;
     const coverCheck = new URL(cover);
     coverCheck.searchParams.set("v", "revalidate-test");
     assert.ok(await readCover(coverCheck.href));
     assert.equal(observed.conditional - conditionalBefore, 1, "Changed cover revision did not revalidate");
+    assert.ok(await readCover(cover));
     phase = "轮询失败退避与重连补查";
     await evaluate(() => {
       window.__pollTest = { status: "", refreshes: 0 };
@@ -503,8 +575,8 @@ try {
   await click("想读", ".reading-dialog");
   await until("Want-to-read was not saved by the recommendations dialog", () => has(".reading-suggestion", "已标想读"));
   await click("查看详情", ".reading-dialog");
-  await until("Suggested book details did not open", () => has(".drawer.on h2", suggestion));
-  assert.ok(await evaluate(() => document.querySelector('.drawer.on input[aria-label="想读"]')?.checked));
+  await until("Suggested book details did not open", () => has(".drawer.on .catalog-summary h3", suggestion));
+  assert.ok(await has(".drawer.on .catalog-actions", "已标想读"));
   await click("关闭", ".drawer.on");
   await until("Recommendations did not reopen at the same suggestion", () => has(".reading-dialog[open] .reading-suggestion h4", suggestion));
   assert.ok(await has(".reading-suggestion", "已标想读"));
@@ -532,24 +604,41 @@ try {
     return !!cell;
   }));
   await until("Reading history entry is missing", () => has(".drawer.on", "阅读历史"));
+  await click("阅读字段", ".drawer.on");
   assert.ok(await evaluate(() => ["wish", "wishDate"].every((key) =>
     document.querySelector(`.drawer.on [data-field-key="${key}"] .detail-grip[draggable=true]`) &&
     document.querySelector(`.table th[data-col="${key}"]`))));
   const useDrawerField = async (field, value) => {
     const selector = `.drawer.on [data-field-key="${field}"] input`;
+    await evaluate((key) => {
+      if (!document.querySelector(`.drawer.on [data-field-key="${key}"]`)) {
+        document.querySelector('.drawer.on [data-section="basic"] .mini.xs')?.click();
+      }
+    }, field);
+    await until("Missing displayed field: " + field, () => evaluate((key) => {
+      const button = document.querySelector(`.drawer.on [data-field-key="${key}"] .catalog-field-display`);
+      if (!button) return false;
+      button.focus();
+      button.click();
+      return true;
+    }, field));
     assert.ok(await evaluate((sel) => { document.querySelector(sel)?.focus(); return document.activeElement?.matches(sel); }, selector));
     assert.ok(await filled(selector, value));
   };
+  observed.drawerWrites = [];
   await useDrawerField("subtitle", "侧栏副标题");
   await useDrawerField("originalSubtitle", "侧栏原作副标题");
   const stillStored = await evaluate(async () => (await window.api.getBook("demo-winter")).book);
   assert.notEqual(stillStored.subtitle, "侧栏副标题");
   assert.notEqual(stillStored.originalSubtitle, "侧栏原作副标题");
+  assert.deepEqual(observed.drawerWrites, []);
   await click("关闭", ".drawer.on");
   await until("Closing the drawer did not save both fields", () => evaluate(async () => {
     const { book } = await window.api.getBook("demo-winter");
     return book.subtitle === "侧栏副标题" && book.originalSubtitle === "侧栏原作副标题";
   }));
+  if (proxy) assert.deepEqual(observed.drawerWrites, [["demo-winter", { subtitle: "侧栏副标题", originalSubtitle: "侧栏原作副标题" }]]);
+  observed.drawerWrites = null;
   assert.equal(await evaluate(() => !!document.querySelector(".nas-draft-dialog")), false);
   await evaluate(() => document.querySelector('tr[data-book-id="demo-winter"] .iconcell').click());
   await until("The drawer did not reopen for the navigation test", () => has(".drawer.on", "阅读历史"));
@@ -565,7 +654,9 @@ try {
     return !!icon;
   }));
   await until("Reading history did not reopen after the batched edit", () => has(".drawer.on", "阅读历史"));
-  await click("阅读历史", ".drawer.on");
+  if (!await evaluate(() => document.querySelector('.reading-history .reading-disclosure')?.getAttribute("aria-expanded") === "true")) {
+    await click("阅读历史", ".drawer.on");
+  }
   await until("Reading history axis did not display the saved date", () => has(".drawer.on .reading-mini-axis", "2026-01-02"));
   assert.ok(await has(".reading-axis-mark", "★"));
   assert.equal(await has(".reading-history", "编辑这次阅读"), false);
@@ -582,7 +673,7 @@ try {
   await click("删除这次重读", editor);
   await click("确认删除", editor);
   await until("Deleting a reread did not restore the previous bar", () => evaluate(() =>
-    document.querySelectorAll(".reading-axis-mark").length === 1 && !document.querySelector(".reading-entry-dialog")));
+    document.querySelectorAll('.reading-axis-mark:not([data-state="wish"])').length === 1 && !document.querySelector(".reading-entry-dialog")));
   if (process.env.READING_HISTORY_DEMO_PATH) {
     const clip = await evaluate(async () => {
       const section = document.querySelector(".drawer.on .reading-history");
@@ -599,12 +690,31 @@ try {
   assert.ok(await has(".drawer.on .author-works", "未读"));
   assert.ok(await has(".drawer.on .author-works .author-owned", "实体"));
   assert.ok(await has('.drawer.on .author-works [aria-current="true"]', "冬夜列车"));
+  const statusButton = '.drawer.on [data-author-status="demo-spring"]';
+  const toggleStatus = () => evaluate((selector) => {
+    const button = document.querySelector(selector);
+    button.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    button.click();
+  }, statusButton);
+  await toggleStatus();
+  await until("Author status menu did not open in the drawer", () => has(".drawer.on .ctx[role=menu]", "想读"));
+  await toggleStatus();
+  await until("Clicking the same status did not close the menu", () => evaluate(() => !document.querySelector(".drawer.on .ctx")));
+  await click("移除 演示旅行", ".drawer.on");
+  assert.ok(await has(".drawer.on .catalog-tag-row.pending", "演示旅行"));
   await click("春日终站", ".drawer.on .author-works");
-  await until("Author link did not open its book", () => has(".drawer.on h2", "春日终站"));
+  await until("Author link did not open its book", () => has(".drawer.on .catalog-summary h3", "春日终站"));
+  assert.ok(await evaluate(async () => (await window.api.getBook("demo-winter")).book.categories.includes("演示旅行")));
   await click("返回", ".drawer.on");
   await until("Back did not restore the earlier author list", () => has(".drawer.on .author-works", "春日终站"));
-  assert.ok(await has(".drawer.on h2", "冬夜列车"));
+  assert.ok(await has(".drawer.on .catalog-summary h3", "冬夜列车"));
+  await click("撤回删除 演示旅行", ".drawer.on");
+  assert.equal(await has(".drawer.on .catalog-tag-row.pending", "演示旅行"), false);
+  await click("移除 演示旅行", ".drawer.on");
   await click("关闭", ".drawer.on");
+  await until("Closing the drawer did not commit the staged tag deletion", () => evaluate(async () =>
+    !(await window.api.getBook("demo-winter")).book.categories.includes("演示旅行")));
+  assert.equal(await evaluate(async () => (await window.api.facets()).categories.some(item => item.name === "演示旅行")), false);
   phase = "系列侧栏与批量补全表格";
   assert.ok(await evaluate(() => {
     const tab = [...document.querySelectorAll(".viewtabs .vt-tab")].find((node) => node.querySelector(".vt-name")?.textContent.trim() === "系列小说");
@@ -754,7 +864,9 @@ try {
     const conditions = observed.conditional;
     await evaluate(() => window.nasApi.refresh());
     await until("Cached session could not reauthenticate", async () => !await has(".nas-drafts", "离线缓存"));
-    assert.ok(await readCover(cover));
+    const recheck = new URL(cover);
+    recheck.searchParams.set("retry", "1");
+    assert.ok(await readCover(recheck.href));
     assert.ok(observed.conditional > conditions, "Disk cover did not carry ETag across restart");
     assert.deepEqual(await evaluate(() => window.nasApi.clearCache()), { ok: true, value: true });
     assert.equal(await evaluate(async () => (await window.nasApi.cacheInfo()).value.bytes), 0);

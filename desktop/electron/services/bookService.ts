@@ -1,6 +1,7 @@
 import type { DB } from "../db";
 import { filterRulesWhere } from "./filterRules";
-import type { BookQuery, BookRow, ListResult, Facets, SortSpec } from "../../shared/types";
+import type { BookQuery, BookRow, ListResult, Facets, SortSpec, ViewUnit } from "../../shared/types";
+import { catalogFacetKey, normalizeCatalogFacets, READING_FACETS, type CatalogFacetRule } from "../../shared/catalogFacets";
 import { BOOK_SEARCH_FIELDS, parseBookSearch, type BookSearchFieldTerm } from "../../shared/bookSearch";
 import { seriesDisplay } from "../../shared/seriesText";
 import { customOfBooks } from "./fieldService";
@@ -51,14 +52,20 @@ export function orderBy(db: DB, sorts?: SortSpec[]): string {
     if (custom) parts.push(custom);
   }
   if (!parts.length) parts.push("b.title COLLATE NOCASE ASC");
-  return parts.join(", ");
+  return [...parts, "b.id ASC"].join(", ");
 }
+
+const completedReading = (alias: string) => `SELECT 1 FROM visible_reading_entries e WHERE e.book_id = ${alias}.id
+  AND (e.is_read <> 0 OR (e.is_reading = 0 AND e.read_date <> ''))`;
+const rereadWhere = (alias: string) => `((${alias}.is_reading = 1 AND EXISTS (${completedReading(alias)}))
+  OR EXISTS (${completedReading(alias)} LIMIT 1 OFFSET 1))`;
 
 const SELECT_ROW = `
 SELECT b.id, b.title, b.subtitle, b.original_title, b.original_subtitle, b.media_type,
        b.series_id, b.series_index, b.series_original_override, b.country, b.is_mystery, b.publish_date, b.publish_year,
-       b.is_read, b.is_reading, b.read_start, b.read_date, b.rating, b.ebook_state, b.note, b.cover_file, b.updated_at,
+       b.is_read, b.is_reading, b.read_start, b.read_date, b.rating, b.ebook_state, b.note, b.cover_file, b.cover_revision,
        w.day AS wish_day,
+       (${rereadWhere("b")} AND b.is_reading = 1) AS rereading,
        s.name AS series_name, s.zh_name AS series_zh,
        (SELECT group_concat(name, '、') FROM (
           SELECT a.name FROM book_authors ba JOIN authors a ON a.id = ba.author_id
@@ -96,6 +103,7 @@ function toRow(r: any): BookRow {
     publishYear: r.publish_year,
     isRead: !!r.is_read,
     isReading: !!r.is_reading,
+    rereading: !!r.rereading,
     wishDay: r.wish_day ?? null,
     readDate: r.read_date,
     readStart: r.read_start,
@@ -103,7 +111,7 @@ function toRow(r: any): BookRow {
     ebookState: r.ebook_state,
     note: r.note,
     cover: r.cover_file || "",
-    coverV: r.updated_at || "",
+    coverV: r.cover_revision || "",
     authors: splitList(r.authors_text),
     categories: splitList(r.cats_text),
     states: splitList(r.states_text),
@@ -206,10 +214,35 @@ function fieldWhere(terms: BookSearchFieldTerm[], alias: string): { sql: string;
 }
 
 function readWhere(value: BookQuery["read"], alias: string): string | null {
-  if (value === "read") return `${alias}.is_read = 1`;
-  if (value === "unread") return `${alias}.is_read = 0`;
+  const everRead = `(${alias}.is_read = 1 OR EXISTS (${completedReading(alias)}))`;
+  if (value === "read") return everRead;
+  if (value === "unread") return `NOT ${everRead}`;
   if (value === "rated") return `${alias}.rating IS NOT NULL AND ${alias}.rating > 0`;
+  if (value === "reading") return `${alias}.is_reading = 1`;
+  if (value === "wish") return `EXISTS (SELECT 1 FROM visible_reading_wishes w WHERE w.book_id = ${alias}.id)`;
+  if (value === "reread") return rereadWhere(alias);
+  if (value === "review") return `EXISTS (SELECT 1 FROM reviews r WHERE r.book_id = ${alias}.id AND r.deleted_at IS NULL)`;
   return null;
+}
+
+function quickFacetWhere(rule: CatalogFacetRule, alias: string): { sql: string; params: unknown[] } {
+  const value = rule.value;
+  if (rule.kind === "read") return { sql: readWhere(value as BookQuery["read"], alias) || "1", params: [] };
+  if (rule.kind === "cover") return { sql: `${alias}.cover_file ${value === "yes" ? "<>" : "="} ''`, params: [] };
+  if (rule.kind === "media") return { sql: `${alias}.media_type = ?`, params: [value] };
+  if (rule.kind === "decade") return { sql: `COALESCE((${alias}.publish_year / 10) * 10 = ?, 0)`, params: [Number(value)] };
+  if (rule.kind === "series") return { sql: `COALESCE(${alias}.series_id = ?, 0)`, params: [Number(value)] };
+  if (rule.kind === "category") return {
+    sql: `EXISTS (SELECT 1 FROM book_categories bc JOIN categories c ON c.id=bc.category_id
+      WHERE bc.book_id=${alias}.id AND c.name=?)`, params: [value]
+  };
+  if (value === "已拥有") return {
+    sql: `(${alias}.ebook_state = '有' OR EXISTS (SELECT 1 FROM book_states bs WHERE bs.book_id=${alias}.id AND bs.state IN ('实体','电子书','私印')))`,
+    params: []
+  };
+  if (value === "无") return { sql: `NOT EXISTS (SELECT 1 FROM book_states bs WHERE bs.book_id=${alias}.id
+    AND bs.state IN ('实体','预定中','购物车'))`, params: [] };
+  return { sql: `EXISTS (SELECT 1 FROM book_states bs WHERE bs.book_id=${alias}.id AND bs.state=?)`, params: [value] };
 }
 
 export interface BookWhereOptions {
@@ -273,6 +306,12 @@ export function bookWhere(
     const cond = readWhere(r, alias);
     if (cond) where.push(cond);
   }
+  for (const rule of [...normalizeCatalogFacets(q.presetQuickFacets), ...normalizeCatalogFacets(q.quickFacets)]) {
+    if (rule.paused) continue;
+    const item = quickFacetWhere(rule, alias);
+    where.push(rule.excluded ? `NOT (${item.sql})` : `(${item.sql})`);
+    params.push(...item.params);
+  }
   if (q.noCover === true) where.push(`${alias}.cover_file = ''`);
   if (q.noCover === false) where.push(`${alias}.cover_file <> ''`);
 
@@ -298,6 +337,17 @@ export function bookWhere(
       );
       params.push(...picked);
     }
+  }
+  if (q.presetExcludeCategories?.length) {
+    const excluded = bookWhere(db, { excludeCategories: q.presetExcludeCategories }, alias, { base: false, keywords: false });
+    if (excluded.sql) where.push(excluded.sql);
+    params.push(...excluded.params);
+  }
+  if (q.presetAdvanced) {
+    const adv = q.presetAdvanced;
+    const preset = bookWhere(db, { adv, fvals: adv.fvals }, alias, { base: false, keywords: false });
+    if (preset.sql) where.push(preset.sql);
+    params.push(...preset.params);
   }
   if (q.states && q.states.length) {
     const marks = q.states.map(() => "?").join(",");
@@ -521,13 +571,13 @@ export function reviewOf(db: DB, id: string): { md: string; grade: string; happe
 
 /* 左栏每一项的计数都跟着当前媒介走：切到漫画，「分类」「系列」里的数字就是漫画的，
    和右侧列表对得上。media 为空或「全部」时不加这层条件 */
-export function facets(db: DB, media = ""): Facets {
+export function facets(db: DB, media = "", query?: BookQuery, unit: ViewUnit = "book"): Facets {
   const on = !!media && media !== "全部";
   const scope = "b.deleted_at IS NULL" + (on ? " AND b.media_type = ?" : "");
   /* 同一条语句里 scope 可能出现两次，占位符几个就补几个参数 */
   const all = (sql: string, times = 1) => db.prepare(sql).all(...(on ? Array(times).fill(media) : [])) as any[];
 
-  return {
+  const result: Facets = {
     /* 媒介自身那一档不受媒介筛选影响，永远给全量，且这条语句没有占位符，不能带上参数 */
     media: db
       .prepare("SELECT media_type AS name, COUNT(*) AS n FROM books WHERE deleted_at IS NULL GROUP BY media_type ORDER BY n DESC")
@@ -580,6 +630,69 @@ export function facets(db: DB, media = ""): Facets {
         WHERE ${scope} AND b.publish_year IS NOT NULL GROUP BY name ORDER BY name`
     )
   };
+  if (query) result.quickCounts = countQuickFacets(db, result, query, unit);
+  return result;
+}
+
+function countQuickFacets(db: DB, metadata: Facets, query: BookQuery, unit: ViewUnit): Record<string, number> {
+  const active = normalizeCatalogFacets(query.quickFacets).filter((rule) => !rule.paused);
+  const options: CatalogFacetRule[] = normalizeCatalogFacets([
+    ...Object.keys(READING_FACETS).map(value => ({ kind: "read", value })),
+    ...["yes", "no"].map(value => ({ kind: "cover", value })),
+    ...metadata.media.map(item => ({ kind: "media", value: item.name })),
+    ...["已拥有", "实体", "电子书", "私印", "预定中", "购物车", "无"].map(value => ({ kind: "state", value })),
+    ...metadata.decades.map(item => ({ kind: "decade", value: String(item.name) }))
+  ]);
+  // Categories and series can be grouped in one pass. Only selected options
+  // need their own aggregate, since their count ignores that option's rule.
+  options.push(...active.filter(rule => rule.kind === "category" || rule.kind === "series"));
+  const base = bookWhere(db, { ...query, quickFacets: undefined }, "b", { keywords: unit !== "series" });
+  if (unit === "series") {
+    base.sql += " AND s.id IS NOT NULL";
+    for (const raw of [query.presetQ, query.q]) {
+      const parsed = parseBookSearch(raw);
+      const hit = seriesKeywordWhere(parsed.keywords);
+      if (hit) { base.sql += " AND " + hit.sql; base.params.push(...hit.params); }
+    }
+  }
+  const columns = [...new Map([...active, ...options].map(rule => [catalogFacetKey(rule), rule])).values()];
+  const indexes = new Map(columns.map((rule, index) => [catalogFacetKey(rule), "f" + index]));
+  const projection = columns.map((rule, index) => ({ ...quickFacetWhere(rule, "b"), name: "f" + index }));
+  const prior = (except?: string, group?: CatalogFacetRule["kind"]) => active
+    .filter(rule => catalogFacetKey(rule) !== except && rule.kind !== group)
+    .map(rule => (rule.excluded ? "NOT " : "") + indexes.get(catalogFacetKey(rule)));
+  const aggregates = options.map((rule, index) => {
+    const key = catalogFacetKey(rule);
+    return `COUNT(*) FILTER (WHERE ${[...prior(key), indexes.get(key)].join(" AND ")}) AS r${index}`;
+  });
+  aggregates.push(...(["read", "media", "cover"] as const).map(kind =>
+    `COUNT(*) FILTER (WHERE ${prior(undefined, kind).join(" AND ") || "1"}) AS all_${kind}`));
+  const selectedWhere = prior().join(" AND ") || "1";
+  const row = db.prepare(
+    `WITH candidates AS MATERIALIZED (
+      SELECT b.id, b.series_id, ${projection.map(item => `(${item.sql}) AS ${item.name}`).join(", ")}
+      FROM books b LEFT JOIN series s ON s.id=b.series_id WHERE ${base.sql}
+    ), matching AS MATERIALIZED (
+      SELECT id, series_id FROM candidates WHERE ${selectedWhere}
+    ) SELECT ${aggregates.join(", ")},
+       (SELECT json_group_object(name, n) FROM (
+          SELECT c.name, COUNT(DISTINCT m.id) AS n FROM matching m
+          JOIN book_categories bc ON bc.book_id=m.id JOIN categories c ON c.id=bc.category_id GROUP BY c.name
+        )) AS category_counts,
+       (SELECT json_group_object(series_id, n) FROM (
+          SELECT series_id, COUNT(*) AS n FROM matching WHERE series_id IS NOT NULL GROUP BY series_id
+        )) AS series_counts
+     FROM candidates`
+  ).get(...projection.flatMap(item => item.params), ...base.params) as Record<string, number> & { category_counts: string; series_counts: string };
+  const categoryCounts: Record<string, number> = JSON.parse(row.category_counts);
+  const seriesCounts: Record<string, number> = JSON.parse(row.series_counts);
+  return Object.fromEntries([
+    ...metadata.categories.map(({ name }) => [catalogFacetKey({ kind: "category", value: name }),
+      Object.hasOwn(categoryCounts, name) ? categoryCounts[name] : 0]),
+    ...metadata.series.map(({ id }) => [catalogFacetKey({ kind: "series", value: String(id) }), seriesCounts[id] ?? 0]),
+    ...options.map((rule, index) => [catalogFacetKey(rule), row["r" + index]]),
+    ...["read", "media", "cover"].map(kind => [kind + ":all", row["all_" + kind]])
+  ]);
 }
 
 /** 系列均分只算读过的册，没读或没打分的不进分母 */

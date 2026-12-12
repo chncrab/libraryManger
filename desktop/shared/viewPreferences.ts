@@ -7,6 +7,7 @@ export const desktopPreferenceFormats = {
   buttonStyle: "text",
   tagScheme: "text",
   reduceMotion: "text",
+  catalogAppearance: "jsonObject",
   confirmBookDelete: "text",
   nasAddress: "text"
 } as const;
@@ -28,6 +29,10 @@ export const viewPreferenceFormats = {
   bookFieldOrder: "strings",
   seriesFieldOrder: "strings",
   detailFieldOrder: "strings",
+  detailLayouts: "jsonObject",
+  facetLayouts: "jsonObject",
+  personalCatalogViews: "jsonObject",
+  catalogViewLayouts: "jsonObject",
   cols: "strings",
   sorts: "sorts",
   seriesSorts: "sorts",
@@ -78,6 +83,7 @@ function normalizeViewLocations(value: unknown): Record<string, ViewLocation> | 
 }
 
 const normalize = {
+  jsonObject: (value: unknown) => isRecord(value) && JSON.stringify(value).length <= 300_000 ? value : undefined,
   text: (value: unknown) => typeof value === "string" ? value : undefined,
   number: (value: unknown) => isFiniteNumber(value) ? value : undefined,
   strings: (value: unknown) => Array.isArray(value) && value.every((item) => typeof item === "string") ? value : undefined,

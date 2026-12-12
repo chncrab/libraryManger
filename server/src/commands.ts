@@ -219,7 +219,7 @@ export function createCommandService(initialDb: DB, paths: LibraryPaths, configR
             const patch = checkedPatch(input.name === "books:createDraft" ? args[0] : args[1]);
             const categories = patch.categories;
             const exists = D().prepare("SELECT 1 FROM categories WHERE name = ?");
-            if ("newCategories" in patch || (Array.isArray(categories) && categories.some((name) =>
+            if ("newCategories" in patch || patch.catalogTags?.create !== undefined || (Array.isArray(categories) && categories.some((name) =>
               typeof name === "string" && name.trim() && !exists.get(name.trim())))) {
               throw new CommandError(403, "只有管理员可以新建共享分类");
             }

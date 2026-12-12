@@ -126,7 +126,7 @@ const copies = `COALESCE((SELECT json_group_array(state) FROM book_states WHERE 
 
 function recommendationBooks(db: DB, account: string): InsightBook[] {
   const rows = db.prepare(`SELECT b.id, b.title, b.media_type AS mediaType, b.series_id AS seriesId, b.series_index AS seriesIndex,
-    substr(b.created_at,1,10) AS acquiredAt, b.cover_file AS cover, b.updated_at AS coverV,
+    substr(b.created_at,1,10) AS acquiredAt, b.cover_file AS cover, b.cover_revision AS coverV,
     EXISTS (SELECT 1 FROM reading_entries r WHERE r.account_id=? AND r.book_id=b.id AND r.is_current=1 AND r.is_reading<>0) AS active,
     w.day AS wishDay,
     COALESCE(NULLIF(s.zh_name,''), s.name, '') AS seriesName, o.books AS orderedBooks, ${completed} AS completed, ${copies},
@@ -163,18 +163,23 @@ function annualData(db: DB, account: string) {
 
 function authorWorks(db: DB, account: string, author: string): AuthorWorks {
   if (typeof author !== "string" || !author.trim() || author.length > 256) return { books: [], wishes: [] };
-  const rows = db.prepare(`SELECT b.id, b.title, COALESCE(NULLIF(b.publish_date,''), CAST(b.publish_year AS TEXT), '') AS publication,
+  const rows = db.prepare(`SELECT b.id, b.title, b.series_id AS seriesId,
+    COALESCE(NULLIF(b.publish_date,''), CAST(b.publish_year AS TEXT), '') AS publication,
+    EXISTS (SELECT 1 FROM reading_entries e WHERE e.account_id=? AND e.book_id=b.id AND e.is_current=1 AND e.is_reading=1) AS reading,
+    EXISTS (SELECT 1 FROM reading_entries r WHERE r.account_id=? AND r.book_id=b.id AND r.is_current=1 AND ${finished}) AS currentRead,
     ${copies}, ${completed} AS read, w.day AS wishDay,
     COALESCE((SELECT max(r.read_date) FROM reading_entries r
       WHERE r.account_id=? AND r.book_id=b.id AND ${finished}), '') AS readDay
     FROM books b LEFT JOIN reading_wishes w ON w.account_id=? AND w.book_id=b.id
     WHERE b.deleted_at IS NULL AND
     EXISTS (SELECT 1 FROM book_authors ba JOIN authors a ON a.id=ba.author_id WHERE ba.book_id=b.id AND a.name=?)
-    ORDER BY publication='', publication, b.title`).all(account, account, account, author) as
-    (Omit<AuthorBook, "owned" | "read" | "states"> & { states: string; ebookState: string; read: number })[];
-  const books = rows.map(({ states, ebookState, read, ...row }) => {
+    ORDER BY publication='', publication, b.title`).all(account, account, account, account, account, author) as
+    (Omit<AuthorBook, "owned" | "read" | "reading" | "currentRead" | "states"> & {
+      states: string; ebookState: string; read: number; reading: number; currentRead: number
+    })[];
+  const books = rows.map(({ states, ebookState, read, reading, currentRead, ...row }) => {
     const tags = JSON.parse(states) as string[];
-    return { ...row, states: tags, read: !!read, owned: hasCopy(tags, ebookState) };
+    return { ...row, states: tags, read: !!read, reading: !!reading, currentRead: !!currentRead, owned: hasCopy(tags, ebookState) };
   });
   const visibleIds = new Set(books.map((item) => item.id));
   const wishes = db.prepare(`SELECT id, title, publication, book_id AS bookId FROM author_wishes

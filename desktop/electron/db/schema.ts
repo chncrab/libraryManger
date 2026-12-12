@@ -440,5 +440,19 @@ export const MIGRATIONS: Migration[] = [
     UPDATE fields SET ord=ord+1 WHERE ord >= (SELECT ord FROM fields WHERE key='readStart');
     INSERT INTO fields (key,label,type,builtin,col,patch_key,width,ord,in_table,searchable,filterable)
       SELECT 'wishDate','想读时间','date',1,'','wishDay',112,ord-1,1,0,0 FROM fields WHERE key='readStart';
+  ` },
+  { version: 19, name: "reading_history_catalog_scope", sql: `
+    CREATE VIEW visible_reading_entries AS
+      SELECT book_id, is_read, is_reading, read_date FROM reading_entries WHERE account_id='local';
+  ` },
+  { version: 20, name: "independent_cover_revision", sql: `
+    ALTER TABLE books ADD COLUMN cover_revision TEXT NOT NULL DEFAULT '';
+    UPDATE books SET cover_revision=updated_at WHERE cover_file<>'';
+    CREATE TRIGGER books_cover_revision_insert AFTER INSERT ON books
+      WHEN new.cover_file<>'' AND new.cover_revision=''
+      BEGIN UPDATE books SET cover_revision=lower(hex(randomblob(12))) WHERE id=new.id; END;
+    CREATE TRIGGER books_cover_revision_change AFTER UPDATE OF cover_file ON books
+      WHEN new.cover_file<>old.cover_file AND new.cover_revision=old.cover_revision
+      BEGIN UPDATE books SET cover_revision=lower(hex(randomblob(12))) WHERE id=new.id; END;
   ` }
 ];

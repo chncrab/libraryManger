@@ -15,6 +15,9 @@ export interface ReadingAttempt {
 export type ReadingAttemptInput = Pick<ReadingAttempt, "state" | "start" | "end" | "rating" | "note" | "revision">;
 
 export interface AuthorBook {
+  seriesId?: number | null;
+  reading?: boolean;
+  currentRead?: boolean;
   id: string;
   title: string;
   publication: string;
@@ -46,7 +49,8 @@ export interface SeriesOrder {
 export type ReadingFeatureResult<T> = { ok: true; value: T } | { ok: false; msg: string };
 
 export const hasCopy = (states: readonly string[], ebookState = ""): boolean =>
-  !states.includes("无") && (states.some((state) => state.trim()) || ebookState === "有");
+  states.includes("电子书") || states.includes("私印") || ebookState === "有" ||
+  (!states.includes("无") && states.some((state) => state.trim()));
 
 export function localReadingDay() {
   const now = new Date();

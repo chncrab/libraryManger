@@ -168,6 +168,11 @@ if (process.argv.includes("--after-recreate")) {
   const catalog = await command(sameAccount.token, "books:list", [{ sorts: [{ key: "wishDate", dir: -1 }], limit: 20 }]);
   assert.equal(catalog.rows.find((book) => book.id === "demo-spring").wishDay, "2026-02-08");
   assert.equal((await command(b.token, "books:list", [{ limit: 20 }])).rows.find((book) => book.id === "demo-spring").wishDay, null);
+  const wanted = { quickFacets: [{ kind: "read", value: "wish" }] };
+  assert.ok((await command(a.token, "books:list", [wanted])).rows.some(book => book.id === "demo-spring"));
+  assert.ok(!(await command(b.token, "books:list", [wanted])).rows.some(book => book.id === "demo-spring"));
+  assert.equal((await command(a.token, "books:facets", ["", wanted, "book"])).quickCounts["read:wish"], 1);
+  assert.equal((await command(b.token, "books:facets", ["", wanted, "book"])).quickCounts["read:wish"], 0);
   await command(a.token, "books:update", ["demo-spring", { wishDay: "2026-02-07" }]);
   assert.equal((await command(a.token, "authors:works", ["林舟"])).books.find((book) => book.id === "demo-spring").wishDay, "2026-02-07");
   await command(view.token, "authors:saveWish", ["林舟", { title: "无权添加", publication: "" }], 403);

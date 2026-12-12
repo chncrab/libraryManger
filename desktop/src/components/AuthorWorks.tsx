@@ -1,4 +1,6 @@
 import { useEffect, useLayoutEffect, useState } from "react";
+import { createPortal } from "react-dom";
+import CtxMenu from "./CtxMenu";
 import api from "../api";
 import type { AuthorBook, AuthorWorks as Works } from "../../shared/readingFeatures";
 import type { FieldOption } from "../../shared/types";
@@ -6,28 +8,56 @@ import { stateTagStyle } from "./stateColors";
 import "./readingFeatures.css";
 
 function readingStatus(book: AuthorBook): string {
-  if (book.read) return book.readDay ? book.readDay + " · 已读" : "已读";
+  const currentRead = book.currentRead ?? book.read;
+  if (currentRead && (!book.wishDay || book.wishDay <= (book.readDay || ""))) return book.readDay ? book.readDay + " · 已读" : "已读";
   if (book.wishDay != null) return book.wishDay ? book.wishDay + " · 想读" : "想读";
+  if (currentRead) return "已读";
   return "未读";
 }
 
-export default function AuthorWorks({ names, currentBook, initialAuthor, ownershipOptions, refresh, onPick, onReady }: {
+export default function AuthorWorks({ names, currentBook, seriesId, seriesName, initialAuthor, ownershipOptions, refresh, onPick, onReady, onStatus }: {
   names: string[];
   currentBook: string;
+  seriesId?: number | null;
+  seriesName?: string;
   initialAuthor?: string;
   ownershipOptions?: FieldOption[];
   refresh?: number;
   onPick: (id: string, author: string) => void;
   onReady: () => void;
+  onStatus?: (id: string, action: "unread" | "set-wish" | "start" | "finish") => Promise<boolean>;
 }) {
   const [open, setOpen] = useState(!!initialAuthor);
   const [chosen, setChosen] = useState(initialAuthor);
   const [data, setData] = useState<{ author: string; works: Works }>();
   const [error, setError] = useState<{ author: string; message: string }>();
+  const [menu, setMenu] = useState<{ x: number; y: number; id: string; host: Element }>();
   const authors = [...new Set(names)];
   const author = chosen && authors.includes(chosen) ? chosen : authors[0];
   const works = data?.author === author ? data?.works : undefined;
   const message = error?.author === author ? error?.message : undefined;
+  const ordered = [...(works?.books || [])].sort((a, b) => (a.publication || "9999").localeCompare(b.publication || "9999") ||
+    a.title.localeCompare(b.title, "zh-CN"));
+  const series = seriesId == null ? [] : ordered.filter(item => item.seriesId === seriesId);
+  const others = series.length ? ordered.filter(item => item.seriesId !== seriesId) : ordered;
+  function row(book: typeof ordered[number]) {
+    return <div key={book.id} className={"reading-feature-row author-work-row" + (book.id === currentBook ? " current" : "")}>
+      <div className="author-work-title">
+        {book.id === currentBook ? <span aria-current="true">{book.title} <small className="author-current-label">当前</small></span> :
+          <button type="button" className="reading-book-link" onClick={() => onPick(book.id, author)}>{book.title}</button>}
+        {(book.states ?? (book.owned ? ["拥有"] : [])).map((tag) => <span className="author-owned" key={tag}
+          style={stateTagStyle(tag, ownershipOptions?.find((option) => option.name === tag)?.color)}>{tag}</span>)}
+      </div>
+      {onStatus ? <button type="button" className="mini xs author-work-status" aria-haspopup="menu" aria-expanded={menu?.id === book.id}
+        data-author-status={book.id} onClick={e => {
+          if (menu?.id === book.id) { setMenu(undefined); return; }
+          const rect = e.currentTarget.getBoundingClientRect();
+          setMenu({ x: rect.right - 108, y: rect.bottom + 3, id: book.id,
+            host: e.currentTarget.closest(".catalog-detail") || document.body });
+        }}>{book.reading ? "在读" : readingStatus(book)} ▾</button> :
+        <span className="dim author-work-status">{book.reading ? "在读" : readingStatus(book)}</span>}
+    </div>;
+  }
 
   useEffect(() => {
     if (!open || !author) return;
@@ -56,17 +86,16 @@ export default function AuthorWorks({ names, currentBook, initialAuthor, ownersh
           onClick={() => setChosen(name)}>{name}</button>)}
       </div> : null}
       {message ? <p role="status">{message}</p> : null}
-      {works?.books.map((book) => <div key={book.id} className="reading-feature-row author-work-row">
-        <div className="author-work-title">
-          {book.id === currentBook ? <span aria-current="true">{book.title}</span> :
-            <button type="button" className="reading-book-link" onClick={() => onPick(book.id, author)}>{book.title}</button>}
-          {(book.states ?? (book.owned ? ["拥有"] : [])).map((tag) => <span className="author-owned" key={tag}
-            style={stateTagStyle(tag, ownershipOptions?.find((option) => option.name === tag)?.color)}>{tag}</span>)}
-        </div>
-        <span className="dim author-work-status">{readingStatus(book)}</span>
-      </div>)}
+      {series.length > 0 && <><div className="dim">{seriesName || "同系列作品"}</div>{series.map(row)}</>}
+      {series.length > 0 && others.length > 0 && <div className="dim">其他作品</div>}
+      {others.map(row)}
       {works?.books.length === 0 ? <p className="dim">书库暂无该作者的作品</p> : null}
       {!works && !message ? <p className="dim">正在读取作品…</p> : null}
     </> : null}
+    {menu && onStatus ? createPortal(<CtxMenu {...menu}
+      ignoreOutside={(target) => target instanceof Element && target.closest("[data-author-status]")?.getAttribute("data-author-status") === menu.id}
+      items={[{ key: "unread", label: "未读" }, { key: "set-wish", label: "想读" }, { key: "start", label: "在读" }, { key: "finish", label: "已读" }]}
+      onClose={() => setMenu(undefined)} onPick={key => { void onStatus(menu.id, key as "unread" | "set-wish" | "start" | "finish"); }} />,
+    menu.host) : null}
   </section> : null;
 }

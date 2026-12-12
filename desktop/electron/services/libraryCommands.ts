@@ -54,7 +54,8 @@ export function libraryCommands({ D, paths, reviewRuntime, flushReviews, notify,
       }
       return { book, review, wishDay: book.wishDay };
     },
-    "books:facets": (media?: string) => facets(D(), media || ""),
+    "books:facets": (media?: string, query?: Parameters<typeof facets>[2], unit?: Parameters<typeof facets>[3]) =>
+      facets(D(), media || "", query, unit),
     "books:countries": () => bookCountries(D()),
     "series:avg": (id: number) => seriesAvg(D(), id),
     "series:list": (query?: string | SeriesQuery) => listSeries(D(), query || ""),

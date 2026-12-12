@@ -162,20 +162,41 @@ export function updateBook(db: DB, id: string, p: BookPatch, coversDir = ""): Bo
       names.forEach((n, i) => ins.run(id, findOrCreateAuthor(db, n), i));
     }
     if (p.categories) {
+      const previous = db.prepare(`SELECT c.name FROM book_categories bc
+        JOIN categories c ON c.id=bc.category_id WHERE bc.book_id=?`).all(id) as { name: string }[];
       const names = [...new Set(p.categories.map((s) => s.trim()).filter(Boolean))];
+      const additions = p.catalogTags?.create;
+      if (additions !== undefined) {
+        if (!Array.isArray(additions) || additions.length > 60) throw new Error("新标签数量无效");
+        for (const item of additions) {
+          const name = typeof item?.name === "string" ? item.name.trim() : "";
+          if (!name || name.length > 80 || !names.includes(name) || !/^#[0-9a-f]{6}$/i.test(item.color) ||
+              (item.parentId !== null && !Number.isSafeInteger(item.parentId))) throw new Error("新标签资料无效");
+          const existing = db.prepare("SELECT parent_id FROM categories WHERE name=?").get(name) as { parent_id: number | null } | undefined;
+          if (existing) {
+            if (existing.parent_id !== item.parentId) throw new Error("同名标签位于其他分组");
+          } else {
+            const created = createCategory(db, name, item.parentId, item.color);
+            if (!created.ok) throw new Error(created.msg || "新标签未能创建");
+          }
+        }
+      }
       db.prepare("DELETE FROM book_categories WHERE book_id = ?").run(id);
       const ins = db.prepare("INSERT OR IGNORE INTO book_categories (book_id, category_id) VALUES (?, ?)");
       for (const n of names) ins.run(id, findOrCreateCategory(db, n));
+      if (Array.isArray(p.catalogTags?.prune)) {
+        const prune = new Set(p.catalogTags.prune);
+        const remove = db.prepare(`DELETE FROM categories WHERE name=?
+          AND (parent_id IS NOT NULL OR name NOT IN ('地区', '题材', '细分题材'))
+          AND NOT EXISTS (SELECT 1 FROM categories child WHERE child.parent_id=categories.id)
+          AND NOT EXISTS (SELECT 1 FROM book_categories bc WHERE bc.category_id=categories.id)`);
+        for (const { name } of previous) if (prune.has(name) && !names.includes(name)) remove.run(name);
+      }
     }
-    /* 拥有状态是电子书的唯一写入入口。电子书与实体、私印等可以并存，
-       但与「无」互斥，选中电子书时顺手清掉无 */
+    /* 电子和私印可以与任一实体库存状态并存。 */
     let ebookCol: string | null = null;
     if (p.states !== undefined) {
       const names = [...new Set(p.states.filter((s) => STATE_VALUES.includes(s)))];
-      if (names.includes("电子书")) {
-        const i = names.indexOf("无");
-        if (i >= 0) names.splice(i, 1);
-      }
       db.prepare("DELETE FROM book_states WHERE book_id = ?").run(id);
       const ins = db.prepare("INSERT OR IGNORE INTO book_states (book_id, state) VALUES (?, ?)");
       for (const n of names) ins.run(id, n);
@@ -187,7 +208,6 @@ export function updateBook(db: DB, id: string, p: BookPatch, coversDir = ""): Bo
       const v = String(p.ebookState).trim();
       if (v === "有") {
         db.prepare("INSERT OR IGNORE INTO book_states (book_id, state) VALUES (?, '电子书')").run(id);
-        db.prepare("DELETE FROM book_states WHERE book_id = ? AND state = '无'").run(id);
         ebookCol = "有";
       } else {
         /* 旧字段清空或设为「无」只撤掉电子书选项 */

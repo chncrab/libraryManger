@@ -19,7 +19,23 @@ import type {
   StartupProgress
 } from "../shared/types";
 
+let saveDetailBeforeClose: (() => Promise<boolean>) | undefined;
+ipcRenderer.on("window:saveDetailBeforeClose", async (event) => {
+  const port = event.ports[0];
+  if (!port) return;
+  let saved = false;
+  try { saved = await (saveDetailBeforeClose?.() ?? true); }
+  catch { /* leave the window open if saving fails */ }
+  try { port.postMessage(saved); }
+  catch { /* the main process may have timed out */ }
+  finally { port.close(); }
+});
+
 const api: BooklibApi = {
+  onSaveDetailBeforeClose: (cb) => {
+    saveDetailBeforeClose = cb;
+    return () => { if (saveDetailBeforeClose === cb) saveDetailBeforeClose = undefined; };
+  },
   startLibrary: () => ipcRenderer.invoke("startup:open"),
   checkUpdates: (refresh) => ipcRenderer.invoke("updates:check", refresh),
   installUpdate: () => ipcRenderer.invoke("updates:install"),
@@ -75,7 +91,9 @@ const api: BooklibApi = {
   listBooks: (q: BookQuery) => ipcRenderer.invoke("books:list", q),
   suggestBookField: (q, field, prefix, seriesMode) => ipcRenderer.invoke("books:fieldSuggestions", q, field, prefix, seriesMode),
   getBook: (id: string) => ipcRenderer.invoke("books:get", id),
-  facets: (media?: string) => ipcRenderer.invoke("books:facets", media),
+  facets: (media, query, unit) => query === undefined
+    ? ipcRenderer.invoke("books:facets", media)
+    : ipcRenderer.invoke("books:facets", media, query, unit),
   bookCountries: () => ipcRenderer.invoke("books:countries"),
   seriesAvg: (id: number) => ipcRenderer.invoke("series:avg", id),
   seriesList: (query?: string | SeriesQuery) => ipcRenderer.invoke("series:list", query),

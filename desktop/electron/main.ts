@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, protocol, net, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, MessageChannelMain, protocol, net, shell } from "electron";
 import path from "node:path";
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
@@ -585,7 +585,7 @@ function createWindow(): void {
     closing = true;
     void (async () => {
       try {
-        if (!await confirmNasClose()) return;
+        if (!await saveOpenDetail(w) || !await confirmNasClose()) return;
         if (startupLibrary) await startupLibrary;
         const saved = await flushReviews("close");
         if (!saved.ok) {
@@ -877,6 +877,25 @@ async function runCoverBatch(backfill: boolean): Promise<void> {
     stopReason: batchState.stopReason || "跑完了"
   };
   emitBatch();
+}
+
+function saveOpenDetail(window: BrowserWindow | null): Promise<boolean> {
+  if (!window || window.isDestroyed() || window.webContents.isDestroyed() || !winReady) return Promise.resolve(true);
+  return new Promise(resolve => {
+    const { port1, port2 } = new MessageChannelMain();
+    const finish = (ok: boolean) => {
+      clearTimeout(timer);
+      port1.removeAllListeners();
+      port1.close();
+      resolve(ok);
+    };
+    const timer = setTimeout(() => finish(false), 20_000);
+    port1.once("message", event => finish(event.data === true));
+    port1.once("close", () => finish(false));
+    port1.start();
+    try { window.webContents.postMessage("window:saveDetailBeforeClose", null, [port2]); }
+    catch { port2.close(); finish(false); }
+  });
 }
 
 async function confirmNasClose(): Promise<boolean> {
@@ -1539,9 +1558,10 @@ if (!app.requestSingleInstanceLock()) {
     protocol.handle("cover", (req) => {
       const url = new URL(req.url);
       const version = url.searchParams.get("v")?.slice(0, 100) || "";
-      if (url.hostname === "nas") return fetchNasCover(url.pathname.slice(1), version);
+      const retry = url.searchParams.has("retry");
+      if (url.hostname === "nas") return fetchNasCover(url.pathname.slice(1), version, retry);
       const name = decodeURIComponent(url.pathname.replace(/^\//, ""));
-      if (nasSelected()) return fetchNasCover(Buffer.from(name).toString("base64url"), version);
+      if (nasSelected()) return fetchNasCover(Buffer.from(name).toString("base64url"), version, retry);
       const base = lib ? lib.coverDir : "";
       if (!base) return new Response("", { status: 404 });
       const file = path.join(base, path.basename(name));
@@ -1589,7 +1609,7 @@ if (!app.requestSingleInstanceLock()) {
     quitFlushing = true;
     void (async () => {
       try {
-        if (!await confirmNasClose()) return;
+        if (!await saveOpenDetail(win) || !await confirmNasClose()) return;
         if (startupLibrary) await startupLibrary;
         const saved = await flushReviews("quit");
         if (!saved.ok) {

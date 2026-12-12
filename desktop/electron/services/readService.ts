@@ -23,7 +23,7 @@ function scope(): { where: string; args: any[] } {
 
 function readingSource(account?: string) {
   if (!account) return { sql: "books", params: [] };
-  const columns = "id, title, cover_file, updated_at, media_type, series_index, series_id, deleted_at";
+  const columns = "id, title, cover_file, cover_revision, media_type, series_index, series_id, deleted_at";
   const archived = columns.split(", ").map((key) => "b." + key).join(", ");
   return { sql: `(SELECT ${columns}, is_read, read_start, read_date, rating, NULL AS reading_id FROM books
     UNION ALL SELECT ${archived}, r.is_read, r.read_start, r.read_date, r.rating, r.id
@@ -52,7 +52,7 @@ export function readTimeline(db: DB, _media = "", account?: string): ReadEntry[]
   const source = readingSource(account);
   const rows = db
     .prepare(
-      `SELECT b.id, b.title, b.read_date, b.read_start, b.rating, b.cover_file, b.updated_at, ${account ? "b.reading_id" : "NULL AS reading_id"},
+      `SELECT b.id, b.title, b.read_date, b.read_start, b.rating, b.cover_file, b.cover_revision, ${account ? "b.reading_id" : "NULL AS reading_id"},
               b.media_type, b.series_index, s.name AS series_name, s.zh_name AS series_zh,
               (SELECT group_concat(a.name, '、') FROM book_authors ba JOIN authors a ON a.id = ba.author_id
                  WHERE ba.book_id = b.id) AS authors_text,
@@ -77,7 +77,7 @@ export function readTimeline(db: DB, _media = "", account?: string): ReadEntry[]
       seriesName: r.series_name ? seriesDisplay(r.series_zh, r.series_name) : "",
       seriesIndex: r.series_index == null ? null : Number(r.series_index),
       cover: r.cover_file || "",
-      coverV: r.updated_at || "",
+      coverV: r.cover_revision || "",
       rating: r.rating == null ? null : Number(r.rating),
       start,
       end,

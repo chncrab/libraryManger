@@ -10,6 +10,7 @@ import type { InstalledSkinPack } from "../../shared/skins";
 import type { FieldDef } from "../../shared/types";
 import type { ButtonStyle, DarkPreset, LightPreset } from "../themes";
 import LegacySyncTools, { type LegacySyncOptions } from "../nas/LegacySyncTools";
+import { CatalogAppearanceSettings, defaultCatalogAppearance, type CatalogAppearance } from "./CatalogAppearance";
 
 export { TAG_SCHEMES, type TagScheme };
 export type StartupViewPref = "all" | "firstShelf" | "last";
@@ -27,6 +28,8 @@ interface Props {
   nas: boolean;
   canManageLibrary: boolean;
   theme: string;
+  catalogAppearance: CatalogAppearance;
+  onCatalogAppearance: (value: CatalogAppearance) => void;
   onChangeTheme: (t: "dark" | "light") => void;
   darkPreset: DarkPreset;
   onChangeDarkPreset: (p: DarkPreset) => void;
@@ -97,6 +100,8 @@ export default function SettingsDialog({
   nas,
   canManageLibrary,
   theme,
+  catalogAppearance,
+  onCatalogAppearance,
   onChangeTheme,
   darkPreset,
   onChangeDarkPreset,
@@ -189,6 +194,7 @@ export default function SettingsDialog({
     onChangeLightPreset("paper");
     onChangeButtonStyle("raised");
     onChangeTagScheme("soft");
+    onCatalogAppearance(defaultCatalogAppearance());
     onSay("已恢复默认外观方案");
   };
 
@@ -334,6 +340,8 @@ export default function SettingsDialog({
               <SettingsAboutTab libraryPath={libraryPath} stats={stats} onSay={onSay}
                 clientVersion={clientVersion} serverVersion={serverVersion} />
             ) : (
+              <>
+              <CatalogAppearanceSettings value={catalogAppearance} onChange={onCatalogAppearance} />
               <SettingsSkinTab
                 canManagePacks={canManageLibrary}
                 theme={theme}
@@ -354,6 +362,7 @@ export default function SettingsDialog({
                 onResetAppearance={resetAppearance}
                 onSay={onSay}
               />
+              </>
             )}
           </div>
         </div>

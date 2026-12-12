@@ -1,11 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import api from "../api";
 import { setNasDraftDirty } from "../nas/drafts";
 import { historyAxis, isReadingDay, localReadingDay } from "../../shared/readingFeatures";
 import type { ReadingAttempt, ReadingAttemptInput } from "../../shared/readingFeatures";
 import "./readingFeatures.css";
 
-export default function ReadingHistory({ bookId, editable, nas, refresh, open, onToggle, onSaved, beforeWrite }: {
+export default function ReadingHistory({ bookId, editable, nas, refresh, open, onToggle, onSaved, beforeWrite, wishDay, onWishChange }: {
   bookId: string;
   editable: boolean;
   nas: boolean;
@@ -14,6 +14,8 @@ export default function ReadingHistory({ bookId, editable, nas, refresh, open, o
   onToggle: () => void;
   onSaved: () => void;
   beforeWrite: () => boolean | Promise<boolean>;
+  wishDay?: string | null;
+  onWishChange?: (day: string) => void;
 }) {
   const [rows, setRows] = useState<ReadingAttempt[]>();
   const [editing, setEditing] = useState<ReadingAttempt>();
@@ -21,6 +23,7 @@ export default function ReadingHistory({ bookId, editable, nas, refresh, open, o
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+  const [wishEdit, setWishEdit] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const draftKey = useRef({});
 
@@ -85,7 +88,10 @@ export default function ReadingHistory({ bookId, editable, nas, refresh, open, o
 
   const active = rows?.some((row) => row.current && row.state === "reading");
   const reread = rows?.some((row) => row.state === "completed" || (row.state !== "reading" && !!row.end));
-  const axis = open && rows ? historyAxis(rows, localReadingDay()) : null;
+  const wish: ReadingAttempt | undefined = wishDay && isReadingDay(wishDay) ?
+    { id: 0, bookId, current: false, revision: 0, state: "unmarked", start: wishDay, end: wishDay, rating: null, note: "" } : undefined;
+  const timeline = [...(rows || []), ...(wish ? [wish] : [])];
+  const axis = open ? historyAxis(timeline, localReadingDay()) : null;
   const marks = new Map(axis?.marks.map((mark) => [mark.row.id, mark]));
   const canDelete = editable && editing && rows?.some((row) => row.id < editing.id);
 
@@ -94,21 +100,27 @@ export default function ReadingHistory({ bookId, editable, nas, refresh, open, o
       阅读历史<span className="reading-arrow" aria-hidden="true" />
     </button></h4>
     {open ? <>
-      {rows?.length ? <div className="reading-mini-axis" aria-label="阅读历史时间轴">
+      {timeline.length ? <div className="reading-mini-axis" aria-label="阅读历史时间轴">
         {axis ? <div className="reading-axis-dates"><time dateTime={axis.first}>{axis.first}</time>
           {axis.last !== axis.first ? <time dateTime={axis.last}>{axis.last}</time> : null}
         </div> : null}
-        {[...rows].sort((a, b) => a.id - b.id).map((row) => {
+        {timeline.sort((a, b) => (marks.get(a.id)?.from || "9999").localeCompare(marks.get(b.id)?.from || "9999") || a.id - b.id).map((row) => {
           const mark = marks.get(row.id);
           const when = mark ? mark.from === mark.to ? mark.from : mark.from + " 至 " + mark.to : "日期未填";
           const score = row.rating == null ? "" : "★ " + row.rating.toFixed(1);
           const label = [editable ? "编辑阅读记录" : "查看阅读记录", when, score].filter(Boolean).join(" · ");
+          const isWish = row.id === 0;
           return <div className="reading-axis-track" key={row.id}>
-            <button type="button" className={"reading-axis-mark" + (mark ? "" : " undated")} data-state={row.state}
-              aria-label={label} title={label} disabled={busy} onClick={() => edit(row)}
-              style={mark ? { left: mark.left + "%", width: mark.width + "%" } : undefined}>
-              {score || !mark ? <span className="reading-axis-score">{score || when}</span> : null}
+            <button type="button" className={"reading-axis-mark" + (mark ? "" : " undated")} data-state={isWish ? "wish" : row.state}
+              aria-label={isWish ? "想读时间 " + wishDay : label} title={isWish ? "想读时间 " + wishDay : label} disabled={busy}
+              onClick={() => isWish ? setWishEdit(value => !value) : edit(row)}
+              style={{ "--reading-point": mark ? mark.left + mark.width / 2 + "%" : "0%" } as CSSProperties}>
+              <span className="reading-axis-score">{isWish ? "想读" : score || (!mark ? "未填日期" : row.state === "reading" ? "在读" : "已读")}</span>
             </button>
+            {isWish && wishEdit && editable && onWishChange && <input type="date" aria-label="想读时间"
+              className="catalog-wish-date" defaultValue={wishDay || ""} onChange={event => {
+                if (isReadingDay(event.target.value)) { onWishChange(event.target.value); setWishEdit(false); }
+              }} />}
           </div>;
         })}
       </div> : rows ? <p className="dim">暂无阅读记录</p> : null}

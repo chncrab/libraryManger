@@ -70,7 +70,9 @@ export function openReadingView(dbFile: string, accountId: string): DB {
     view.exec(`CREATE TEMP VIEW books AS SELECT b.rowid AS rowid, ${fields.join(", ")}
       FROM main.books b LEFT JOIN main.nas_reading p ON p.book_id = b.id AND p.account_id = '${accountId}';
       CREATE TEMP VIEW visible_reading_wishes AS
-        SELECT book_id, day FROM main.reading_wishes WHERE account_id = '${accountId}'`);
+        SELECT book_id, day FROM main.reading_wishes WHERE account_id = '${accountId}';
+      CREATE TEMP VIEW visible_reading_entries AS
+        SELECT book_id, is_read, is_reading, read_date FROM main.reading_entries WHERE account_id = '${accountId}'`);
     return view;
   } catch (error) {
     view.close();
@@ -91,7 +93,9 @@ function readingForBook(db: DB, accountId: string, bookId: string): ReadingRecor
 
 export function withBookReading(db: DB, accountId: string, book: BookRow): BookRow {
   const { bookId: _bookId, ...reading } = readingForBook(db, accountId, book.id);
-  return { ...book, ...reading, wishDay: readingWishDay(db, book.id, accountId) };
+  const rereading = reading.isReading && !!db.prepare(`SELECT 1 FROM reading_entries
+    WHERE account_id=? AND book_id=? AND (is_read<>0 OR (is_reading=0 AND read_date<>'')) LIMIT 1`).get(accountId, book.id);
+  return { ...book, ...reading, rereading, wishDay: readingWishDay(db, book.id, accountId) };
 }
 
 export const readingRevision = (records: ReadingRecord[]) => createHash("sha256").update(JSON.stringify(records)).digest("hex");

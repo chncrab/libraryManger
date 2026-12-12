@@ -230,6 +230,9 @@ async function start(): Promise<void> {
         categories: category ? [category] : [],
         presetQ: preset?.keywords.join(" "),
         presetCategories: preset?.categories,
+        presetExcludeCategories: preset?.excludeCategories,
+        presetQuickFacets: preset?.quickFacets,
+        presetAdvanced: preset?.advanced,
         presetRead: preset?.read
       },
       offset: number(get("offset") || "0", 0, Number.MAX_SAFE_INTEGER),

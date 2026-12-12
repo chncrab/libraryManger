@@ -41,6 +41,8 @@ type NasSession = {
   coverBytes: number;
   covers: Map<string, CachedCover>;
   coverRequests: Map<string, Promise<CachedCover | undefined>>;
+  coverEpoch: number;
+  validateCoversAfter: number;
   poller?: ReturnType<typeof makePollSchedule>;
   stopWatchingWindow?: () => void;
   syncGeneration?: number;
@@ -276,6 +278,7 @@ function unavailable(response: Response): void {
 
 function refreshNas(current: NasSession): Promise<void> | undefined {
   if (current !== session) return;
+  current.validateCoversAfter = Date.now();
   current.needsRefresh = true;
   return current.poller?.trigger();
 }
@@ -304,6 +307,7 @@ function poll(current: NasSession): void {
         current.revisions = authenticated.revisions;
         current.resume = undefined;
         current.cacheEpoch++;
+        current.coverEpoch++;
         current.covers.clear();
         current.coverBytes = 0;
         if (oldScope !== cacheScope(current.details)) clearNasCache(oldScope);
@@ -318,6 +322,7 @@ function poll(current: NasSession): void {
       if (current !== session || current.window.isDestroyed()) return true;
       emit(current, data.events);
       const previous = current.revisions;
+      if (data.instance !== previous.instance) current.validateCoversAfter = Date.now();
       const changed = data.instance !== previous.instance || data.catalogGeneration !== previous.catalogGeneration ||
         data.generation !== previous.generation;
       current.revisions = { instance: data.instance, catalogGeneration: data.catalogGeneration, generation: data.generation };
@@ -335,7 +340,6 @@ function poll(current: NasSession): void {
         current.cacheEpoch++;
         current.needsRefresh = false;
         current.books.clear();
-        for (const cover of current.covers.values()) cover.checkedAt = 0;
         current.window.send("nas:refreshRequired");
         confirmed(current, true);
       }
@@ -345,7 +349,7 @@ function poll(current: NasSession): void {
       return false;
     } finally { sendStatus(current); }
   }, interval);
-  const focus = () => { void refreshNas(current); };
+  const focus = () => { void current.poller?.trigger(); };
   const reschedule = () => current.poller?.reschedule();
   browser?.on("focus", focus);
   browser?.on("blur", reschedule).on("minimize", reschedule).on("restore", reschedule)
@@ -418,9 +422,9 @@ async function authenticateNas(origin: string, username: string, password: strin
 function makeSession(window: WebContents, details: NasConnection, controller: AbortController, token: string,
   revisions: Revisions): NasSession {
   return { origin: details.address, token, controller, details, window, books: new Map(), online: !!token, syncing: false, synced: false,
-    covering: false, needsRefresh: true, covers: new Map(), coverRequests: new Map(), coverBytes: 0, revisions,
+    covering: false, needsRefresh: !token, covers: new Map(), coverRequests: new Map(), coverBytes: 0, revisions,
     activity: { confirmedAt: readNasConfirmation(cacheScope(details)) },
-    pending: new Set(), writing: 0, cacheEpoch: 0 };
+    pending: new Set(), writing: 0, cacheEpoch: 0, coverEpoch: 0, validateCoversAfter: 0 };
 }
 
 async function connectNas(window: WebContents, origin: string, username: string, password: string): Promise<NasConnection> {
@@ -735,6 +739,7 @@ export function registerNasIpc(ownsWindow: (event: IpcMainInvokeEvent) => boolea
     if (!current) throw new NasFailure("auth", "请先登录 NAS");
     current.cacheEpoch++;
     if (!clearNasCache(cacheScope(current.details))) throw new NasFailure("request", "无法清理缓存，请稍后重试");
+    current.coverEpoch++;
     current.covers.clear();
     current.coverBytes = 0;
     return true as const;
@@ -873,7 +878,8 @@ export async function nasSessionRequest<T>(pathname: string, data?: unknown): Pr
   } finally { sendStatus(current); }
 }
 
-const COVER_CACHE_LIMIT = 32 * 1024 * 1024;
+const COVER_CACHE_LIMIT = 64 * 1024 * 1024;
+const COVER_BACKGROUND_LIMIT = 4;
 
 function rememberCover(current: NasSession, id: string, cover: CachedCover): void {
   const previous = current.covers.get(id);
@@ -938,37 +944,38 @@ function coverFromDisk(scope: string, id: string): CachedCover | undefined {
   const cut = file.indexOf(10);
   if (cut < 0 || cut > 2048 || cut === file.length - 1) return;
   try {
-    const { type, etag, version } = JSON.parse(file.subarray(0, cut).toString("utf8"));
+    const { type, etag, version, checkedAt } = JSON.parse(file.subarray(0, cut).toString("utf8"));
     if (!/^image\/(png|jpeg|gif|webp|bmp)$/.test(type) || typeof version !== "string") return;
     return { bytes: new Uint8Array(file.subarray(cut + 1)), type, version,
-      etag: typeof etag === "string" && /^[\x20-\x7e]{1,512}$/.test(etag) ? etag : undefined, checkedAt: 0 };
+      etag: typeof etag === "string" && /^[\x20-\x7e]{1,512}$/.test(etag) ? etag : undefined,
+      checkedAt: Number.isFinite(checkedAt) && checkedAt <= Date.now() ? checkedAt : 0 };
   } catch {
     return;
   }
 }
 
-export async function fetchNasCover(id: string, version = ""): Promise<Response> {
+export async function fetchNasCover(id: string, version = "", retry = false): Promise<Response> {
   const current = session;
   if (!current || !/^[A-Za-z0-9_-]{1,340}$/.test(id)) return new Response(null, { status: 404 });
   const scope = cacheScope(current.details);
   const cached = current.covers.get(id) ?? coverFromDisk(scope, id);
-  const offlineResponse = () => cached && (!version || cached.version === version)
-    ? coverResponse(cached) : new Response(null, { status: 404 });
-  if (!current.online) return offlineResponse();
-  const ageLimit = version && version !== "0" ? 5 * 60_000 : 15_000;
-  if (current.online && cached?.version === version && Date.now() - cached.checkedAt < ageLimit) {
-    rememberCover(current, id, cached);
-    return coverResponse(cached);
+  const matching = cached && (!version || cached.version === version) ? cached : undefined;
+  if (matching) rememberCover(current, id, matching);
+  if (!current.online) return matching ? coverResponse(matching) : new Response(null, { status: 404 });
+
+  const deadline = Math.max(current.validateCoversAfter, Date.now() - (version && version !== "0" ? 5 * 60_000 : 15_000));
+  if (!retry && matching && (matching.checkedAt >= deadline || current.coverRequests.size >= COVER_BACKGROUND_LIMIT)) {
+    return coverResponse(matching);
   }
-  const key = id + ":" + version;
+  const epoch = current.coverEpoch;
+  const key = `${epoch}:${id}:${version}`;
   let request = current.coverRequests.get(key);
   if (!request) {
-    const epoch = current.cacheEpoch;
     request = loadCover(current, id, version, cached).then((cover) => {
-      if (cover && current === session && current.cacheEpoch === epoch) {
+      if (cover && current === session && current.coverEpoch === epoch) {
         rememberCover(current, id, cover);
         if (cover.bytes !== cached?.bytes || cover.version !== cached.version) {
-          const header = Buffer.from(JSON.stringify({ type: cover.type, version, etag: cover.etag }) + "\n");
+          const header = Buffer.from(JSON.stringify({ type: cover.type, version, etag: cover.etag, checkedAt: cover.checkedAt }) + "\n");
           writeNasCoverBytes(scope, id, Buffer.concat([header, cover.bytes]));
         }
       }
@@ -976,15 +983,16 @@ export async function fetchNasCover(id: string, version = ""): Promise<Response>
     }).finally(() => current.coverRequests.delete(key));
     current.coverRequests.set(key, request);
   }
+  if (!retry && matching) {
+    void request.catch(() => undefined);
+    return coverResponse(matching);
+  }
   try {
     const cover = await request;
-    return cover && current === session ? coverResponse(cover) : new Response(null, { status: 404 });
-  } catch (error) {
-    if (current === session && !(error instanceof NasFailure)) {
-      offline(current);
-      sendStatus(current);
-      return offlineResponse();
-    }
-    return new Response(null, { status: 502 });
+    return cover && current === session && current.coverEpoch === epoch
+      ? coverResponse(cover) : new Response(null, { status: 404 });
+  } catch {
+    return matching && current === session && current.coverEpoch === epoch
+      ? coverResponse(matching) : new Response(null, { status: 502 });
   }
 }

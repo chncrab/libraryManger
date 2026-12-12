@@ -1,15 +1,17 @@
-import { useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from "react";
-import { createPortal } from "react-dom";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MutableRefObject } from "react";
 import api, { coverUrl } from "../api";
 import type { BookPatch, BookRow, CatNode, FieldDef } from "../../shared/types";
 import { gradeIcon } from "./GridView";
-import { FieldCell, FieldEditor, patchOf, valuesOf } from "./FieldRenderer";
+import { FieldCell, FieldEditor, patchOf, valuesOf, valuesText } from "./FieldRenderer";
 import CoverSearch from "./CoverSearch";
 import CoverViewer from "./CoverViewer";
 import Confirm from "./Confirm";
 import CategoryTagDialog from "./CategoryTagDialog";
 import CtxMenu from "./CtxMenu";
-import { useFieldOrder } from "./useFieldOrder";
+import { normalizeFieldOrder } from "./useFieldOrder";
+import { CatalogCover, useCoverTint, type CatalogAppearance } from "./CatalogAppearance";
+import { DetailCategories, InventoryRail } from "./DetailCatalogControls";
+import { loadJson, saveJson } from "../store";
 import ReadingHistory from "./ReadingHistory";
 import AuthorWorks from "./AuthorWorks";
 import { setNasDraftDirty } from "../nas/drafts";
@@ -23,7 +25,13 @@ export interface DetailReturnView {
 
 interface Props {
   id: string | null;
-  flushRef: MutableRefObject<(() => boolean | Promise<boolean>) | undefined>;
+  flushRef: MutableRefObject<((closing?: boolean) => boolean | Promise<boolean>) | undefined>;
+  appearance: CatalogAppearance;
+  scope: string;
+  modern: boolean;
+  canPin?: boolean;
+  bookPosition?: { index: number; total: number; onMove: (dir: -1 | 1) => void };
+  onReading?: (id: string, action: "wish" | "start" | "finish" | "unread" | "set-wish") => Promise<boolean>;
   /** 字段定义，详情里的每一行都由它生成 */
   fields: FieldDef[];
   cats: CatNode[];
@@ -36,7 +44,8 @@ interface Props {
   readingFeatures?: boolean;
   canRecordReading?: boolean;
   onPickAuthorBook?: (id: string, from: DetailReturnView) => void;
-  onBack?: () => void;
+  onBack?: (view: DetailReturnView) => void;
+  onForward?: (view: DetailReturnView) => void;
   returnView?: DetailReturnView;
   refresh?: number;
   saveNasBook?: (book: BookRow, patch: BookPatch) => Promise<BookRow | null>;
@@ -50,12 +59,43 @@ interface Loaded {
 
 /* 详情是右侧抽屉，点外侧遮罩或按 Esc 收起，和 demo 一致；字段全部可直接改，改完自动落库 */
 export default function DetailPanel({ id, fields, cats, flushRef, onClose, onSaved, canMaintain = true, canManageLibrary = true,
-  canEditField, offline, refresh, saveNasBook, readingFeatures, canRecordReading, onPickAuthorBook, onBack, returnView }: Props) {
+  canEditField, offline, refresh, saveNasBook, readingFeatures, canRecordReading, onPickAuthorBook, onBack, onForward, returnView,
+  appearance, scope, modern, canPin, bookPosition, onReading }: Props) {
   const [data, setData] = useState<Loaded | null>(null);
   const [loadError, setLoadError] = useState("");
   /* 大图开着的时候，Esc 先收大图，别把整个抽屉一起收掉 */
   const [coverOpen, setCoverOpen] = useState(false);
   const [revTick, setRevTick] = useState(0);
+  const [layouts, setLayouts] = useState(() => loadJson<Record<string, DetailLayout>>("detailLayouts", {}));
+  const layout = layouts[scope] || {};
+  const [screen, setScreen] = useState(() => window.innerWidth);
+  const [dragWidth, setDragWidth] = useState<number>();
+  const pendingTags = useRef(new Map<string, { book: BookRow; names: Set<string> }>());
+  const pendingTagMarker = useRef({});
+  const [, setTagTick] = useState(0);
+  const width = Math.min(Math.max(300, screen * .92), Math.max(320, dragWidth ?? layout.width ?? 460));
+  const pinned = !!(canPin && layout.pinned && screen - width > 355);
+  function saveLayout(next: DetailLayout) {
+    const updated = { ...layouts, [scope]: next };
+    setLayouts(updated);
+    saveJson("detailLayouts", updated);
+  }
+  function markTags(book: BookRow, names: Set<string>) {
+    if (names.size) pendingTags.current.set(book.id, { book, names });
+    else pendingTags.current.delete(book.id);
+    if (saveNasBook) setNasDraftDirty(pendingTagMarker.current, pendingTags.current.size > 0);
+    setTagTick(n => n + 1);
+  }
+  useEffect(() => {
+    const onResize = () => setScreen(window.innerWidth);
+    window.addEventListener("resize", onResize);
+    const marker = pendingTagMarker.current;
+    return () => { window.removeEventListener("resize", onResize); setNasDraftDirty(marker, false); };
+  }, []);
+  useEffect(() => {
+    document.documentElement.style.setProperty("--catalog-detail-width", width + "px");
+    return () => { document.documentElement.style.removeProperty("--catalog-detail-width"); };
+  }, [width]);
 
   useEffect(() => {
     setCoverOpen(false);
@@ -85,21 +125,50 @@ export default function DetailPanel({ id, fields, cats, flushRef, onClose, onSav
     if (!id) return;
     const onKey = (e: KeyboardEvent) => {
       /* 正在输入框里按 Esc 是取消输入，不该把抽屉关掉 */
-      const t = e.target as HTMLElement | null;
+      const t = e.target instanceof HTMLElement ? e.target : null;
       if (t && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.closest("dialog[open]"))) return;
+      if (e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey || e.isComposing ||
+          t?.closest("[contenteditable=true],.ctx,.mp-pop,[role=menu]") || document.querySelector(".ctx, dialog[open]")) return;
       if (e.key === "Escape" && !coverOpen) onClose();
+      if (!coverOpen && bookPosition && (e.key === "ArrowLeft" || e.key === "ArrowRight") &&
+          (e.target === document.body || t?.closest(".catalog-detail"))) {
+        e.preventDefault();
+        bookPosition.onMove(e.key === "ArrowLeft" ? -1 : 1);
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [id, onClose, coverOpen]);
+  }, [id, onClose, coverOpen, bookPosition]);
+
+  useEffect(() => {
+    if (!pinned || !id) return;
+    const outside = (event: MouseEvent) => {
+      const target = event.target;
+      if (!(target instanceof Element) || !target.closest(".app .body") ||
+          target.closest(".drawer,button,input,textarea,select,.card,td,[role=dialog]")) return;
+      void flushRef.current?.();
+    };
+    document.addEventListener("click", outside);
+    return () => document.removeEventListener("click", outside);
+  }, [pinned, id, flushRef]);
 
   const matchingData = data?.book.id === id ? data : null;
   const open = !!id;
 
   return (
     <>
-      <div className={"mask drawer-mask" + (open ? " on" : "")} onClick={onClose} />
-      <aside className={"drawer" + (open ? " on" : "")} aria-hidden={!open}>
+      <div className={"mask drawer-mask" + (open && !pinned ? " on" : "")} onClick={onClose} />
+      <aside className={"drawer catalog-detail" + (open ? " on" : "") + (pinned ? " pinned" : "")} aria-hidden={!open}>
+        {open && <div className="catalog-detail-resize" role="separator" aria-label="调整详情宽度" aria-orientation="vertical"
+          tabIndex={0} onPointerDown={e => { e.currentTarget.setPointerCapture(e.pointerId); }}
+          onPointerMove={e => { if (e.currentTarget.hasPointerCapture(e.pointerId)) setDragWidth(window.innerWidth - e.clientX); }}
+          onPointerUp={() => { saveLayout({ ...layout, width }); setDragWidth(undefined); }}
+          onPointerCancel={() => setDragWidth(undefined)}
+          onKeyDown={e => {
+            if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+            e.preventDefault();
+            saveLayout({ ...layout, width: Math.max(320, Math.min(screen * .92, width + (e.key === "ArrowLeft" ? 16 : -16))) });
+          }} />}
         {matchingData ? (
           <Body
             key={matchingData.book.id}
@@ -119,6 +188,18 @@ export default function DetailPanel({ id, fields, cats, flushRef, onClose, onSav
             canRecordReading={canRecordReading}
             onPickAuthorBook={onPickAuthorBook}
             onBack={onBack}
+            onForward={onForward}
+            appearance={appearance}
+            scope={scope}
+            modern={modern}
+            layout={layout}
+            saveLayout={saveLayout}
+            pinned={pinned}
+            onPin={canPin ? () => saveLayout({ ...layout, pinned: !layout.pinned }) : undefined}
+            bookPosition={bookPosition}
+            onReading={onReading}
+            pendingTags={pendingTags.current}
+            onMarkTags={markTags}
             returnView={returnView}
             refresh={refresh}
             saveNasBook={saveNasBook}
@@ -127,7 +208,7 @@ export default function DetailPanel({ id, fields, cats, flushRef, onClose, onSav
         ) : id ? <div className="dwrap">
           <div className="dh">
             <h2>书目详情</h2>
-            {onBack ? <button type="button" className="xbtn" onClick={onBack} aria-label="返回">←</button> : null}
+            {onBack ? <button type="button" className="xbtn" onClick={() => onBack({ author: "", historyOpen: false, scrollTop: 0 })} aria-label="返回">←</button> : null}
             <button type="button" className="xbtn" onClick={onClose} aria-label="关闭">×</button>
           </div>
           <div className="db" role="status">{loadError || "正在读取书目…"}</div>
@@ -136,6 +217,16 @@ export default function DetailPanel({ id, fields, cats, flushRef, onClose, onSav
     </>
   );
 }
+
+interface DetailLayout {
+  width?: number;
+  pinned?: boolean;
+  order?: string[];
+  groups?: Record<string, string>;
+  sections?: Record<string, boolean>;
+}
+
+const editableFieldGroups = ["publication", "basic", "history"];
 
 function Body({
   data,
@@ -155,6 +246,7 @@ function Body({
   canRecordReading,
   onPickAuthorBook,
   onBack,
+  onForward, appearance, scope, modern, layout, saveLayout, pinned, onPin, bookPosition, onReading, pendingTags, onMarkTags,
   returnView,
   refresh,
   saveNasBook
@@ -176,6 +268,18 @@ function Body({
   canRecordReading?: boolean;
   onPickAuthorBook?: Props["onPickAuthorBook"];
   onBack?: Props["onBack"];
+  onForward?: Props["onForward"];
+  appearance: CatalogAppearance;
+  scope: string;
+  modern: boolean;
+  layout: DetailLayout;
+  saveLayout: (layout: DetailLayout) => void;
+  pinned: boolean;
+  onPin?: () => void;
+  bookPosition?: Props["bookPosition"];
+  onReading?: Props["onReading"];
+  pendingTags: Map<string, { book: BookRow; names: Set<string> }>;
+  onMarkTags: (book: BookRow, names: Set<string>) => void;
   returnView?: DetailReturnView;
   refresh?: number;
   saveNasBook?: Props["saveNasBook"];
@@ -188,6 +292,28 @@ function Body({
     ...data.book, ...pending, seriesOriginal: Object.hasOwn(pending, "seriesOriginal") ? pending.seriesOriginal || "" : data.book.seriesOriginal,
     custom: { ...data.book.custom, ...pending.custom }
   } : data.book;
+  const coverTone = useCoverTint(b, appearance.tint, scope);
+  const settingsRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const root = settingsRef.current?.closest<HTMLElement>(".drawer");
+    if (!root) return;
+    const theme = document.documentElement;
+    const syncColors = () => {
+      const style = getComputedStyle(theme);
+      const variables = { "--detail-base": "--surface-raised", "--detail-bg2": "--bg2", "--detail-bg3": "--bg3",
+        "--detail-line": "--line", "--detail-line2": "--line2" };
+      for (const [key, original] of Object.entries(variables)) root.style.setProperty(key, style.getPropertyValue(original));
+    };
+    syncColors();
+    const observer = new MutationObserver(syncColors);
+    observer.observe(theme, { attributes: true, attributeFilter: ["data-theme", "style"] });
+    root.dataset.coverTint = coverTone.tone ? appearance.tint : "off";
+    if (coverTone.tone) root.style.setProperty("--cover-tone", coverTone.tone);
+    else root.style.removeProperty("--cover-tone");
+    return () => { observer.disconnect(); delete root.dataset.coverTint; root.style.removeProperty("--cover-tone"); };
+  }, [coverTone.tone, appearance.tint]);
+  const [editingKey, setEditingKey] = useState<string>();
+  const [showEmpty, setShowEmpty] = useState<string[]>([]);
   const [focusedEdit, setFocusedEdit] = useState<string>();
   const [editingTag, setEditingTag] = useState<CatNode | null>(null);
   const [msg, setMsg] = useState("");
@@ -199,7 +325,7 @@ function Body({
   const msgTimer = useRef<number>(0);
   const scrollBody = useRef<HTMLDivElement>(null);
   const restored = useRef(false);
-  const [historyOpen, setHistoryOpen] = useState(returnView?.historyOpen ?? false);
+  const [historyOpen, setHistoryOpen] = useState(returnView?.historyOpen ?? layout.sections?.readingAxis ?? true);
 
   const flash = (t: string) => {
     setMsg(t);
@@ -219,21 +345,49 @@ function Body({
     if (saveNasBook) setNasDraftDirty(buffered, true);
   };
 
-  function flush(): boolean | Promise<boolean> {
-    if (saving.current) return saving.current;
+  function flush(closing = false): boolean | Promise<boolean> {
+    if (saving.current) return closing ? saving.current.then(ok => ok && flush(true)) : saving.current;
     const active = document.activeElement;
     if (active instanceof HTMLElement && scrollBody.current?.contains(active)) active.blur();
     const entry = buffered.current;
-    if (!entry) return true;
+    const removal = closing ? pendingTags.get(b.id) : undefined;
+    if (!entry && (!closing || !pendingTags.size)) return true;
     setBusy(true);
     saving.current = (async () => {
       try {
-        const book = await (saveNasBook ? saveNasBook(entry.original, entry.patch) : api.updateBook(entry.original.id, entry.patch));
-        if (!book && !saveNasBook) { flash("保存失败，当前输入已保留"); return false; }
-        buffered.current = undefined;
-        setPending(undefined);
-        if (saveNasBook) setNasDraftDirty(buffered, false);
-        if (book) { onPatched(book); if (!saveNasBook) onSaved(); flash("已保存"); }
+        if (entry || removal) {
+          const expected = entry?.original ?? removal!.book;
+          const patch = { ...entry?.patch };
+          if (removal) {
+            patch.categories = (patch.categories || expected.categories).filter(name => !removal.names.has(name));
+            const create = patch.catalogTags?.create?.filter(item => patch.categories!.includes(item.name));
+            if (modern) patch.catalogTags = { create, prune: [...removal.names] };
+          }
+          const book = await (saveNasBook ? saveNasBook(expected, patch) : api.updateBook(expected.id, patch));
+          if (!book && !saveNasBook) { flash("保存失败，当前输入已保留"); return false; }
+          buffered.current = undefined;
+          setPending(undefined);
+          if (saveNasBook) setNasDraftDirty(buffered, false);
+          if (removal) onMarkTags(expected, new Set());
+          if (!book) { flash("请核对未保存的 NAS 草稿"); return false; }
+          onPatched(book);
+          if (!saveNasBook) onSaved();
+          if (pendingTags.has(b.id)) onMarkTags(book, pendingTags.get(b.id)!.names);
+        }
+        if (closing) {
+          for (const { book, names } of [...pendingTags.values()]) {
+            const patch: BookPatch = { categories: book.categories.filter(name => !names.has(name)) };
+            if (modern) patch.catalogTags = { prune: [...names] };
+            const saved = await (saveNasBook ? saveNasBook(book, patch) : api.updateBook(book.id, patch));
+            if (saved || saveNasBook) onMarkTags(book, new Set());
+            if (!saved) {
+              flash(saveNasBook ? "请核对未保存的 NAS 草稿" : "《" + book.title + "》的标签移除未能保存");
+              return false;
+            }
+            if (!saveNasBook) onSaved();
+          }
+        }
+        flash("已保存");
         return true;
       } catch (error) {
         flash(error instanceof Error ? error.message : "保存失败，当前输入已保留");
@@ -282,9 +436,31 @@ function Body({
 
   const usable = fields.filter((field) => !field.deletedAt && field.builtin !== 3 && (field.patchKey !== "wishDay" || readingFeatures));
   const byKey = new Map(usable.map((field) => [field.key, field]));
-  const keys = usable.flatMap((field) => field.key === "series"
-    ? [field.key, "series-original"] : [field.key]);
-  const { order, move } = useFieldOrder("detailFieldOrder", keys);
+  const keys = usable.filter(field => !["categories", "states", "ebookState"].includes(field.patchKey))
+    .flatMap(field => field.key === "series" ? [field.key, "series-original"] : [field.key]);
+  const order = normalizeFieldOrder(keys, layout.order ?? loadJson<string[]>("detailFieldOrder", []));
+  function sectionOf(key: string): string {
+    const savedGroup = layout.groups?.[key];
+    if (savedGroup && editableFieldGroups.includes(savedGroup)) return savedGroup;
+    const patchKey = byKey.get(key)?.patchKey;
+    if (key === "series-original" || ["seriesName", "seriesIndex", "publishYear", "publishDate", "country"].includes(patchKey || "")) return "publication";
+    if (["isRead", "isReading", "wishDay", "readStart", "readDate", "rating"].includes(patchKey || "")) return "history";
+    return "basic";
+  }
+  function move(source: string, target: string) {
+    const next = order.filter(key => key !== source);
+    next.splice(order.indexOf(target), 0, source);
+    saveLayout({ ...layout, order: next, groups: { ...layout.groups, [source]: sectionOf(target) } });
+  }
+  function moveToGroup(key: string, group: string) {
+    saveLayout({ ...layout, order, groups: { ...layout.groups, [key]: group } });
+  }
+  useLayoutEffect(() => {
+    if (!editingKey) return;
+    const field = [...(scrollBody.current?.querySelectorAll<HTMLElement>("[data-field-key]") || [])].find(node => node.dataset.fieldKey === editingKey);
+    const input = field?.querySelector<HTMLElement>("input, textarea, select, .mp-show, button:not(.catalog-field-display)");
+    input?.focus();
+  }, [editingKey]);
 
   const editor = (f: FieldDef) => (
     <FieldEditor
@@ -294,6 +470,7 @@ function Body({
       bookId={b.id}
       nasBook={saveNasBook ? data.book : undefined}
       deferred
+      autoOpen={f.type === "select" || f.type === "multiselect"}
       pickAll={f.patchKey === "categories" ? cats : undefined}
       onCommit={(v, expected) => stage(patchOf(f, v), expected)}
     />
@@ -303,6 +480,13 @@ function Body({
     const field = byKey.get(key);
     const preserveEditor = offline && focusedEdit === key;
     const body = () => {
+      if (editingKey !== key) {
+        const value = field ? valuesText(field, b) : b.seriesOriginal;
+        const editable = field ? (!canEditField || canEditField(field)) : canMaintain;
+        return editable ? <button type="button" className="catalog-field-display"
+          aria-label={"编辑 " + (field?.label || "系列原名")} onClick={() => setEditingKey(key)}>
+          {value === "—" || !value ? "点击填写" : value}</button> : <span>{value || "—"}</span>;
+      }
       if (!field) return canMaintain || preserveEditor ? <SeriesNameField book={b} original={data.book} onPatched={onPatched} onSaved={onSaved} flash={flash}
         stage={stage} flush={flush} /> :
         <span>{b.seriesOriginal || "—"}</span>;
@@ -346,9 +530,29 @@ function Body({
         <span className="ctl" onFocusCapture={(event) => {
           if (event.target instanceof Element && event.target.matches("input, textarea, [contenteditable=true]")) setFocusedEdit(key);
         }} onBlurCapture={(event) => {
-          if (!event.currentTarget.contains(event.relatedTarget)) setFocusedEdit((current) => current === key ? undefined : current);
+          if (!event.currentTarget.contains(event.relatedTarget)) {
+            setFocusedEdit(current => current === key ? undefined : current);
+            if (field && ["text", "longtext", "date", "number", "rating"].includes(field.type)) {
+              setEditingKey(current => current === key ? undefined : current);
+            }
+          }
         }}>{body()}</span>
-        <span className="detail-grip" draggable aria-hidden="true" title="拖动调整位置"
+        <span className="detail-grip" draggable role="button" tabIndex={0} aria-label="调整字段顺序" title="拖动调整位置。Alt 加上下键排序，Alt 加左右键移动分组。"
+          onKeyDown={event => {
+            if (!event.altKey) return;
+            const direction = event.key === "ArrowUp" ? -1 : event.key === "ArrowDown" ? 1 : 0;
+            if (direction) {
+              event.preventDefault();
+              const peers = order.filter(item => sectionOf(item) === sectionOf(key));
+              const target = peers[peers.indexOf(key) + direction];
+              if (target) move(key, target);
+            }
+            if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+              event.preventDefault();
+              const target = editableFieldGroups[editableFieldGroups.indexOf(sectionOf(key)) + (event.key === "ArrowLeft" ? -1 : 1)];
+              if (target) moveToGroup(key, target);
+            }
+          }}
           onDragStart={(event) => {
             dragField.current = key;
             event.dataTransfer.effectAllowed = "move";
@@ -363,17 +567,69 @@ function Body({
     );
   };
 
+  const returnHere = (author = returnView?.author || b.authors[0] || ""): DetailReturnView =>
+    ({ author, historyOpen, scrollTop: scrollBody.current?.scrollTop ?? 0 });
+  const reading = b.isReading ? b.rereading ? "重读中" : "在读" : b.isRead ? "已读" : b.wishDay != null ? "想读" : "未读";
+  const removing = pendingTags.get(b.id)?.names ?? new Set<string>();
+  const fieldGroup = (group: string) => {
+    const list = order.filter((key) => sectionOf(key) === group && (key !== "series-original" || b.seriesId));
+    const isEmpty = (key: string) => {
+      const field = byKey.get(key);
+      if (!field) return !b.seriesOriginal;
+      if (field.type === "switch") return false;
+      if (field.patchKey === "wishDay" || field.patchKey === "readStart" || field.patchKey === "readDate") return false;
+      return !valuesOf(field, b).some(Boolean);
+    };
+    const hidden = list.filter(key => isEmpty(key) && key !== editingKey);
+    return <>
+      <div className="kv edit">{list.filter(key => showEmpty.includes(group) || !hidden.includes(key)).map(row)}</div>
+      {hidden.length ? <button type="button" className="mini xs" onClick={() =>
+        setShowEmpty(values => values.includes(group) ? values.filter(key => key !== group) : [...values, group])}>
+        {showEmpty.includes(group) ? "隐藏空字段" : "显示空字段 · " + hidden.length}</button> : null}
+    </>;
+  };
+  const section = (id: string, title: string, hint: string, initial: boolean, content: React.ReactNode) => {
+    const expanded = layout.sections?.[id] ?? initial;
+    const receivesField = editableFieldGroups.includes(id);
+    return <section className="catalog-section" data-section={id} onDragOver={e => { if (receivesField && dragField.current) e.preventDefault(); }}
+      onDrop={e => {
+        const source = dragField.current;
+        if (!receivesField || !source || e.defaultPrevented) return;
+        e.preventDefault(); dragField.current = null; setOverField(null); moveToGroup(source, id);
+      }}>
+      <button type="button" className="catalog-section-heading" aria-label={hint ? `${title}，${hint}` : title} aria-expanded={expanded} onClick={() => {
+        const focused = document.activeElement;
+        if (focused instanceof HTMLElement && scrollBody.current?.contains(focused)) focused.blur();
+        saveLayout({ ...layout, sections: { ...layout.sections, [id]: !expanded } });
+      }}>
+        <span>{title}</span>{hint ? <small>{hint}</small> : null}<span className="catalog-arrow">{expanded ? "⌄" : "›"}</span>
+      </button>
+      {expanded ? content : null}
+    </section>;
+  };
+  async function change(id: string, action: "wish" | "start" | "finish" | "unread" | "set-wish") {
+    if (!onReading || !await flush()) return false;
+    if (!await onReading(id, action)) return false;
+    if (id === b.id) {
+      const next = await api.getBook(b.id);
+      if (next) onPatched(next.book);
+    }
+    return true;
+  }
+
   return (
-    <div className="dwrap">
+    <div className="dwrap" ref={settingsRef}>
       <div className="dh">
-        <h2>
-          {gradeIcon(b.reviewGrade)} {b.title}
-        </h2>
-        <span className="dstat" role="status">{busy ? "正在保存…" : msg || (pending ? "待保存" : "")}</span>
-        {onBack ? <button type="button" className="xbtn" onClick={onBack} title="返回上一条书目详情" aria-label="返回">←</button> : null}
-        <button className="xbtn" onClick={onClose} title="关闭（Esc）" aria-label="关闭">
-          ×
-        </button>
+        <h2>书目详情</h2>
+        {onBack ? <button type="button" className="xbtn" onClick={() => onBack(returnHere())} title="返回上一条书目详情" aria-label="返回">←</button> : null}
+        {onForward ? <button type="button" className="xbtn" onClick={() => onForward(returnHere())} title="前进到下一条书目详情" aria-label="前进">→</button> : null}
+        {bookPosition ? <>
+          <button type="button" className="mini xs" disabled={bookPosition.index < 1} onClick={() => bookPosition.onMove(-1)} aria-label="上一本">‹</button>
+          <small>{bookPosition.index + 1} / {bookPosition.total}</small>
+          <button type="button" className="mini xs" disabled={bookPosition.index + 1 >= bookPosition.total} onClick={() => bookPosition.onMove(1)} aria-label="下一本">›</button>
+        </> : null}
+        {onPin ? <button type="button" className="mini xs" aria-pressed={pinned} onClick={onPin}>{pinned ? "取消固定" : "固定"}</button> : null}
+        <button className="xbtn" onClick={onClose} title="关闭（Esc）" aria-label="关闭">×</button>
       </div>
       <div className="db" ref={scrollBody}>
         <div className="dtop">
@@ -381,33 +637,53 @@ function Body({
             event.preventDefault();
             setCoverMenu({ x: event.clientX, y: event.clientY });
           }}>
-            {b.cover ? (
-              <img
-                className="dc click"
-                src={coverUrl(b.cover, b.coverV)}
-                alt=""
-                title="点击看大图"
-                onClick={() => setCoverOpen(true)}
-              />
-            ) : (
-              <div className="dc empty">无封面</div>
-            )}
+            <CatalogCover book={b} variant={appearance.placeholder} className="dc" onZoom={b.cover ? () => setCoverOpen(true) : undefined} onTone={coverTone.onTone} />
           </div>
+          <div className="catalog-summary">
+            <h3>{gradeIcon(b.reviewGrade)} {b.title}</h3>
+            <p>{b.authors.join("、")}</p>
+            <p>{[b.country, b.publishYear, b.seriesIndex != null ? "卷 " + b.seriesIndex : ""].filter(Boolean).join(" · ")}</p>
+            <p>{reading}{b.rating != null && b.rating > 0 ? " · ★ " + b.rating.toFixed(1) : ""}</p>
+            {canRecordReading && onReading ? <div className="catalog-actions">
+              {readingFeatures ? <button type="button" className="mini" aria-pressed={b.wishDay != null} disabled={busy}
+                onClick={() => void change(b.id, "wish")}>{b.wishDay != null ? "已标想读" : "想读"}</button> : null}
+              <button type="button" className="mini primary" disabled={busy}
+                onClick={() => void change(b.id, b.isReading ? "finish" : "start")}>
+                {b.isReading ? "读完" : b.isRead ? "开始重读" : "开始阅读"}</button>
+            </div> : null}
+          </div>
+          <InventoryRail book={b} editable={canMaintain && !busy} onChange={states => stage({ states })} />
         </div>
 
-        <fieldset className="detail-fields" disabled={busy}><div className="kv edit">
-          {order.filter((key) => key !== "series-original" || b.seriesId).map(row)}
-        </div></fieldset>
+        <fieldset className="detail-fields" disabled={busy}>
+          {section("publication", "出版与系列", b.seriesName || "非系列书籍", false, fieldGroup("publication"))}
+          {section("tags", "分类与标签", "", true, <DetailCategories names={b.categories} cats={cats}
+            created={pending?.catalogTags?.create || []} removing={removing} editable={canMaintain} canCreate={canManageLibrary && modern}
+            onAdd={(name, create) => stage({ categories: [...new Set([...b.categories, name])],
+              ...(create ? { catalogTags: { create: [...(pending?.catalogTags?.create || []), create] } } : {}) })}
+            onRemove={name => {
+              const next = new Set(removing);
+              if (next.has(name)) next.delete(name); else next.add(name);
+              onMarkTags(pendingTags.get(b.id)?.book || data.book, next);
+            }} />)}
+          {section("basic", "基本信息", "", true, fieldGroup("basic"))}
+          {section("history", "阅读字段", "", false, fieldGroup("history"))}
+          {order.some((key, i) => key !== keys[i]) || Object.keys(layout.groups || {}).length > 0 ?
+            <button type="button" className="mini xs" onClick={() => saveLayout({ ...layout, order: keys, groups: {} })}>恢复默认字段布局</button> : null}
+        </fieldset>
 
         {readingFeatures ? <>
           <ReadingHistory bookId={b.id} editable={!!canRecordReading} nas={!!saveNasBook} refresh={refresh} beforeWrite={flush}
-            open={historyOpen} onToggle={() => setHistoryOpen(!historyOpen)} onSaved={() => {
-            void api.getBook(b.id).then((row) => { if (row) onPatched(row.book); }).catch(() => undefined);
-            onSaved();
+            wishDay={b.wishDay} onWishChange={day => stage({ wishDay: day })}
+            open={historyOpen} onToggle={() => { setHistoryOpen(!historyOpen); saveLayout({ ...layout, sections: { ...layout.sections, readingAxis: !historyOpen } }); }}
+            onSaved={() => {
+              void api.getBook(b.id).then((row) => { if (row) onPatched(row.book); }).catch(() => undefined);
+              onSaved();
           }} />
-          {onPickAuthorBook ? <AuthorWorks names={b.authors} currentBook={b.id} initialAuthor={returnView?.author}
-            ownershipOptions={usable.find((field) => field.patchKey === "states")?.options}
-            refresh={refresh} onPick={(id, author) => onPickAuthorBook(id, { author, historyOpen, scrollTop: scrollBody.current?.scrollTop ?? 0 })}
+          {onPickAuthorBook ? <AuthorWorks names={b.authors} currentBook={b.id} seriesId={b.seriesId} seriesName={b.seriesName}
+            initialAuthor={returnView?.author} ownershipOptions={usable.find((field) => field.patchKey === "states")?.options}
+            refresh={refresh} onPick={(id, author) => onPickAuthorBook(id, returnHere(author))}
+            onStatus={canRecordReading ? change : undefined}
             onReady={() => {
               if (!returnView || restored.current || !scrollBody.current) return;
               scrollBody.current.scrollTop = returnView.scrollTop;
@@ -415,15 +691,19 @@ function Body({
             }} /> : null}
         </> : null}
 
-        {data.review && data.review.md ? (
-          <>
-            <h4 className="dsec">书评</h4>
-            <div className="review">{data.review.md}</div>
-          </>
-        ) : null}
+        {data.review?.md ? section("review", "我的书评", "", false, <div className="review">{data.review.md}</div>) : null}
+      </div>
+      <div className="catalog-detail-footer" role="status">
+        {busy ? "正在保存…" : msg || (pending ? Object.keys(pending).length + " 项待保存" : "已保存")}
+        {pendingTags.size ? <span>· 关闭侧栏时移除划线标签</span> : null}
+        {pending || removing.size ? <button type="button" className="mini xs" disabled={busy} onClick={() => {
+          buffered.current = undefined; setPending(undefined); setEditingKey(undefined);
+          if (saveNasBook) setNasDraftDirty(buffered, false);
+          onMarkTags(b, new Set()); flash("已放弃本次修改");
+        }}>放弃本次修改</button> : null}
       </div>
 
-      {coverMenu ? createPortal(
+      {coverMenu ? (
         <CtxMenu
           {...coverMenu}
           items={[
@@ -437,7 +717,7 @@ function Body({
             if (key === "remove") setAskCover(true);
           }}
           onClose={() => setCoverMenu(null)}
-        />, document.body
+        />
       ) : null}
 
       {editingTag && canManageLibrary ? (
