@@ -10,16 +10,16 @@
       }
     },
     "development": {
-      "version": "0.3.15-dev.1",
+      "version": "0.3.16-dev.1",
       "installer": {
-        "url": "https://github.com/chncrab/libraryManger/releases/download/v0.3.15-dev.1/booklib-0.3.15-dev.1-windows-x64-setup.exe",
-        "sha256": "254bbeb9a795f1dd77e982d4bcb25bf3794a91c3f83781640cae59a00bd6be50",
-        "size": 99136098
+        "url": "https://github.com/chncrab/libraryManger/releases/download/v0.3.16-dev.1/booklib-0.3.16-dev.1-windows-x64-setup.exe",
+        "sha256": "9d6acb11b8898e5c5fd25448e540323f94ce40fb76f7f2023d0dcdb14b16b1d3",
+        "size": 99152969
       },
       "portable": {
-        "url": "https://github.com/chncrab/libraryManger/releases/download/v0.3.15-dev.1/booklib-0.3.15-dev.1-windows-x64.zip",
-        "sha256": "99e3807dcae61d4c1ba0665ff4a24e2549c59fe60fd4726d39ecebe9026a7647",
-        "size": 131208102
+        "url": "https://github.com/chncrab/libraryManger/releases/download/v0.3.16-dev.1/booklib-0.3.16-dev.1-windows-x64.zip",
+        "sha256": "b8d9a7b7b7e069f5c3da14b71bbd79bb37227551940483dc8f52023094e7400c",
+        "size": 131227786
       }
     }
   },
