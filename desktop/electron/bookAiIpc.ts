@@ -146,15 +146,37 @@ export function registerBookAiIpc(window: () => BrowserWindow | null) {
       ? (settings.doubanIntervalSeconds - MIN_INTERVAL_SECONDS) * 1000 * (series ? 1 : 2)
       : 0;
     const deadline = AbortSignal.timeout(TASK_TIMEOUT + extraWait);
+    let outgoing = "";
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const send = (event: import("../shared/bookAi").BookAiOutputEvent) => {
+      const contents = window()?.webContents;
+      if (pending?.controller === controller && contents && !contents.isDestroyed()) contents.send("book-ai:output", id, event);
+    };
     try {
       return await fillBookAi(settings, keyFor(settings.baseUrl), {
         id, title, author: smallText(request?.author), categories: bookAiCategories(request?.categories), series
-      }, AbortSignal.any([controller.signal, deadline]));
+      }, AbortSignal.any([controller.signal, deadline]), fetch, (event) => {
+        if (event.type !== "text") {
+          clearTimeout(timer);
+          timer = undefined;
+          outgoing = "";
+          send(event);
+          return;
+        }
+        outgoing += event.text;
+        timer ??= setTimeout(() => {
+          send({ type: "text", text: outgoing });
+          outgoing = "";
+          timer = undefined;
+        }, 50);
+      });
     } catch (error) {
       if (deadline.aborted) throw new Error("模型或资料检索等待超时，请稍后重试");
       if (controller.signal.aborted) throw new Error("已取消 AI 补全");
       throw error;
     } finally {
+      clearTimeout(timer);
+      if (outgoing && !controller.signal.aborted) send({ type: "text", text: outgoing });
       if (pending?.controller === controller) pending = undefined;
     }
   });

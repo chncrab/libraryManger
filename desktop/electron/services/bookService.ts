@@ -16,6 +16,8 @@ const ORDER_COL: Record<string, string> = {
   rating: "b.rating",
   read: "b.read_date",
   reading: "b.is_reading",
+  wish: "(w.day IS NOT NULL)",
+  wishDate: "NULLIF(w.day, '')",
   readStart: "b.read_start",
   year: "b.publish_year",
   updated: "b.updated_at",
@@ -23,7 +25,7 @@ const ORDER_COL: Record<string, string> = {
     "CASE (SELECT r.grade FROM reviews r WHERE r.book_id = b.id AND r.deleted_at IS NULL) WHEN 'god' THEN 0 WHEN 'normal' THEN 1 WHEN 'bad' THEN 2 ELSE 3 END"
 };
 
-const NULL_LAST = new Set(["rating", "read", "readStart", "year", "index", "grade"]);
+const NULL_LAST = new Set(["rating", "read", "readStart", "wishDate", "year", "index", "grade"]);
 
 /** 自定义字段排序时用的表达式。值表按字段 id 取，id 来自库里不是用户输入 */
 function customOrderExpr(db: DB, key: string, dir: number): string {
@@ -56,6 +58,7 @@ const SELECT_ROW = `
 SELECT b.id, b.title, b.subtitle, b.original_title, b.original_subtitle, b.media_type,
        b.series_id, b.series_index, b.series_original_override, b.country, b.is_mystery, b.publish_date, b.publish_year,
        b.is_read, b.is_reading, b.read_start, b.read_date, b.rating, b.ebook_state, b.note, b.cover_file, b.updated_at,
+       w.day AS wish_day,
        s.name AS series_name, s.zh_name AS series_zh,
        (SELECT group_concat(name, '、') FROM (
           SELECT a.name FROM book_authors ba JOIN authors a ON a.id = ba.author_id
@@ -66,7 +69,8 @@ SELECT b.id, b.title, b.subtitle, b.original_title, b.original_subtitle, b.media
        (SELECT group_concat(bs.state, '、') FROM book_states bs WHERE bs.book_id = b.id) AS states_text,
        (SELECT r.grade FROM reviews r WHERE r.book_id = b.id AND r.deleted_at IS NULL) AS review_grade
 FROM books b
-LEFT JOIN series s ON s.id = b.series_id`;
+LEFT JOIN series s ON s.id = b.series_id
+LEFT JOIN visible_reading_wishes w ON w.book_id = b.id`;
 
 function splitList(v: unknown): string[] {
   return v ? String(v).split("、").filter(Boolean) : [];
@@ -92,6 +96,7 @@ function toRow(r: any): BookRow {
     publishYear: r.publish_year,
     isRead: !!r.is_read,
     isReading: !!r.is_reading,
+    wishDay: r.wish_day ?? null,
     readDate: r.read_date,
     readStart: r.read_start,
     rating: r.rating,

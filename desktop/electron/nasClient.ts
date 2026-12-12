@@ -61,6 +61,7 @@ const EVENT_NAMES = new Set(["library:reviews-changed", "reviews:saveState", "ca
 const CACHEABLE_COMMANDS = new Set([
   "books:list", "books:get", "books:facets", "books:countries", "series:avg", "series:list", "series:books", "series:review",
   "reviews:list", "reviews:read", "reviews:search", "reviews:fileName", "reviews:dirInfo", "read:timeline", "read:stats",
+  "series:readingOrder", "read:history", "read:recommendations", "read:annual", "authors:works",
   "data:info", "cats:tree", "fields:list", "views:list", "covers:thumb", "covers:detail", "covers:queue", "covers:batchState"
 ]);
 

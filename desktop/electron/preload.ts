@@ -82,8 +82,22 @@ const api: BooklibApi = {
   seriesBooks: (id: number) => ipcRenderer.invoke("series:books", id),
   seriesReview: (id: number) => ipcRenderer.invoke("series:review", id),
   seriesUpdate: (id: number, patch: SeriesPatch) => ipcRenderer.invoke("series:update", id, patch),
-  readTimeline: (media?: string) => ipcRenderer.invoke("read:timeline", media),
-  readStats: (media?: string) => ipcRenderer.invoke("read:stats", media),
+  readTimeline: (media, history) => ipcRenderer.invoke("read:timeline", ...(history ? [media, true] : [media])),
+  readStats: (media, history) => ipcRenderer.invoke("read:stats", ...(history ? [media, true] : [media])),
+  readingHistory: (id) => ipcRenderer.invoke("read:history", id),
+  startReadingEntry: (id, day) => ipcRenderer.invoke("read:startEntry", id, day),
+  saveReadingWish: (id, day) => ipcRenderer.invoke("read:saveWish", id, day),
+  saveReadingEntry: (id, entry, patch) => ipcRenderer.invoke("read:saveEntry", id, entry, patch),
+  deleteReadingReread: (id, entry, revision) => ipcRenderer.invoke("read:deleteReread", id, entry, revision),
+  readingRecommendations: () => ipcRenderer.invoke("read:recommendations"),
+  readingAnnual: () => ipcRenderer.invoke("read:annual"),
+  authorWorks: (author) => ipcRenderer.invoke("authors:works", author),
+  saveAuthorWish: (author, wish) => ipcRenderer.invoke("authors:saveWish", author, wish),
+  changeAuthorWish: (author, id, book) => ipcRenderer.invoke("authors:changeWish", author, id, book),
+  saveAuthorPick: (author, book, note) => ipcRenderer.invoke("authors:savePick", author, book, note),
+  seriesReadingOrder: (id) => ipcRenderer.invoke("series:readingOrder", id),
+  saveSeriesReadingOrder: (id, order, expected) => ipcRenderer.invoke("series:saveReadingOrder", id, order, expected),
+  saveAnnualPng: (year, bytes) => ipcRenderer.invoke("app:saveAnnualPng", year, bytes),
   reviews: () => ipcRenderer.invoke("reviews:list"),
   reviewFileName: (kind: string, id: number) => ipcRenderer.invoke("reviews:fileName", kind, id),
   setRead: (id: string, read: boolean) => ipcRenderer.invoke("books:setRead", id, read),
@@ -251,6 +265,11 @@ const bookAi: BookAiApi = {
   save: (settings, key) => ipcRenderer.invoke("book-ai:save", settings, key),
   test: (settings, key) => ipcRenderer.invoke("book-ai:test", settings, key),
   fill: (request) => ipcRenderer.invoke("book-ai:fill", request),
+  onOutput: (callback) => {
+    const listen: Parameters<typeof ipcRenderer.on>[1] = (_event, id, output) => callback(id, output);
+    ipcRenderer.on("book-ai:output", listen);
+    return () => { ipcRenderer.removeListener("book-ai:output", listen); };
+  },
   cancel: (id) => ipcRenderer.send("book-ai:cancel", id)
 };
 contextBridge.exposeInMainWorld("bookAi", bookAi);

@@ -1,0 +1,138 @@
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const require = createRequire(import.meta.url);
+const Database = require("better-sqlite3");
+const { MIGRATIONS } = require("../dist-electron/electron/db/schema.js");
+const { openLibraryDb } = require("../dist-electron/electron/db/index.js");
+const { readingFeatureCommands, readingWishDay } = require("../dist-electron/electron/services/readingFeatures.js");
+const { readTimeline, readStats } = require("../dist-electron/electron/services/readService.js");
+const { drawNextRecommendation, recommendBooks, summariseYear } = require("../dist-electron/shared/readingInsights.js");
+const { historyAxis } = require("../dist-electron/shared/readingFeatures.js");
+const { listBooks } = require("../dist-electron/electron/services/bookService.js");
+const { updateBook } = require("../dist-electron/electron/services/editService.js");
+const root = fs.realpathSync(fileURLToPath(new URL("../", import.meta.url)));
+const fixture = fs.mkdtempSync(path.join(root, ".smoke-v0315-reading-"));
+const file = path.join(fixture, "library.db");
+let db;
+
+try {
+  db = new Database(file);
+  db.exec("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)");
+  for (const migration of MIGRATIONS.filter((item) => item.version <= 14)) {
+    db.exec(migration.sql);
+    db.prepare("INSERT INTO schema_migrations VALUES (?, ?, '')").run(migration.version, migration.name);
+  }
+  db.exec(`INSERT INTO authors(id,name) VALUES (1,'合成作者');
+    INSERT INTO series(id,name,media_type) VALUES (1,'合成系列','小说');
+    INSERT INTO books(id,title,series_id,series_index,created_at,updated_at,read_start,read_date,is_read,rating,publish_date)
+      VALUES ('one','第一卷',1,1,'2020-01-01','2020-01-01','2025-12-30','2026-01-02',1,8.5,'2020-01-01'),
+             ('three','第三卷',1,3,'2021-01-01','2021-01-01','','',0,NULL,'2021-01-01'),
+             ('standalone','单册',NULL,NULL,'2019-01-01','2019-01-01','','',0,NULL,'');
+    INSERT INTO book_states VALUES ('one','实体书'),('three','实体书'),('standalone','电子书');
+    INSERT INTO book_authors (book_id,author_id) VALUES ('one',1),('three',1),('standalone',1);`);
+  db.close();
+  db = openLibraryDb(file);
+  let commands = readingFeatureCommands(() => db);
+  const order = commands["series:readingOrder"](1);
+  assert.deepEqual(order.readBookIds, ["one"]);
+  const first = commands["read:history"]("one")[0];
+  assert.equal(first.start, "2025-12-30");
+  assert.equal(first.end, "2026-01-02");
+  assert.equal(first.rating, 8.5);
+  const ids = ["a", "b", "c", "d"];
+  let round = { selectedId: ids[0], seen: [] };
+  const firstRound = [round.selectedId];
+  for (const sample of [0.9, 0.1, 0.6]) {
+    round = drawNextRecommendation(ids, round.selectedId, round.seen, () => sample);
+    firstRound.push(round.selectedId);
+  }
+  assert.deepEqual(firstRound, ["a", "d", "b", "c"]);
+  const secondRound = drawNextRecommendation(ids, round.selectedId, round.seen, () => 0.9);
+  assert.deepEqual(secondRound, { selectedId: "d", seen: ["d"] });
+  assert.equal(drawNextRecommendation(["c", "d"], secondRound.selectedId, secondRound.seen).selectedId, "c");
+  const axis = historyAxis([
+    first,
+    { ...first, id: -1, state: "reading", start: "2026-01-06", end: "" },
+    { ...first, id: -2, start: "2026-02-30", end: "" }
+  ], "2026-01-07");
+  assert.deepEqual([axis.first, axis.last], ["2025-12-30", "2026-01-07"]);
+  assert.deepEqual(axis.marks.map(({ left, width }) => [left, width]), [[0, 37.5], [87.5, 12.5]]);
+  assert.equal(historyAxis([{ ...first, start: "", end: "2026-01-02" }], "2026-01-07").marks[0].left, 50);
+  const before = recommendBooks(commands["read:recommendations"](), "series");
+  assert.equal(before.blocked[0].slot, 2);
+  assert.equal(before.choices.length, 0);
+  assert.equal(recommendBooks(commands["read:recommendations"](), "oldest").choices[0].book.id, "standalone");
+  assert.equal(recommendBooks(commands["read:recommendations"](), "standalone").choices[0].book.id, "standalone");
+  assert.equal(recommendBooks(commands["read:recommendations"](), "standalone", { media: "漫画" }).choices.length, 0);
+  assert.equal(commands["series:saveReadingOrder"](1, ["one", "three"], []).ok, true);
+  assert.equal(recommendBooks(commands["read:recommendations"](), "series").choices[0].book.id, "three");
+  assert.equal(commands["series:saveReadingOrder"](1, ["three", "one"], []).ok, false);
+
+  const started = commands["read:startEntry"]("one", "2026-01-02");
+  assert.equal(started.ok, true);
+  const active = started.value[0];
+  assert.notEqual(active.id, first.id);
+  assert.equal(commands["read:startEntry"]("one", "2026-01-02").value.length, 2);
+  const saved = commands["read:saveEntry"]("one", active.id, { ...active, state: "completed", end: "2026-01-02", rating: 9, note: "重读随记" });
+  assert.equal(saved.ok, true);
+  assert.equal(commands["read:saveEntry"]("one", active.id, active).ok, false);
+  db.prepare("UPDATE books SET rating=9.5 WHERE id='one'").run();
+  const updated = commands["read:history"]("one");
+  assert.equal(updated[0].rating, 9.5);
+  assert.equal(updated[0].note, "重读随记");
+  assert.equal(updated[1].rating, 8.5);
+  const annual = commands["read:annual"]();
+  const summary = summariseYear(annual.books, annual.readings, 2026);
+  assert.deepEqual([summary.bookCount, summary.times, summary.rereads], [1, 2, 1]);
+  assert.equal(readTimeline(db, "").length, 1);
+  assert.equal(readTimeline(db, "", "local").length, 2);
+  assert.equal(readStats(db, "", "local").total, 2);
+  assert.equal(commands["read:saveWish"]("three", "2026-02-30").ok, false);
+  assert.deepEqual(commands["read:saveWish"]("three", "2026-02-04"), { ok: true, value: "2026-02-04" });
+  assert.equal(readingWishDay(db, "three"), "2026-02-04");
+  assert.equal(readingWishDay(db, "three", "someone-else"), null);
+  const patched = updateBook(db, "three", { originalSubtitle: "原作副标题", subtitle: "副标题", wishDay: "2026-02-05" });
+  assert.deepEqual([patched.originalSubtitle, patched.subtitle, patched.wishDay], ["原作副标题", "副标题", "2026-02-05"]);
+  assert.equal(listBooks(db, { sorts: [{ key: "wishDate", dir: -1 }], limit: 20 }).rows[0].id, "three");
+  assert.ok(commands["read:saveWish"]("three", "2026-02-04").ok);
+  assert.equal(commands["authors:works"]("合成作者").books.find((book) => book.id === "one").readDay, "2026-01-02");
+  assert.equal(commands["authors:works"]("合成作者").books.find((book) => book.id === "three").wishDay, "2026-02-04");
+
+  const wished = commands["authors:saveWish"]("合成作者", { title: "想读第四卷", publication: "2027" });
+  assert.equal(wished.ok, true);
+  assert.equal(commands["authors:changeWish"]("合成作者", wished.value.wishes[0].id, "three").ok, true);
+  assert.equal(commands["authors:savePick"]("合成作者", "one", "从第一卷读起").ok, true);
+  db.close();
+  db = openLibraryDb(file);
+  commands = readingFeatureCommands(() => db);
+  assert.equal(commands["read:history"]("one").length, 2);
+  assert.equal(commands["authors:works"]("合成作者").wishes[0].bookId, "three");
+  assert.equal(commands["authors:works"]("合成作者").pick.note, "从第一卷读起");
+  assert.equal(readingWishDay(db, "three"), "2026-02-04");
+  assert.ok(commands["read:saveWish"]("three", null).ok);
+  assert.equal(readingWishDay(db, "three"), null);
+  const beforeDelete = commands["read:history"]("one");
+  assert.equal(commands["read:deleteReread"]("one", first.id, beforeDelete[1].revision).ok, false);
+  const reread = beforeDelete[0];
+  assert.equal(commands["read:deleteReread"]("one", reread.id, reread.revision - 1).ok, false);
+  const extra = commands["read:startEntry"]("one", "2026-02-06").value[0];
+  const archived = commands["read:history"]("one").find(({ id }) => id === reread.id);
+  assert.ok(commands["read:deleteReread"]("one", archived.id, archived.revision).ok);
+  const restored = commands["read:deleteReread"]("one", extra.id, extra.revision);
+  assert.deepEqual(restored.value.map(({ id, current, rating }) => [id, current, rating]), [[first.id, true, 8.5]]);
+  assert.deepEqual(db.prepare("SELECT read_date, rating FROM books WHERE id='one'").get(), { read_date: first.end, rating: 8.5 });
+  const replacement = commands["read:startEntry"]("one", "2026-02-06").value[0];
+  assert.ok(replacement.id > extra.id);
+  assert.equal(commands["read:deleteReread"]("one", extra.id, extra.revision).ok, false);
+  console.log("本地阅读功能通过：旧数据迁移、历史与摘要兼容、缺卷、排序、重读年报和作者作品表");
+} finally {
+  if (db?.open) db.close();
+  const resolved = fs.realpathSync(fixture);
+  assert.equal(path.dirname(resolved), root);
+  assert.match(path.basename(resolved), /^\.smoke-v0315-reading-/);
+  fs.rmSync(resolved, { recursive: true, maxRetries: 4, retryDelay: 200 });
+}

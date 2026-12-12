@@ -5,6 +5,7 @@ import { categoryTagStyle } from "./CategoryTagDialog";
 import { stateColor, stateTagStyle } from "./stateColors";
 import { coverUrl } from "../api";
 import { setNasDraftDirty } from "../nas/drafts";
+import { localReadingDay } from "../../shared/readingFeatures";
 
 /**
  * 字段的取值、提交、控件三件事都在这里。
@@ -13,6 +14,7 @@ import { setNasDraftDirty } from "../nas/drafts";
 
 /** 内建字段的值从 BookRow 的固定属性上取，自定义字段从 custom 里取 */
 function builtinValues(f: FieldDef, b: BookRow): string[] {
+  if (f.patchKey === "wishDay") return f.type === "switch" ? (b.wishDay != null ? ["1"] : []) : b.wishDay ? [b.wishDay] : [];
   const one = (v: unknown) => (v === null || v === undefined || v === "" ? [] : [String(v)]);
   switch (f.patchKey) {
     case "title":
@@ -62,6 +64,16 @@ export function valuesOf(f: FieldDef, b: BookRow): string[] {
   return f.builtin === 0 ? b.custom[f.key] || [] : builtinValues(f, b);
 }
 
+export function draftValuesOf(field: FieldDef, draft: BookPatch): string[] {
+  if (!field.builtin) return draft.custom?.[field.key] || [];
+  if (field.patchKey === "wishDay" && field.type === "switch") return draft.wishDay != null ? ["1"] : [];
+  const value = draft[field.patchKey as keyof BookPatch];
+  if (Array.isArray(value)) return value;
+  if (typeof value === "boolean") return value ? ["1"] : [];
+  if (typeof value === "number" || typeof value === "string") return value === "" ? [] : [String(value)];
+  return [];
+}
+
 function ratingText(value: string): string {
   const n = Number(value);
   return value.trim() !== "" && Number.isFinite(n) ? n.toFixed(1) : value;
@@ -98,6 +110,8 @@ export function patchOf(f: FieldDef, values: string[]): BookPatch {
       return { isRead: list.length > 0 };
     case "isReading":
       return { isReading: list.length > 0 };
+    case "wishDay":
+      return { wishDay: f.type === "switch" ? (list.length ? localReadingDay() : null) : one || null };
     case "authors":
       return {
         authors: list
@@ -127,6 +141,7 @@ interface EditProps {
   values: string[];
   onCommit: (values: string[], expected?: BookRow) => void;
   nasBook?: BookRow;
+  deferred?: boolean;
   /** 弹出型控件挂上之后自动展开，表格里点一下就编辑 */
   autoOpen?: boolean;
   onDismiss?: () => void;
@@ -142,20 +157,22 @@ interface EditProps {
  * 某个字段的编辑器，按类型分派。
  * 文本框一类用失焦提交，日期用选择即提交，开关点一下即提交。
  */
-export function FieldEditor({ field, values, onCommit: commit, autoOpen, onDismiss, pickAll, bookId, inCell, nasBook }: EditProps) {
+export function FieldEditor({ field, values, onCommit: commit, autoOpen, onDismiss, pickAll, bookId, inCell, nasBook, deferred }: EditProps) {
   const one = field.patchKey === "authors" ? values.join("、") : values[0] ?? "";
   const [draft, setDraft] = useState(one);
   const dateRef = useRef<HTMLInputElement>(null);
   const expected = useRef<BookRow | undefined>(autoOpen ? nasBook : undefined);
+  const enteredValues = useRef(values);
   const dirty = useRef({});
   const focused = useRef(false);
-  const start = () => { focused.current = true; expected.current = nasBook; };
+  const start = () => { focused.current = true; expected.current = nasBook; enteredValues.current = values; };
   const openPicker = (event: React.PointerEvent) => {
     if (event.target instanceof Element && event.target.closest(".mp-show")) start();
   };
   const track = (changed: boolean) => { if (nasBook) setNasDraftDirty(dirty.current, changed); };
   const end = () => { focused.current = false; track(false); };
   const onCommit = (next: string[]) => commit(next, expected.current || nasBook);
+  const baseline = () => deferred ? enteredValues.current : expected.current ? valuesOf(field, expected.current) : values;
   useEffect(() => {
     const key = dirty.current;
     return () => { if (nasBook) setNasDraftDirty(key, false); };
@@ -182,7 +199,7 @@ export function FieldEditor({ field, values, onCommit: commit, autoOpen, onDismi
         onFocus={start}
         onChange={(e) => track(e.target.value !== one)}
         onBlur={(e) => {
-          const initial = expected.current ? valuesOf(field, expected.current)[0] || "" : one;
+          const initial = baseline()[0] || "";
           if (e.target.value !== initial) onCommit([e.target.value]);
           end();
         }}
@@ -190,7 +207,7 @@ export function FieldEditor({ field, values, onCommit: commit, autoOpen, onDismi
     );
   }
   if (field.type === "date") {
-    const readingDate = field.patchKey === "readStart" || field.patchKey === "readDate";
+    const readingDate = field.patchKey === "readStart" || field.patchKey === "readDate" || field.patchKey === "wishDay";
     const commitOnBlur = inCell || readingDate;
     const send = (v: string) => {
       lastDay.current = v;
@@ -200,6 +217,7 @@ export function FieldEditor({ field, values, onCommit: commit, autoOpen, onDismi
       <input
         ref={dateRef}
         type="date"
+        aria-label={field.label}
         autoFocus={autoOpen}
         defaultValue={toDate(one)}
         onFocus={start}
@@ -235,7 +253,7 @@ export function FieldEditor({ field, values, onCommit: commit, autoOpen, onDismi
         onChange={(e) => track(e.target.value !== initial)}
         onBlur={(e) => {
           const raw = e.target.value;
-          const prior = expected.current ? valuesOf(field, expected.current)[0] || "" : one;
+          const prior = baseline()[0] || "";
           const formattedPrior = rating ? ratingText(prior) : prior;
           const before = Number(formattedPrior) === Number(prior) ? formattedPrior : prior;
           if (raw !== before) onCommit(raw === "" ? [] : [raw]);
@@ -251,7 +269,7 @@ export function FieldEditor({ field, values, onCommit: commit, autoOpen, onDismi
     const on = one === "1" || one === "是";
     return (
       <label className="chk">
-        <input type="checkbox" checked={on} onChange={(e) => onCommit(e.target.checked ? ["1"] : [])} />
+        <input type="checkbox" aria-label={field.label} checked={on} onChange={(e) => onCommit(e.target.checked ? ["1"] : [])} />
         <span>{on ? "是" : "否"}</span>
       </label>
     );
@@ -316,12 +334,13 @@ export function FieldEditor({ field, values, onCommit: commit, autoOpen, onDismi
     <input
       className={inCell ? "tc-in" : ""}
       autoFocus={autoOpen}
+      aria-label={field.label}
       value={draft}
       placeholder={field.type === "ref" ? "名称或编号" : ""}
       onFocus={start}
       onChange={(e) => { setDraft(e.target.value); track(e.target.value !== one); }}
       onBlur={() => {
-        const before = expected.current ? valuesOf(field, expected.current) : values;
+        const before = baseline();
         const initial = field.patchKey === "authors" ? before.join("、") : before[0] || "";
         if (draft !== initial) onCommit(draft === "" ? [] : [draft]);
         end();

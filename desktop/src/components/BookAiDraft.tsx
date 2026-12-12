@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { BOOK_AI_GROUPS, BOOK_AI_TEXT_FIELDS, type BookAiCandidate, type BookAiCategory } from "../../shared/bookAi";
 import type { DraftBookInput } from "../../shared/bookCreation";
 import type { CatNode } from "../../shared/types";
+import BookAiOutput, { useBookAiOutput } from "./BookAiOutput";
 
 const label: Record<string, string> = {
   title: "书名", authors: "作者", originalTitle: "原作名", subtitle: "副标题", originalSubtitle: "原作副标题",
@@ -63,6 +64,7 @@ export default function BookAiDraft({ draft, current, cats, canCreateCategory, c
     change(patch);
   }
 
+  const stream = useBookAiOutput();
   async function fill() {
     (document.activeElement as HTMLElement | null)?.blur();
     const input = current();
@@ -72,6 +74,7 @@ export default function BookAiDraft({ draft, current, cats, canCreateCategory, c
     const id = crypto.randomUUID();
     const key = JSON.stringify([input.title, input.authors ?? []]);
     job.current = { id, key };
+    stream.begin(id);
     setRunning(true);
     setRows([]);
     setSelected(undefined);
@@ -116,6 +119,7 @@ export default function BookAiDraft({ draft, current, cats, canCreateCategory, c
         }}>取消查询</button> : null}
       </div>
       {message ? <p role="status">{message}</p> : null}
+      <BookAiOutput output={stream.output} />
       {rows.length > 1 ? <ul>{rows.map((row, index) => <li key={index}>
         <button type="button" className="mini" onClick={() => apply(row)}>
           {[row.title, row.authors.join("、"), row.seriesIndex === undefined ? "" : `卷 ${row.seriesIndex}`, row.publishDate].filter(Boolean).join(" · ")}

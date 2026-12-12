@@ -160,7 +160,11 @@ async function start(): Promise<void> {
   }
   const web = createWebAccounts(accounts, authenticate, async (accountId, removed) => {
     revokeDesktop(accountId);
-    if (removed) await service.mutate((db) => db.prepare("DELETE FROM nas_reading WHERE account_id = ?").run(accountId));
+    if (removed) await service.mutate((db) => {
+      for (const table of ["nas_reading", "reading_entries", "reading_wishes", "author_wishes", "author_picks"]) {
+        db.prepare(`DELETE FROM ${table} WHERE account_id = ?`).run(accountId);
+      }
+    });
   }, {
     info() {
       if (ready()) return null;

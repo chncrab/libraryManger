@@ -4,6 +4,7 @@
  */
 
 import { rebuildAllFts } from "./fts";
+import { mirrorReadingSummary, MONOTONIC_READING_ENTRIES_SCHEMA, READING_FEATURES_SCHEMA } from "./readingEntriesSchema";
 import type { DB } from "./index";
 
 export type Migration = {
@@ -413,5 +414,31 @@ export const MIGRATIONS: Migration[] = [
   { version: 11, name: "review_file_hash", sql: V11 },
   { version: 12, name: "category_color", sql: V12 },
   { version: 13, name: "merge_ebook_into_states", sql: V13 },
-  { version: 14, name: "reading_and_series_original_override", sql: V14 }
+  { version: 14, name: "reading_and_series_original_override", sql: V14 },
+  { version: 15, name: "reading_history_and_author_lists", sql: READING_FEATURES_SCHEMA },
+  { version: 16, name: "book_reading_wishes", sql: `
+    CREATE TABLE reading_wishes (
+      account_id TEXT NOT NULL,
+      book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+      day TEXT NOT NULL,
+      PRIMARY KEY (account_id, book_id)
+    );
+    INSERT OR IGNORE INTO reading_wishes (account_id, book_id, day)
+      SELECT w.account_id, w.book_id, '' FROM author_wishes w JOIN books b ON b.id=w.book_id;
+    UPDATE fields SET label='在读' WHERE key='reading' AND label='正在阅读';
+  ` },
+  { version: 17, name: "prevent_reuse_of_deleted_reading_ids", sql: MONOTONIC_READING_ENTRIES_SCHEMA, after: (db) => {
+    if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='nas_reading'").get()) {
+      db.exec(mirrorReadingSummary("nas_reading"));
+    }
+  } },
+  { version: 18, name: "wish_fields_in_catalog", sql: `
+    CREATE VIEW visible_reading_wishes AS SELECT book_id, day FROM reading_wishes WHERE account_id='local';
+    UPDATE fields SET ord=ord+1 WHERE ord >= (SELECT ord FROM fields WHERE key='reading');
+    INSERT INTO fields (key,label,type,builtin,col,patch_key,width,ord,in_table,searchable,filterable)
+      SELECT 'wish','想读','switch',1,'','wishDay',64,ord-1,1,0,0 FROM fields WHERE key='reading';
+    UPDATE fields SET ord=ord+1 WHERE ord >= (SELECT ord FROM fields WHERE key='readStart');
+    INSERT INTO fields (key,label,type,builtin,col,patch_key,width,ord,in_table,searchable,filterable)
+      SELECT 'wishDate','想读时间','date',1,'','wishDay',112,ord-1,1,0,0 FROM fields WHERE key='readStart';
+  ` }
 ];

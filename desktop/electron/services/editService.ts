@@ -9,6 +9,7 @@ import { copyCoverFor, renameCoverFor } from "./coverService";
 import { setCustom } from "./fieldService";
 import { rebuildFts } from "../db/fts";
 import { createCategory } from "./categoryService";
+import { saveReadingWish } from "./readingFeatures";
 
 /* 索引重写搬去了 db/fts，那边开库的迁移流程也要用。
    这里再导出一次，外部一直是从 editService 拿的 */
@@ -149,6 +150,7 @@ export function updateBook(db: DB, id: string, p: BookPatch, coversDir = ""): Bo
   if (p.coverFile !== undefined) put("cover_file", String(p.coverFile));
 
   const run = db.transaction(() => {
+    if (p.wishDay !== undefined) saveReadingWish(db, "local", id, p.wishDay);
     if (sets.length) {
       put("updated_at", now());
       db.prepare(`UPDATE books SET ${sets.join(", ")} WHERE id = ?`).run(...vals, id);
@@ -399,13 +401,15 @@ function completeSeries(db: DB, { seriesId, volumes }: NewBookInput): NewBookRes
     if (!series) throw new Error("这个系列已不存在");
     const known = db.prepare(`SELECT title, original_title AS originalTitle, series_index AS seriesIndex
       FROM books WHERE series_id = ? AND deleted_at IS NULL`).all(seriesId) as SeriesVolume[];
-    const authors = db.prepare(`SELECT a.name FROM books b JOIN book_authors ba ON ba.book_id = b.id
+    const inherited = db.prepare(`SELECT id, country FROM books WHERE series_id = ? AND deleted_at IS NULL
+      ORDER BY series_index IS NULL, series_index, created_at, id LIMIT 1`).get(seriesId) as { id: string; country: string } | undefined;
+    const authors = inherited ? db.prepare(`SELECT a.name FROM book_authors ba
       JOIN authors a ON a.id = ba.author_id
-      WHERE b.id = (SELECT id FROM books WHERE series_id = ? AND deleted_at IS NULL
-        ORDER BY series_index IS NULL, series_index, created_at, id LIMIT 1) ORDER BY ba.ord`).pluck().all(seriesId) as string[];
+      WHERE ba.book_id = ? ORDER BY ba.ord`).pluck().all(inherited.id) as string[] : [];
     const ids: string[] = [];
+    const addedIndices: number[] = [];
     let skipped = 0;
-    for (const volume of volumes) {
+    for (const [index, volume] of volumes.entries()) {
       const title = clean(volume?.title);
       const seriesIndex = volume?.seriesIndex ?? null;
       if (!title || title === "未命名" || (seriesIndex !== null &&
@@ -416,16 +420,29 @@ function completeSeries(db: DB, { seriesId, volumes }: NewBookInput): NewBookRes
         title, seriesIndex, seriesId, mediaType: series.media_type,
         originalTitle: clean(volume.originalTitle), subtitle: clean(volume.subtitle),
         originalSubtitle: clean(volume.originalSubtitle), publishDate: clean(volume.publishDate, 10),
-        country: clean(volume.country), authors: Array.isArray(volume.authors) && volume.authors.length
-          ? volume.authors.slice(0, 8).map((value) => clean(value)).filter(Boolean) : authors
+        country: clean(volume.country) || inherited?.country || "", authors: Array.isArray(volume.authors) && volume.authors.length
+          ? volume.authors.slice(0, 8).map((value) => clean(value)).filter(Boolean) : authors,
+        note: clean(volume.note, 20_000),
+        categories: Array.isArray(volume.categories) ? volume.categories.map((value) => clean(value)).filter(Boolean) : undefined,
+        states: Array.isArray(volume.states) ? volume.states.filter((value) => STATE_VALUES.includes(value)) : undefined,
+        custom: volume.custom && typeof volume.custom === "object" && !Array.isArray(volume.custom) ?
+          Object.fromEntries(Object.entries(volume.custom).filter(([, values]) => Array.isArray(values))
+            .map(([key, values]) => [key, values.slice(0, 300).filter((value) => typeof value === "string")])) : undefined,
+        isRead: typeof volume.isRead === "boolean" ? volume.isRead : undefined,
+        isReading: typeof volume.isReading === "boolean" ? volume.isReading : undefined,
+        wishDay: volume.wishDay,
+        readStart: typeof volume.readStart === "string" ? clean(volume.readStart, 40) : undefined,
+        readDate: typeof volume.readDate === "string" ? clean(volume.readDate, 40) : undefined,
+        rating: volume.rating == null || (Number.isFinite(volume.rating) && volume.rating > 0 && volume.rating <= 10) ? volume.rating : undefined
       };
       if (known.some((book) => isSameSeriesVolume(book, draft as SeriesVolume))) { skipped++; continue; }
       const result = createDraftBook(db, draft);
       if (!result.ok || !result.book) throw new Error(result.msg || "新增书目失败");
       ids.push(result.book.id);
+      addedIndices.push(index);
       known.push({ ...draft, title });
     }
-    return { ok: true, ids, skipped };
+    return { ok: true, ids, skipped, ...(ids.length ? { addedIndices } : {}) };
   });
   try { return run.immediate(); }
   catch (error) { return { ok: false, msg: error instanceof Error ? error.message : "批量补全失败" }; }

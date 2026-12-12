@@ -982,6 +982,19 @@ function registerIpc(): void {
     return BrowserWindow.fromWebContents(event.sender)?.isMaximized() ?? false;
   });
 
+  handle("app:saveAnnualPng", async (event, year: unknown, bytes: unknown) => {
+    if (!win || event.sender !== win.webContents || event.senderFrame?.parent !== null) return false;
+    if (typeof year !== "number" || !Number.isInteger(year) || year < 1000 || year > 9999 ||
+        !(bytes instanceof Uint8Array) || bytes.length < 24 || bytes.length > 16 * 1024 * 1024 ||
+        Buffer.from(bytes.subarray(0, 8)).toString("hex") !== "89504e470d0a1a0a") throw new Error("年报图片格式无效");
+    const target = await dialog.showSaveDialog(win, {
+      defaultPath: `藏书库-${year}阅读回顾.png`, filters: [{ name: "PNG 图片", extensions: ["png"] }]
+    });
+    if (target.canceled || !target.filePath) return false;
+    await fs.promises.writeFile(target.filePath, bytes);
+    return true;
+  });
+
   handle("app:info", () => {
     const base = {
       version: app.getVersion(),

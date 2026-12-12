@@ -21,6 +21,15 @@ function scope(): { where: string; args: any[] } {
   };
 }
 
+function readingSource(account?: string) {
+  if (!account) return { sql: "books", params: [] };
+  const columns = "id, title, cover_file, updated_at, media_type, series_index, series_id, deleted_at";
+  const archived = columns.split(", ").map((key) => "b." + key).join(", ");
+  return { sql: `(SELECT ${columns}, is_read, read_start, read_date, rating, NULL AS reading_id FROM books
+    UNION ALL SELECT ${archived}, r.is_read, r.read_start, r.read_date, r.rating, r.id
+    FROM reading_entries r JOIN books b ON b.id=r.book_id WHERE r.account_id=? AND r.is_current=0)`, params: [account] };
+}
+
 /** 起止之间差几天，当天读完算 1 天 */
 function spanDays(start: string, end: string): number {
   const a = Date.parse(start + "T00:00:00Z");
@@ -38,21 +47,22 @@ function splitList(v: unknown): string[] {
  * SQL 只负责按结束日期倒序，同一天里的先后在 JS 里按册序与书名定，
  * 与别处一样走 localeCompare，不用 SQL 的字节序。
  */
-export function readTimeline(db: DB, _media = ""): ReadEntry[] {
+export function readTimeline(db: DB, _media = "", account?: string): ReadEntry[] {
   const { where, args } = scope();
+  const source = readingSource(account);
   const rows = db
     .prepare(
-      `SELECT b.id, b.title, b.read_date, b.read_start, b.rating, b.cover_file, b.updated_at,
+      `SELECT b.id, b.title, b.read_date, b.read_start, b.rating, b.cover_file, b.updated_at, ${account ? "b.reading_id" : "NULL AS reading_id"},
               b.media_type, b.series_index, s.name AS series_name, s.zh_name AS series_zh,
               (SELECT group_concat(a.name, '、') FROM book_authors ba JOIN authors a ON a.id = ba.author_id
                  WHERE ba.book_id = b.id) AS authors_text,
               (SELECT r.grade FROM reviews r WHERE r.book_id = b.id AND r.deleted_at IS NULL) AS review_grade
-       FROM books b
+       FROM ${source.sql} b
        LEFT JOIN series s ON s.id = b.series_id
        WHERE ${where}
        ORDER BY COALESCE(NULLIF(b.read_date, ''), b.read_start) DESC`
     )
-    .all(...args) as any[];
+    .all(...source.params, ...args) as any[];
 
   const list: ReadEntry[] = rows.map((r) => {
     const end = String(r.read_date || "");
@@ -61,6 +71,7 @@ export function readTimeline(db: DB, _media = ""): ReadEntry[] {
     const days = spanDays(start, anchor);
     return {
       id: r.id,
+      ...(r.reading_id == null ? {} : { readingId: Number(r.reading_id) }),
       title: r.title,
       authors: splitList(r.authors_text),
       seriesName: r.series_name ? seriesDisplay(r.series_zh, r.series_name) : "",
@@ -107,17 +118,19 @@ function longestStreak(days: string[]): { days: number; end: string } {
  * 顶栏那几个数。按日计数在 SQL 里分组，界面不做遍历聚合，
  * 日历一格要几个数就直接查这张表。
  */
-export function readStats(db: DB, _media = ""): ReadStats {
+export function readStats(db: DB, _media = "", account?: string): ReadStats {
   const { where, args } = scope();
-  const base = `FROM books b WHERE ${where}`;
+  const source = readingSource(account);
+  const params = [...source.params, ...args];
+  const base = `FROM ${source.sql} b WHERE ${where}`;
 
-  const total = Number((db.prepare(`SELECT COUNT(*) AS n ${base}`).get(...args) as any).n);
-  const first = (db.prepare(`SELECT MIN(read_date) AS d ${base} AND read_date <> ''`).get(...args) as any).d || "";
-  const last = (db.prepare(`SELECT MAX(read_date) AS d ${base} AND read_date <> ''`).get(...args) as any).d || "";
-  const avg = (db.prepare(`SELECT AVG(rating) AS a ${base} AND rating IS NOT NULL AND rating > 0`).get(...args) as any).a;
+  const total = Number((db.prepare(`SELECT COUNT(*) AS n ${base}`).get(...params) as any).n);
+  const first = (db.prepare(`SELECT MIN(read_date) AS d ${base} AND read_date <> ''`).get(...params) as any).d || "";
+  const last = (db.prepare(`SELECT MAX(read_date) AS d ${base} AND read_date <> ''`).get(...params) as any).d || "";
+  const avg = (db.prepare(`SELECT AVG(rating) AS a ${base} AND rating IS NOT NULL AND rating > 0`).get(...params) as any).a;
 
   const byDay = (
-    db.prepare(`SELECT read_date AS day, COUNT(*) AS n ${base} AND read_date <> '' GROUP BY read_date ORDER BY read_date`).all(...args) as any[]
+    db.prepare(`SELECT read_date AS day, COUNT(*) AS n ${base} AND read_date <> '' GROUP BY read_date ORDER BY read_date`).all(...params) as any[]
   ).map((r) => ({ day: String(r.day), n: Number(r.n) }));
 
   const byYearMap = new Map<string, number>();
@@ -142,9 +155,9 @@ export function readStats(db: DB, _media = ""): ReadStats {
   const noDate = Number(
     (db
       .prepare(
-        "SELECT COUNT(*) AS n FROM books b WHERE b.deleted_at IS NULL AND b.media_type = '小说' AND b.is_read = 1 AND b.read_date = '' AND b.read_start = ''"
+        `SELECT COUNT(*) AS n FROM ${source.sql} b WHERE b.deleted_at IS NULL AND b.media_type = '小说' AND b.is_read = 1 AND b.read_date = '' AND b.read_start = ''`
       )
-      .get() as any).n
+      .get(...source.params) as any).n
   );
 
   return {

@@ -97,6 +97,15 @@ try {
 
   // Pull both halves of a complete backup and boot from those folders alone.
   const command = async (name, args) => (await request(origin, "/api/v1/commands", { name, args, key: randomUUID() }, admin.token)).value;
+  const oldHistory = await command("read:history", ["legacy-book"]);
+  assert.equal(oldHistory[0].end, "2025-01-03");
+  const started = await command("read:startEntry", ["legacy-book", "2025-01-03"]);
+  assert.ok(started.ok, started.msg);
+  const active = started.value[0];
+  const saved = await command("read:saveEntry", ["legacy-book", active.id, {
+    ...active, state: "completed", end: "2025-01-03", note: "成对恢复时也保留重读随记"
+  }]);
+  assert.ok(saved.ok, saved.msg);
   const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8zwAAAgEBAY+e2ioAAAAASUVORK5CYII=";
   const avatar = "data:image/png;base64," + png;
   assert.ok((await command("covers:upload", ["legacy-book", { name: "synthetic.png", data: png }])).ok);
@@ -131,6 +140,8 @@ try {
   admin = await request(origin, "/api/v1/session", { username: "new-admin", password: newPassword });
   assert.equal(admin.library.id, originalId);
   assert.equal((await request(origin, "/api/v1/reading", undefined, admin.token)).records[0].readDate, "2025-01-03");
+  assert.deepEqual((await command("read:history", ["legacy-book"])).map((row) => row.note),
+    ["成对恢复时也保留重读随记", ""]);
   const restoredReader = await request(origin, "/api/v1/session", { username: "old-reader", password: priorPassword });
   assert.equal(restoredReader.library.id, memberId);
   assert.deepEqual(restoredReader.grants, reader.grants);

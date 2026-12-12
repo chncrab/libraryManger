@@ -1,11 +1,14 @@
 import Database from "better-sqlite3";
 import { createHash } from "node:crypto";
 import type { DB } from "../../desktop/electron/db";
+import { mirrorReadingSummary } from "../../desktop/electron/db/readingEntriesSchema";
+import { readingWishDay, saveReadingWish } from "../../desktop/electron/services/readingFeatures";
+import { isReadingDay } from "../../desktop/shared/readingFeatures";
 import type { BookPatch, BookRow } from "../../desktop/shared/types";
 import type { NasReadingRecord as ReadingRecord } from "../../desktop/shared/nas";
 import { CommandError } from "./requestError";
 
-export const readingFields = new Set(["isRead", "isReading", "readStart", "readDate", "rating"]);
+export const readingFields = new Set(["isRead", "isReading", "readStart", "readDate", "rating", "wishDay"]);
 const personalColumns = new Map([
   ["is_read", "COALESCE(p.is_read, 0)"],
   ["is_reading", "COALESCE(p.is_reading, 0)"],
@@ -36,11 +39,21 @@ export function initReading(db: DB): void {
     CREATE INDEX IF NOT EXISTS nas_reading_book ON nas_reading(book_id);
     CREATE TABLE IF NOT EXISTS nas_reading_migrations (version INTEGER PRIMARY KEY);
     `);
-    if (db.prepare("SELECT 1 FROM nas_reading_migrations WHERE version = 1").get()) return;
-    db.exec(`INSERT OR IGNORE INTO nas_reading
+    if (!db.prepare("SELECT 1 FROM nas_reading_migrations WHERE version = 1").get()) {
+      db.exec(`INSERT OR IGNORE INTO nas_reading
       SELECT 'owner', id, is_read, is_reading, read_start, read_date, rating FROM books
       WHERE is_read <> 0 OR is_reading <> 0 OR read_start <> '' OR read_date <> '' OR rating > 0;
+      UPDATE OR IGNORE reading_entries SET account_id = 'owner' WHERE account_id = 'local';
+      UPDATE OR IGNORE author_wishes SET account_id = 'owner' WHERE account_id = 'local';
+      UPDATE OR IGNORE author_picks SET account_id = 'owner' WHERE account_id = 'local';
       INSERT INTO nas_reading_migrations VALUES (1);`);
+    }
+    if (!db.prepare("SELECT 1 FROM nas_reading_migrations WHERE version = 2").get()) {
+      db.exec(`INSERT OR IGNORE INTO reading_entries (account_id, book_id, is_current, is_read, is_reading, read_start, read_date, rating)
+        SELECT account_id, book_id, 1, is_read, is_reading, read_start, read_date, rating FROM nas_reading;
+        INSERT INTO nas_reading_migrations VALUES (2);`);
+    }
+    db.exec(mirrorReadingSummary("nas_reading"));
   })();
 }
 
@@ -55,7 +68,9 @@ export function openReadingView(dbFile: string, accountId: string): DB {
       return `${personalColumns.get(name) || "b." + quoted} AS ${quoted}`;
     });
     view.exec(`CREATE TEMP VIEW books AS SELECT b.rowid AS rowid, ${fields.join(", ")}
-      FROM main.books b LEFT JOIN main.nas_reading p ON p.book_id = b.id AND p.account_id = '${accountId}'`);
+      FROM main.books b LEFT JOIN main.nas_reading p ON p.book_id = b.id AND p.account_id = '${accountId}';
+      CREATE TEMP VIEW visible_reading_wishes AS
+        SELECT book_id, day FROM main.reading_wishes WHERE account_id = '${accountId}'`);
     return view;
   } catch (error) {
     view.close();
@@ -76,7 +91,7 @@ function readingForBook(db: DB, accountId: string, bookId: string): ReadingRecor
 
 export function withBookReading(db: DB, accountId: string, book: BookRow): BookRow {
   const { bookId: _bookId, ...reading } = readingForBook(db, accountId, book.id);
-  return { ...book, ...reading };
+  return { ...book, ...reading, wishDay: readingWishDay(db, book.id, accountId) };
 }
 
 export const readingRevision = (records: ReadingRecord[]) => createHash("sha256").update(JSON.stringify(records)).digest("hex");
@@ -98,6 +113,9 @@ export function parseReadingRecords(raw: unknown): ReadingRecord[] {
 }
 
 export function checkReading(patch: BookPatch): void {
+  if (patch.wishDay != null && (typeof patch.wishDay !== "string" || !isReadingDay(patch.wishDay))) {
+    throw new CommandError(400, "想读时间无效");
+  }
   for (const key of ["isRead", "isReading"] as const) {
     if (patch[key] !== undefined && typeof patch[key] !== "boolean") throw new CommandError(400, "阅读状态无效");
   }
@@ -127,6 +145,10 @@ export function putReading(db: DB, accountId: string, record: ReadingRecord): vo
 export function updateReading(db: DB, accountId: string, bookId: string, patch: BookPatch): boolean {
   checkReading(patch);
   if (!db.prepare("SELECT 1 FROM books WHERE id = ? AND deleted_at IS NULL").get(bookId)) return false;
+  if (patch.wishDay !== undefined) {
+    saveReadingWish(db, accountId, bookId, patch.wishDay);
+    if (Object.keys(patch).length === 1) return true;
+  }
   const current = readingForBook(db, accountId, bookId);
   const isRead = patch.isRead === true || (patch.isReading !== true && (patch.isRead ?? current.isRead));
   const isReading = patch.isRead !== true && (patch.isReading ?? current.isReading);

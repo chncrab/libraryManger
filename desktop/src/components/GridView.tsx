@@ -40,7 +40,7 @@ export default function GridView({ rows, selected, onSelect, onCtx }: GridProps)
               <div className="cov empty">无封面</div>
             )}
             {b.isRead ? <span className="shelf-read" role="img" aria-label="已读" /> : null}
-            {b.isReading ? <span className="shelf-reading" role="img" aria-label="正在阅读" /> : null}
+            {b.isReading ? <span className="shelf-reading" role="img" aria-label="在读" /> : null}
           </div>
           <div className="t">
             {gradeIcon(b.reviewGrade) && <span className="grade">{gradeIcon(b.reviewGrade)}</span>}

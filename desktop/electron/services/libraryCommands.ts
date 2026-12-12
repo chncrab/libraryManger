@@ -13,6 +13,7 @@ import { readReviewFile, reviewFileVersion, reconcileReviewFiles } from "./revie
 import { getIndexedReview, readIndexedReview, createFileReview, updateFileReview, moveFileReview, deleteFileReview, refreshLinkedReviewFront } from "./reviewFileEdits";
 import { bulkEditReviewFiles } from "./reviewFileTools";
 import { readTimeline, readStats } from "./readService";
+import { readingFeatureCommands } from "./readingFeatures";
 import { listFields, createField, updateField, changeFieldType, removeField, restoreField, moveField, addFieldOption, renameFieldOption, removeFieldOption } from "./fieldService";
 import { resetCover } from "./coverService";
 import { getSetting, setSetting } from "./settingsService";
@@ -21,12 +22,13 @@ import { attachedReview, searchReviewText } from "./libraryReads";
 import type { ReviewRuntime } from "./reviewRuntime";
 import { survey, type LibraryPaths } from "./libraryService";
 
-export function libraryCommands({ D, paths, reviewRuntime, flushReviews, notify }: {
+export function libraryCommands({ D, paths, reviewRuntime, flushReviews, notify, readingAccount }: {
   D: () => DB;
   paths: () => LibraryPaths | null;
   reviewRuntime: ReviewRuntime;
   flushReviews: (why: string) => Promise<{ ok: boolean; msg?: string }>;
   notify: (channel: string, ...args: unknown[]) => void;
+  readingAccount?: string;
 }) {
   const reviewDir = () => paths()?.reviewDir || "";
   const coverDir = () => paths()?.coverDir || "";
@@ -37,6 +39,7 @@ export function libraryCommands({ D, paths, reviewRuntime, flushReviews, notify 
   const mdLenKey = (dir: string, name: string, version: string) => dir + "\u0000" + name + "\u0000" + version;
 
   return {
+    ...readingFeatureCommands(D, readingAccount),
     "books:list": (q: BookQuery) => listBooks(D(), q || {}),
     "books:fieldSuggestions": (q: BookQuery, field: string, prefix: string, seriesMode: boolean) => suggestBookField(D(), q || {}, field, prefix, seriesMode === true),
     "books:get": (id: string) => {
@@ -49,7 +52,7 @@ export function libraryCommands({ D, paths, reviewRuntime, flushReviews, notify 
         console.error("[review] 读书评失败", e);
         review = null;
       }
-      return { book, review };
+      return { book, review, wishDay: book.wishDay };
     },
     "books:facets": (media?: string) => facets(D(), media || ""),
     "books:countries": () => bookCountries(D()),
@@ -77,8 +80,8 @@ export function libraryCommands({ D, paths, reviewRuntime, flushReviews, notify 
       }
       return r;
     },
-    "read:timeline": (media?: string) => readTimeline(D(), media || ""),
-    "read:stats": (media?: string) => readStats(D(), media || ""),
+    "read:timeline": (media?: string, history?: boolean) => readTimeline(D(), media || "", history === true ? readingAccount ?? "local" : undefined),
+    "read:stats": (media?: string, history?: boolean) => readStats(D(), media || "", history === true ? readingAccount ?? "local" : undefined),
     "reviews:list": () => {
       const dir = reviewDir();
       const rows = listReviews(D()) as any[];

@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { setNasDraftDirty } from "../nas/drafts";
 import type { DraftBookInput } from "../../shared/bookCreation";
-import type { BookPatch, CatNode, FieldDef } from "../../shared/types";
-import { FieldEditor, patchOf } from "./FieldRenderer";
+import type { CatNode, FieldDef } from "../../shared/types";
+import { draftValuesOf, FieldEditor, patchOf } from "./FieldRenderer";
 import BookAiDraft from "./BookAiDraft";
 
 interface Props {
@@ -13,15 +13,6 @@ interface Props {
   onClose: () => void;
   nas?: boolean;
   canCreateCategory?: boolean;
-}
-
-function fieldValues(field: FieldDef, draft: DraftBookInput): string[] {
-  if (!field.builtin) return draft.custom?.[field.key] || [];
-  const value = draft[field.patchKey as keyof BookPatch];
-  if (Array.isArray(value)) return value;
-  if (typeof value === "boolean") return value ? ["1"] : [];
-  if (typeof value === "number" || typeof value === "string") return value === "" ? [] : [String(value)];
-  return [];
 }
 
 export default function NewBookDrawer({ initial, fields, cats, onSave, onClose, nas, canCreateCategory = true }: Props) {
@@ -107,7 +98,7 @@ export default function NewBookDrawer({ initial, fields, cats, onSave, onClose, 
                 <span className="ctl">
                   {field.patchKey === "publishDate" ? <input aria-label="出版日期" value={draft.publishDate || ""}
                     placeholder="YYYY、YYYY-MM 或 YYYY-MM-DD" onChange={(event) => change({ publishDate: event.target.value })} />
-                  : <FieldEditor field={field} values={fieldValues(field, draft)}
+                  : <FieldEditor field={field} values={draftValuesOf(field, draft)}
                     pickAll={field.patchKey === "categories" ? cats : undefined}
                     onCommit={(values) => change(patchOf(field, values))} />}
                 </span>

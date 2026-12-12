@@ -9,6 +9,7 @@ import { autoBackupWithReviews } from "../../desktop/electron/services/reviewBac
 import type { BookPatch, BookRow } from "../../desktop/shared/types";
 import type { NasGrants } from "../../desktop/shared/nas";
 import { NAS_READ_COMMANDS, type NasEvent } from "../../desktop/shared/nasCommands";
+import type { NewBookInput, NewBookResult, SeriesVolume } from "../../desktop/shared/bookCreation";
 import { libraryFiles, serverBackupConfig } from "./files";
 import { coverCommands } from "./coverCommands";
 import { CommandError } from "./requestError";
@@ -18,8 +19,9 @@ const OUTBOX_LIMIT = 512;
 const HISTORY_TTL = 24 * 60 * 60 * 1000;
 const OWN_EVENTS = new Set(["reviews:saveState"]);
 const EVENTS = new Set(["library:reviews-changed", "reviews:saveState", "cats:changed", "backup:changed", "covers:batchProgress"]);
-const DB_WRITES = /^(books:(setRead|setRating|create|createDraft|update)|cats:(saveDraft|create|color|rename|parent|remove|move)|fields:(create|update|type|remove|restore|move|addOption|renameOption|removeOption)|settings:set|views:save|backup:setConfig)$/;
-const PERSONAL_READS = /^(books:(list|get|facets|fieldSuggestions)|series:(list|books|avg|review)|reviews:(list|read|search)|read:\w+)$/;
+const DB_WRITES = /^(books:(setRead|setRating|create|createDraft|update)|cats:(saveDraft|create|color|rename|parent|remove|move)|fields:(create|update|type|remove|restore|move|addOption|renameOption|removeOption)|settings:set|views:save|backup:setConfig|read:(startEntry|saveEntry|saveWish|deleteReread)|authors:(saveWish|changeWish|savePick)|series:saveReadingOrder)$/;
+const PERSONAL_READS = /^(books:(list|get|facets|fieldSuggestions)|series:(list|books|avg|review)|reviews:(list|read|search)|read:\w+|authors:works)$/;
+const PERSONAL_WRITES = /^(read:(startEntry|saveEntry|saveWish|deleteReread)|authors:(saveWish|changeWish|savePick))$/;
 const ADD_BOOKS = /^books:(create|createDraft|copy|copyMany)$/;
 const COVER_BACKFILL_ARG: Record<string, number> = { "covers:apply": 2, "covers:queueAccept": 1, "covers:batchStart": 0 };
 const REMOVE_BOOKS = /^books:(delete|restore)$/;
@@ -37,6 +39,7 @@ function permitted(access: Access, input: CommandInput): boolean {
   if (name.startsWith("backup:") || name.startsWith("files:") || name.startsWith("settings:") && name !== "settings:get" ||
       name === "views:save" || name === "reviews:fillFront" || name === "reviews:stripFront") return false;
   if (NAS_READ_COMMANDS.has(name)) return true;
+  if (PERSONAL_WRITES.test(name)) return access.grants.reading;
   if (/^(cats|fields):/.test(name)) return false;
   const backfill = COVER_BACKFILL_ARG[name];
   if (backfill !== undefined && args[backfill]) return false;
@@ -165,7 +168,7 @@ export function createCommandService(initialDb: DB, paths: LibraryPaths, configR
     function commandsForRuntime(database: () => DB) {
       return {
         ...libraryCommands({
-          D: database, paths: () => paths, reviewRuntime: runtime,
+          D: database, paths: () => paths, reviewRuntime: runtime, readingAccount: access.accountId,
           flushReviews: async () => runtime.flushAll(),
           notify: (channel, ...args) => OWN_EVENTS.has(channel) ? send(channel, ...args) : broadcast(channel, ...args)
         }),
@@ -194,7 +197,7 @@ export function createCommandService(initialDb: DB, paths: LibraryPaths, configR
         const input = parseInput(raw);
         if (!Object.hasOwn(commands, input.name)) throw new CommandError(404, "书库操作不可用");
         if (!permitted(access, input)) throw new CommandError(403, "当前账号没有此操作的权限");
-        const source = PERSONAL_READS.test(input.name) ? personal : commands;
+        const source = NAS_READ_COMMANDS.has(input.name) && PERSONAL_READS.test(input.name) ? personal : commands;
         const fn = source[input.name as keyof typeof source] as Command;
         const args = input.args;
         if (input.name === "views:save") args.splice(1);
@@ -223,6 +226,32 @@ export function createCommandService(initialDb: DB, paths: LibraryPaths, configR
           }
           if (input.name === "books:setRead") return updateReading(D(), access.accountId, id, { isRead: args[1] as boolean });
           if (input.name === "books:setRating") return updateReading(D(), access.accountId, id, { rating: args[1] as number | null });
+          if (input.name === "books:create") {
+            const request = args[0] as NewBookInput | null;
+            if (request?.mode === "series-complete" && Array.isArray(request.volumes) && request.volumes.length <= 100) {
+              const personal: BookPatch[] = [];
+              const exists = D().prepare("SELECT 1 FROM categories WHERE name=?");
+              const volumes = request.volumes.map((volume) => {
+                const entries = Object.entries(checkedPatch(volume));
+                const reading = Object.fromEntries(entries.filter(([field]) => readingFields.has(field)));
+                if (Object.keys(reading).length && !access.grants.reading) throw new CommandError(403, "当前账号无权修改阅读记录");
+                checkReading(reading);
+                personal.push(reading);
+                if (!access.admin && Array.isArray(volume.categories) &&
+                    volume.categories.some((name) => typeof name === "string" && name.trim() && !exists.get(name.trim()))) {
+                  throw new CommandError(403, "只有管理员可以新建共享分类");
+                }
+                return Object.fromEntries(entries.filter(([field]) => !readingFields.has(field))) as SeriesVolume;
+              });
+              const result = Reflect.apply(fn, undefined, [{ ...request, volumes }]) as NewBookResult;
+              for (const [index, book] of (result.ids ?? []).entries()) {
+                const reading = personal[result.addedIndices?.[index] ?? -1];
+                if (reading && Object.keys(reading).length) updateReading(D(), access.accountId, book, reading);
+              }
+              delete result.addedIndices;
+              return result;
+            }
+          }
           if (input.name === "books:createDraft") {
             const entries = Object.entries(checkedPatch(args[0]));
             const reading = Object.fromEntries(entries.filter(([key]) => readingFields.has(key)));
@@ -273,7 +302,7 @@ export function createCommandService(initialDb: DB, paths: LibraryPaths, configR
             key, digest, JSON.stringify(value ?? null), now
           );
           const patch = input.name === "books:update" ? args[1] : input.name === "books:createDraft" ? args[0] : undefined;
-          if (input.name === "books:setRead" || input.name === "books:setRating" ||
+          if (input.name === "books:setRead" || input.name === "books:setRating" || PERSONAL_WRITES.test(input.name) ||
               (patch && Object.keys(patch).some((field) => readingFields.has(field)))) markReading(access.accountId);
           if (/^(books|cats|fields|covers|series|settings|views):/.test(input.name) &&
               !/^(books:(setRead|setRating)|covers:batchStart)$/.test(input.name) &&

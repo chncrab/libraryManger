@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type SetStateAction } from "react";
 import api from "./api";
 import BookSearchInput from "./components/BookSearchInput";
 import Sidebar, { EMPTY_FILTER, type FilterState } from "./components/Sidebar";
 import GridView from "./components/GridView";
 import TableView from "./components/TableView";
-import DetailPanel from "./components/DetailPanel";
+import DetailPanel, { type DetailReturnView } from "./components/DetailPanel";
+import useFloatingWindows from "./components/useFloatingWindows";
 import ReviewLib from "./components/ReviewLib";
 import ReadView from "./components/ReadView";
 import CtxMenu, { type CtxItem } from "./components/CtxMenu";
@@ -127,6 +128,8 @@ interface CtxState {
   filterRules?: BookFilterRule[];
 }
 
+const PERSONAL_BOOK_FIELDS = new Set(["isRead", "isReading", "readStart", "readDate", "rating", "wishDay"]);
+
 export default function App({ startupError, onStartupReady, nas, nasNotice, nasAccount, nasStatus, onConnectNas, onExitNas, onUseOfflineNas }: {
   startupError: string;
   onStartupReady: () => void;
@@ -138,6 +141,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
   nasStatus: NasStatus;
   onExitNas: () => Promise<void>;
 }) {
+  useFloatingWindows();
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [infoError, setInfoError] = useState("");
   const [dinfo, setDinfo] = useState<{ dir: string; covers: number; books: number; reviews: number } | null>(null);
@@ -150,17 +154,23 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
   const [loading, setLoading] = useState(false);
 
   const [page, setPageState] = useState<Page>("library");
+  const detailFlush = useRef<(() => boolean | Promise<boolean>)>();
+  const afterDetailSave = useCallback((action: () => void) => {
+    const result = detailFlush.current?.();
+    if (result === undefined || result === true) action();
+    else if (result !== false) void result.then((ok) => { if (ok) action(); });
+  }, []);
   function setPage(next: Page) {
     if (nas && page === "review" && next !== page && hasNasDrafts() &&
         !window.confirm("当前窗口还有未保存的草稿。确定离开书评页？")) return;
-    setPageState(next);
+    if (next !== page) afterDetailSave(() => setPageState(next));
   }
   const [reviewQuery, setReviewQuery] = useState("");
   const [views, setViews] = useState<LibraryView[]>([]);
   const [viewsLoaded, setViewsLoaded] = useState(false);
   const [viewId, setViewId] = useState(FIXED_VIEW_ID);
   const [newDraft, setNewDraft] = useState<DraftBookInput | null>(null);
-  const [batchAddOpen, setBatchAddOpen] = useState(false);
+  const [batchAdd, setBatchAdd] = useState<{ seriesId?: number } | null>(null);
   const [newRows, setNewRows] = useState<{ key: string; rows: BookRow[] } | null>(null);
   const creatingBook = useRef(false);
 
@@ -178,11 +188,12 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
   const canMaintain = !nas || (nasWritable && nasAccount?.grants?.metadata !== false);
   const canManageLibrary = !nas || (nasWritable && nasAccount?.admin === true);
   const nasRelease = parseReleaseVersion(nasAccount?.serverVersion);
+  const readingFeatures = !nas || Boolean(nasRelease && compareReleaseVersions(nasRelease, { major: 0, minor: 3, patch: 15, development: 0 }) >= 0);
   const canAddDraftCategory = canManageLibrary &&
     (!nas || Boolean(nasRelease && compareReleaseVersions(nasRelease, { major: 0, minor: 3, patch: 13, development: 0 }) >= 0));
   const canRead = !nas || (nasWritable && nasAccount?.grants?.reading !== false);
   const canDelete = !nas || (nasWritable && nasAccount?.grants?.deleteBooks !== false);
-  const canEditField = (field: FieldDef) => /^(isRead|isReading|readStart|readDate|rating)$/.test(field.patchKey) ? canRead : canMaintain;
+  const canEditField = (field: FieldDef) => PERSONAL_BOOK_FIELDS.has(field.patchKey) ? canRead : canMaintain;
   const [skinPacks, setSkinPacks] = useState<InstalledSkinPack[]>([]);
   const [skinWarnings, setSkinWarnings] = useState<string[]>([]);
   const [skinSafeMode, setSkinSafeMode] = useState(false);
@@ -208,7 +219,15 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
   const motionReduced = motionPref === "1" || (motionPref === "auto" && sysReduceMotion);
 
   /* 多选：普通点击替换，Shift 或 Ctrl 点击叠加。详情面板认最后一本 */
-  const [picked, setPicked] = useState<string[]>([]);
+  const [bookSelection, setBookSelection] = useState<{
+    picked: string[];
+    trail: { picked: string[]; view: DetailReturnView }[];
+    returnView?: DetailReturnView;
+  }>({ picked: [], trail: [] });
+  const { picked } = bookSelection;
+  const setPicked = useCallback((update: SetStateAction<string[]>) => {
+    afterDetailSave(() => setBookSelection((current) => ({ picked: typeof update === "function" ? update(current.picked) : update, trail: [] })));
+  }, [afterDetailSave]);
   const selected = picked.length ? picked[picked.length - 1] : null;
   const pickBook = (id: string, multi = false) => {
     if (!multi) {
@@ -217,6 +236,13 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
     }
     setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
   };
+  const pickAuthorBook = (id: string, view: DetailReturnView) => {
+    afterDetailSave(() => setBookSelection((current) => ({ picked: [id], trail: [...current.trail, { picked: current.picked, view }] })));
+  };
+  const backToBook = () => afterDetailSave(() => setBookSelection((current) => {
+    const prior = current.trail.at(-1);
+    return prior ? { picked: prior.picked, trail: current.trail.slice(0, -1), returnView: prior.view } : current;
+  }));
   const [reviews, setReviews] = useState<ReviewRow[]>([]);
   const [cats, setCats] = useState<CatNode[]>([]);
   /* 字段定义：表格列、详情行、排序键、筛选控件全从它来 */
@@ -850,12 +876,13 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
       setAdvOpen(false);
       setSerPanel(null);
       setNewDraft(null);
-      setBatchAddOpen(false);
+      setBatchAdd(null);
     }
     if (page !== "review") setReviewQuery("");
   }, [page]);
 
-  const selectView = (id: string) => {
+  const selectView = (id: string) => afterDetailSave(() => {
+    if (id !== viewId || page !== "library") setPicked([]);
     setPage("library");
     setViewId(id);
     setNewRows(null);
@@ -863,12 +890,13 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
     setSerPanel(null);
     setColOpen(false);
     setAdvOpen(false);
-  };
+  });
 
   /* 全局快捷键：/ 聚焦当前搜索，Ctrl 1 第一个自定义书架，Ctrl 2 全部，Ctrl 3 书评，Ctrl 4 阅读 */
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
+      if (t?.closest("dialog[open], .series-completion")) return;
       const typing = !!t && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable);
       if (e.key === "/" && !typing && searchRef.current) {
         e.preventDefault();
@@ -1069,7 +1097,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
   const addBooks = async (input: NewBookInput) => {
     const result = await api.createBooks(input);
     if (!result.ok) return result;
-    setBatchAddOpen(false);
+    setBatchAdd(null);
     const added = result.ids?.length ?? 0;
     say(`已添加 ${added} 卷` + (result.skipped ? `，跳过 ${result.skipped} 卷已有书目` : ""));
     bump();
@@ -1288,7 +1316,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
       if (r && !r.ok) say(r.msg || "已取消");
     }
     if (k === "covers") setCbatch(true);
-    if (k === "batchAdd") setBatchAddOpen(true);
+    if (k === "batchAdd") setBatchAdd({});
     if (k === "fields") setFadmin(true);
     if (k === "cats") setCadmin(true);
     if (k === "settings") setSettingsOpen(true);
@@ -1658,7 +1686,8 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
         window.getSelection()?.removeAllRanges();
       }}>
         {page === "read" ? (
-          <ReadView key={"rv-" + viewPrefsGen} ver={tick} nas={nas} onPick={(id) => pickBook(id)} />
+          <ReadView key={"rv-" + viewPrefsGen} ver={tick} nas={nas} onPick={(id) => pickBook(id)} detailOpen={!!selected}
+            readingFeatures={readingFeatures} canRecordReading={canRead} onSaved={bump} />
         ) : page === "review" ? (
           <ReviewLib
             key={"rl-" + viewPrefsGen}
@@ -1784,19 +1813,28 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
         )}
       </div>
 
-      <DetailPanel id={selected} fields={fields} cats={cats} onClose={() => setPicked([])} onSaved={saveAndRefresh}
+      <DetailPanel id={selected} fields={fields} cats={cats} flushRef={detailFlush} onClose={() => setPicked([])} onSaved={saveAndRefresh}
         canEditField={canEditField} canMaintain={canMaintain} canManageLibrary={canManageLibrary}
-        refresh={nas ? tick : undefined} saveNasBook={nas ? bookDrafts.save : undefined} offline={nasStatus === "offline"} />
+        refresh={tick} saveNasBook={nas ? bookDrafts.save : undefined} offline={nasStatus === "offline"}
+        readingFeatures={readingFeatures} canRecordReading={canRead} onPickAuthorBook={pickAuthorBook}
+        onBack={bookSelection.trail.length ? backToBook : undefined} returnView={bookSelection.returnView} />
       {page === "library" && newDraft ? (
         <NewBookDrawer initial={newDraft} fields={fields} cats={cats} nas={nas} canCreateCategory={canAddDraftCategory}
           onSave={saveNewBook} onClose={() => setNewDraft(null)} />
       ) : null}
-      {batchAddOpen ? <SeriesCompletionDialog onClose={() => setBatchAddOpen(false)} onCreate={addBooks} /> : null}
+      {batchAdd ? <SeriesCompletionDialog initialSeriesId={batchAdd.seriesId} fields={fields} cats={cats}
+        canEditField={(field) => canRead || !PERSONAL_BOOK_FIELDS.has(field.patchKey)}
+        onClose={() => setBatchAdd(null)} onCreate={addBooks} /> : null}
 
       {serPanel ? (
         <SeriesPanel
+          key={serPanel.id}
           series={serPanel}
+          readingFeatures={readingFeatures}
+          refresh={tick}
           readOnly={!canMaintain}
+          completionOpen={!!batchAdd}
+          onComplete={canAdd ? () => setBatchAdd({ seriesId: serPanel.id }) : undefined}
           onClose={() => setSerPanel(null)}
           onOpenBook={(id) => {
             setSerPanel(null);

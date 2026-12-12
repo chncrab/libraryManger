@@ -9,11 +9,14 @@ import type { BookAiCategory } from "./bookAi";
 export type NewBookMode = "series-one" | "series-many" | "series-complete" | "author" | "blank";
 
 export type SeriesVolume = Pick<BookPatch, "originalTitle" | "subtitle" | "originalSubtitle" | "seriesIndex" |
-  "publishDate" | "authors" | "country"> & { title: string };
+  "publishDate" | "authors" | "country" | "isRead" | "isReading" | "wishDay" | "readStart" | "readDate" |
+  "rating" | "categories" | "states" | "note" | "custom"> & { title: string };
 
-export function isSameSeriesVolume(left: SeriesVolume, right: SeriesVolume): boolean {
+type VolumeIdentity = Pick<SeriesVolume, "title" | "originalTitle" | "seriesIndex">;
+
+export function isSameSeriesVolume(left: VolumeIdentity, right: VolumeIdentity): boolean {
   if (left.seriesIndex != null && right.seriesIndex != null) return left.seriesIndex === right.seriesIndex;
-  const names = (item: SeriesVolume) => [item.title, item.originalTitle].filter(Boolean)
+  const names = (item: VolumeIdentity) => [item.title, item.originalTitle].filter(Boolean)
     .map((name) => name!.normalize("NFKC").replace(/\s+/g, "").toLowerCase()).filter((name) => name && name !== "未命名");
   const known = names(left);
   return names(right).some((name) => known.includes(name));
@@ -48,4 +51,5 @@ export interface NewBookResult {
   msg?: string;
   ids?: string[];
   skipped?: number;
+  addedIndices?: number[];
 }

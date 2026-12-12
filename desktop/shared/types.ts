@@ -6,6 +6,8 @@ import type { NewBookInput, NewBookOptions, NewBookResult } from "./bookCreation
 import type { SkinInstallResult, SkinListResult } from "./skins";
 import type { ViewPreferenceKey, ViewPreferences } from "./viewPreferences";
 import type { UpdateInstallResult, UpdateStatus } from "./updates";
+import type { ReadingAttempt, ReadingAttemptInput, ReadingFeatureResult, SeriesOrder, AuthorWorks } from "./readingFeatures";
+import type { InsightBook, InsightReading } from "./readingInsights";
 
 export type MediaType = "小说" | "漫画";
 
@@ -136,6 +138,7 @@ export interface BookRow {
   isRead: boolean;
   /** 是否正在阅读。与 isRead 互斥，勾一个会清掉另一个 */
   isReading: boolean;
+  wishDay?: string | null;
   /** 读完那天。空串表示没填 */
   readDate: string;
   /** 开始读那天。空串表示没填，读取的地方按当天读完处理 */
@@ -351,6 +354,7 @@ export interface ViewSaveResult {
 /** 时间线上的一条。只装画那一条要用的东西，不把 BookRow 那二十几个字段搬过来 */
 export interface ReadEntry {
   id: string;
+  readingId?: number;
   title: string;
   authors: string[];
   seriesName: string;
@@ -594,6 +598,7 @@ export interface BookPatch {
   publishDate?: string;
   isRead?: boolean;
   isReading?: boolean;
+  wishDay?: string | null;
   readDate?: string;
   readStart?: string;
   rating?: number | null;
@@ -754,7 +759,7 @@ export interface BooklibApi {
 
   listBooks(q: BookQuery): Promise<ListResult>;
   suggestBookField(q: BookQuery, field: BookSearchField, prefix: string, seriesMode: boolean): Promise<string[]>;
-  getBook(id: string): Promise<{ book: BookRow; review: { md: string; grade: string; happenedAt: string } | null } | null>;
+  getBook(id: string): Promise<{ book: BookRow; review: { md: string; grade: string; happenedAt: string } | null; wishDay?: string | null } | null>;
   facets(media?: string): Promise<Facets>;
   /** 本库未删除书目里出现过的国籍，去空白去重，供国籍下拉使用 */
   bookCountries(): Promise<string[]>;
@@ -767,9 +772,23 @@ export interface BooklibApi {
   seriesUpdate(id: number, patch: SeriesPatch): Promise<SeriesResult>;
   reviews(): Promise<ReviewRow[]>;
   /** 阅读时间线的全部条目，按结束日期从近到远；只读，不写库 */
-  readTimeline(media?: string): Promise<ReadEntry[]>;
+  readTimeline(media?: string, history?: boolean): Promise<ReadEntry[]>;
   /** 时间线顶栏那几个数 */
-  readStats(media?: string): Promise<ReadStats>;
+  readStats(media?: string, history?: boolean): Promise<ReadStats>;
+  readingHistory(id: string): Promise<ReadingAttempt[]>;
+  startReadingEntry(id: string, day: string): Promise<ReadingFeatureResult<ReadingAttempt[]>>;
+  saveReadingWish(id: string, day: string | null): Promise<ReadingFeatureResult<string | null>>;
+  saveReadingEntry(id: string, entry: number, patch: ReadingAttemptInput): Promise<ReadingFeatureResult<ReadingAttempt[]>>;
+  deleteReadingReread(id: string, entry: number, revision: number): Promise<ReadingFeatureResult<ReadingAttempt[]>>;
+  readingRecommendations(): Promise<InsightBook[]>;
+  readingAnnual(): Promise<{ books: InsightBook[]; readings: InsightReading[] }>;
+  authorWorks(author: string): Promise<AuthorWorks>;
+  saveAuthorWish(author: string, wish: { title: string; publication: string }): Promise<ReadingFeatureResult<AuthorWorks>>;
+  changeAuthorWish(author: string, id: number, book: string | null): Promise<ReadingFeatureResult<AuthorWorks>>;
+  saveAuthorPick(author: string, book: string, note: string): Promise<ReadingFeatureResult<AuthorWorks>>;
+  seriesReadingOrder(id: number): Promise<SeriesOrder>;
+  saveSeriesReadingOrder(id: number, order: string[], expected: string[]): Promise<ReadingFeatureResult<SeriesOrder>>;
+  saveAnnualPng(year: number, bytes: Uint8Array): Promise<boolean>;
   /** 单篇导出用的文件名，与落盘那份同一套规则（作者-《书名》书评.md / 作者-《系列名》系列.md） */
   reviewFileName(kind: string, id: number): Promise<string>;
   setRead(id: string, read: boolean): Promise<boolean>;
