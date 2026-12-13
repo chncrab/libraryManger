@@ -23,11 +23,13 @@ const stateCopy: Record<SyncRingState, { label: string; detail: string }> = {
 function SyncRings() {
   return (
     <svg className="nas-sync-rings" viewBox="0 0 24 24" aria-hidden="true">
-      <circle className="nas-sync-halo" cx="12" cy="12" r="9.2" fill="none" strokeWidth="3.2" />
-      <circle className="nas-sync-track" cx="12" cy="12" r="9.2" fill="none" strokeWidth="1.9" />
-      <circle className="nas-sync-outer" cx="12" cy="12" r="9.2" fill="none" strokeWidth="1.9" strokeLinecap="round" />
-      <circle className="nas-sync-core" cx="12" cy="12" r="4.2" stroke="none" />
-      <circle className="nas-sync-inner" cx="12" cy="12" r="4.2" fill="none" strokeWidth="1.9" />
+      <circle className="nas-sync-ring nas-sync-track" cx="12" cy="12" r="9" />
+      <circle className="nas-sync-ring nas-sync-main" cx="12" cy="12" r="9" />
+      <circle className="nas-sync-ring nas-sync-arc" cx="12" cy="12" r="9" />
+      <circle className="nas-sync-ripple" cx="12" cy="12" r="9" />
+      <circle className="nas-sync-dot" cx="12" cy="12" r="3.6" />
+      <circle className="nas-sync-hole" cx="12" cy="12" r="3.2" />
+      <path className="nas-sync-slash" d="M5.5 18.5 18.5 5.5" />
     </svg>
   );
 }

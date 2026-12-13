@@ -247,3 +247,25 @@ button.quick-branch { font-weight: 650; justify-content: flex-start; }
 .catalog-page { display: contents; }
 .catalog-page[hidden] { display: none; }
 .catalog-page :is(.grid, .sgrid, .table) { animation: none; }
+
+/* 详情栏美学调整：阅读/想读并排、分组标题层级、标签统一色系 */
+.catalog-summary .catalog-actions { display: flex; align-items: stretch; gap: 8px; margin-top: 12px; }
+.catalog-actions .mini { justify-content: center; min-height: 30px; padding-inline: 14px; border-radius: 7px; text-align: center; white-space: nowrap; }
+.catalog-actions .mini.catalog-read-cta { order: -1; flex: 1 1 auto; }
+.catalog-actions .mini:not(.catalog-read-cta) { flex: 0 0 auto; color: var(--fg2); background: transparent; }
+.catalog-actions .mini:not(.catalog-read-cta):hover:not(:disabled) { color: var(--fg); background: var(--bg3); }
+.catalog-actions .mini[aria-pressed=true] { color: var(--acc); }
+.catalog-section-header { margin: 0 -8px; padding: 4px 8px; border-radius: 7px; transition: background-color .15s ease; }
+.catalog-section-header:hover { background: var(--bg3); }
+.catalog-section-heading { font-size: 11px; font-weight: 600; letter-spacing: .14em; color: var(--fg2); }
+.catalog-section-heading:hover:not(:disabled) { color: var(--fg); }
+.catalog-section-chevron { font-size: 15px; }
+.catalog-detail .detail-row,
+.catalog-tag-row { border-bottom-color: transparent; }
+.catalog-detail .detail-row > span:first-child,
+.catalog-tag-row > span:nth-child(1) { font-size: 12.5px; }
+.catalog-detail .catalog-tag-row .mp-tag {
+  color: color-mix(in srgb, var(--acc) 55%, var(--fg));
+  background: color-mix(in srgb, var(--acc) 14%, transparent);
+  border-color: color-mix(in srgb, var(--acc) 28%, transparent);
+}
