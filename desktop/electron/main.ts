@@ -1,10 +1,11 @@
-import { app, BrowserWindow, dialog, ipcMain, protocol, net, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, MessageChannelMain, protocol, net, shell } from "electron";
 import path from "node:path";
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
-import { callNasCommand, fetchNasCover, nasConnection, nasHasUnsaved, nasSelected, nasSyncInProgress, registerNasIpc, restoreNasOnStartup, suspendNas } from "./nasClient";
+import { callNasCommand, fetchNasCover, nasConnection, nasHasUnsaved, nasOnline, nasSelected, nasSyncInProgress, registerNasIpc, restoreNasOnStartup, suspendNas, validateRestoredNas } from "./nasClient";
 import { handleNasChannel } from "./nasBridge";
 import { registerUpdateIpc } from "./updateIpc";
+import { acknowledgePortableStartup, recoverPortableOnStartup, type PreparedPortableUpdate } from "./portableUpdate";
 import { registerBookAiIpc } from "./bookAiIpc";
 import { nasLocalLibrary, synchronizeLibrary, type LocalSyncLibrary } from "./nasSync";
 import { applySyncSnapshot, captureSync, inspectSyncSnapshot, recoverLibrarySync, SyncError } from "./services/syncSnapshot";
@@ -584,7 +585,7 @@ function createWindow(): void {
     closing = true;
     void (async () => {
       try {
-        if (!await confirmNasClose()) return;
+        if (!await saveOpenDetail(w) || !await confirmNasClose()) return;
         if (startupLibrary) await startupLibrary;
         const saved = await flushReviews("close");
         if (!saved.ok) {
@@ -615,6 +616,7 @@ function createWindow(): void {
 }
 
 let appQuitting = false;
+let portableUpdate: PreparedPortableUpdate | undefined;
 
 const err = (e: unknown) => ({ ok: false, msg: e instanceof Error ? e.message : String(e) });
 
@@ -877,6 +879,25 @@ async function runCoverBatch(backfill: boolean): Promise<void> {
   emitBatch();
 }
 
+function saveOpenDetail(window: BrowserWindow | null): Promise<boolean> {
+  if (!window || window.isDestroyed() || window.webContents.isDestroyed() || !winReady) return Promise.resolve(true);
+  return new Promise(resolve => {
+    const { port1, port2 } = new MessageChannelMain();
+    const finish = (ok: boolean) => {
+      clearTimeout(timer);
+      port1.removeAllListeners();
+      port1.close();
+      resolve(ok);
+    };
+    const timer = setTimeout(() => finish(false), 20_000);
+    port1.once("message", event => finish(event.data === true));
+    port1.once("close", () => finish(false));
+    port1.start();
+    try { window.webContents.postMessage("window:saveDetailBeforeClose", null, [port2]); }
+    catch { port2.close(); finish(false); }
+  });
+}
+
 async function confirmNasClose(): Promise<boolean> {
   if (!win || win.isDestroyed() || !nasHasUnsaved()) return true;
   const options = {
@@ -896,7 +917,7 @@ function registerIpc(): void {
     const saved = await flushReviews("update");
     if (!saved.ok) return saved;
     const remote = nasConnection();
-    if (remote && remote.grants?.metadata !== false) {
+    if (remote && nasOnline() && remote.grants?.metadata !== false) {
       try {
         const flushed = await callNasCommand<{ ok: boolean; msg?: string }>("reviews:flush");
         if (!flushed.ok) return flushed;
@@ -906,6 +927,18 @@ function registerIpc(): void {
     }
     if (autoBackupTask) await autoBackupTask.catch(() => undefined);
     return saved;
+  }, (prepared) => {
+    portableUpdate?.cancel();
+    portableUpdate = prepared;
+    app.quit();
+  }, () => {
+    const config = readConfig(userData());
+    return [lib?.root || "", rootFromEnv() || "", config.root, ...config.recent];
+  });
+  ipcMain.on("startup:presented", (event) => {
+    if (win?.webContents !== event.sender || event.senderFrame?.parent !== null) return;
+    acknowledgePortableStartup();
+    validateRestoredNas();
   });
   const handle: typeof ipcMain.handle = (channel, run) => ipcMain.handle(channel, (event, ...args) => {
     if (!nasSelected() || channel === "startup:open") return run(event, ...args);
@@ -966,6 +999,19 @@ function registerIpc(): void {
 
   handle("app:isMaximized", (event) => {
     return BrowserWindow.fromWebContents(event.sender)?.isMaximized() ?? false;
+  });
+
+  handle("app:saveAnnualPng", async (event, year: unknown, bytes: unknown) => {
+    if (!win || event.sender !== win.webContents || event.senderFrame?.parent !== null) return false;
+    if (typeof year !== "number" || !Number.isInteger(year) || year < 1000 || year > 9999 ||
+        !(bytes instanceof Uint8Array) || bytes.length < 24 || bytes.length > 16 * 1024 * 1024 ||
+        Buffer.from(bytes.subarray(0, 8)).toString("hex") !== "89504e470d0a1a0a") throw new Error("年报图片格式无效");
+    const target = await dialog.showSaveDialog(win, {
+      defaultPath: `藏书库-${year}阅读回顾.png`, filters: [{ name: "PNG 图片", extensions: ["png"] }]
+    });
+    if (target.canceled || !target.filePath) return false;
+    await fs.promises.writeFile(target.filePath, bytes);
+    return true;
   });
 
   handle("app:info", () => {
@@ -1500,13 +1546,22 @@ if (!app.requestSingleInstanceLock()) {
 
   app.setAppUserModelId("cn.chncrab.booklib");
 
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
+    try {
+      if (await recoverPortableOnStartup()) {
+        app.exit(0);
+        return;
+      }
+    } catch (error) {
+      dialog.showErrorBox("无法自动恢复便携版", error instanceof Error ? error.message : String(error));
+    }
     protocol.handle("cover", (req) => {
       const url = new URL(req.url);
       const version = url.searchParams.get("v")?.slice(0, 100) || "";
-      if (url.hostname === "nas") return fetchNasCover(url.pathname.slice(1), version);
+      const retry = url.searchParams.has("retry");
+      if (url.hostname === "nas") return fetchNasCover(url.pathname.slice(1), version, retry);
       const name = decodeURIComponent(url.pathname.replace(/^\//, ""));
-      if (nasSelected()) return fetchNasCover(Buffer.from(name).toString("base64url"), version);
+      if (nasSelected()) return fetchNasCover(Buffer.from(name).toString("base64url"), version, retry);
       const base = lib ? lib.coverDir : "";
       if (!base) return new Response("", { status: 404 });
       const file = path.join(base, path.basename(name));
@@ -1554,7 +1609,7 @@ if (!app.requestSingleInstanceLock()) {
     quitFlushing = true;
     void (async () => {
       try {
-        if (!await confirmNasClose()) return;
+        if (!await saveOpenDetail(win) || !await confirmNasClose()) return;
         if (startupLibrary) await startupLibrary;
         const saved = await flushReviews("quit");
         if (!saved.ok) {
@@ -1569,11 +1624,23 @@ if (!app.requestSingleInstanceLock()) {
           return;
         }
         if (autoBackupTask) await autoBackupTask.catch(() => undefined);
+        if (portableUpdate) {
+          try { await portableUpdate.start(); }
+          catch (error) {
+            dialog.showErrorBox("无法启动便携版更新", error instanceof Error ? error.message : String(error));
+            return;
+          }
+          portableUpdate = undefined;
+        }
         await suspendNas();
         appQuitting = true;
         quitAllowed = true;
         app.quit();
       } finally {
+        if (!quitAllowed && portableUpdate) {
+          try { portableUpdate.cancel(); }
+          finally { portableUpdate = undefined; }
+        }
         quitFlushing = false;
       }
     })();

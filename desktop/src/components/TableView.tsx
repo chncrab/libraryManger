@@ -22,13 +22,14 @@ interface Props {
   onCtx: (e: React.MouseEvent, b: BookRow, cell: BookFilterCell) => void;
   onPatch: (id: string, p: BookPatch, expected?: BookRow) => void;
   nas?: boolean;
+  offline?: boolean;
   canEditField?: (field: FieldDef) => boolean;
   /** 刚新建的书，真正出现在 rows 里后自动进入书名编辑 */
   newBookId?: string;
 }
 
 /* 每一格按字段类型出控件，与详情页共用同一套，不再逐列手写 */
-export default function TableView({ rows, selected, fields, cats, hidden, onSelect, onCtx, onPatch, newBookId, canEditField, nas }: Props) {
+export default function TableView({ rows, selected, fields, cats, hidden, onSelect, onCtx, onPatch, newBookId, canEditField, nas, offline }: Props) {
   const { widthFor, resize } = useColumnWidths("bookColumnWidths");
   /* 顺序存全部可用列（含隐藏列），显示时最后再按 hidden 过滤 */
   const allCols = colsFromFields(fields, []);
@@ -96,7 +97,7 @@ export default function TableView({ rows, selected, fields, cats, hidden, onSele
           row={b}
           pickAll={f.patchKey === "categories" ? cats : undefined}
           editing={active === key}
-          readOnly={readOnly}
+          readOnly={readOnly && !(offline && active === key)}
           onDismiss={() => setActive((k) => (k === key ? null : k))}
           onPatch={onPatch}
           nas={nas}

@@ -4,6 +4,7 @@ import { loadJson, loadStr, saveJson, saveStr } from "../store";
 import ReadAxis from "./ReadAxis";
 import ReadCalendar from "./ReadCalendar";
 import ReadFeed from "./ReadFeed";
+import ReadingExtras from "./ReadingExtras";
 import type { ReadTimelineHandle } from "./readTypes";
 import {
   buildScale,
@@ -34,6 +35,10 @@ interface Props {
   /** 写操作之后加一，用来重新取数 */
   ver: number;
   onPick: (id: string) => void;
+  detailOpen: boolean;
+  readingFeatures?: boolean;
+  canRecordReading?: boolean;
+  onSaved?: () => void;
 }
 
 const LAYOUT_KEY = "readLayout";
@@ -150,7 +155,7 @@ function YearBox({
   );
 }
 
-export default function ReadView({ ver, onPick, nas }: Props) {
+export default function ReadView({ ver, onPick, detailOpen, nas, readingFeatures, canRecordReading, onSaved }: Props) {
   const todayStr = useMemo(localDay, []);
   const today = useMemo(() => dayNum(todayStr), [todayStr]);
   const currentY = dayParts(today).y;
@@ -160,6 +165,7 @@ export default function ReadView({ ver, onPick, nas }: Props) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [reload, setReload] = useState(0);
+  const [extras, setExtras] = useState<"next" | "annual">();
   const [mode, setMode] = useState<"timeline" | "calendar">(() =>
     loadStr(MODE_KEY, "timeline") === "calendar" ? "calendar" : "timeline"
   );
@@ -198,7 +204,7 @@ export default function ReadView({ ver, onPick, nas }: Props) {
     let alive = true;
     setLoading(true);
     setError("");
-    Promise.all([api.readTimeline(), api.readStats()])
+    Promise.all([api.readTimeline(undefined, readingFeatures), api.readStats(undefined, readingFeatures)])
       .then(([l, s]) => {
         if (!alive) return;
         setList(l);
@@ -218,7 +224,7 @@ export default function ReadView({ ver, onPick, nas }: Props) {
     return () => {
       alive = false;
     };
-  }, [ver, reload]);
+  }, [ver, reload, readingFeatures]);
 
   /* 日期表把所有起止日都带上：开始与结束边界都进轴，跨期区间按交集裁切。
      空库也铺今天一条，日历与时间线都有落点 */
@@ -355,10 +361,10 @@ export default function ReadView({ ver, onPick, nas }: Props) {
           ) : stats ? (
             <>
               <span>
-                <b className="rd-n">{stats.total}</b> 本有日期
+                <b className="rd-n">{stats.total}</b> {readingFeatures ? "条有日期" : "本有日期"}
               </span>
               <span>
-                今年读完 <b className="rd-n">{stats.yearRead}</b> 本
+                今年读完 <b className="rd-n">{stats.yearRead}</b> {readingFeatures ? "次" : "本"}
               </span>
               {stats.busiest ? (
                 <span>
@@ -440,6 +446,10 @@ export default function ReadView({ ver, onPick, nas }: Props) {
 
         {!error && stats ? (
           <div className="rd-right">
+            {readingFeatures ? <>
+              <button type="button" className="mini" onClick={() => setExtras("next")}>下一本</button>
+              <button type="button" className="mini" onClick={() => setExtras("annual")}>年度回顾</button>
+            </> : null}
             {mode === "timeline" ? (
               <div className="seg rd-switch">
                 <button className={layout === "axis" ? "on" : ""} onClick={() => setLayout("axis")}>
@@ -536,6 +546,8 @@ export default function ReadView({ ver, onPick, nas }: Props) {
           />
         )}
       </div>
+      {extras ? <ReadingExtras kind={extras} editable={!!canRecordReading} detailOpen={detailOpen} refresh={ver}
+        onClose={() => setExtras(undefined)} onPick={onPick} onSaved={() => onSaved?.()} /> : null}
     </div>
   );
 }

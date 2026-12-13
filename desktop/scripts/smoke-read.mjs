@@ -280,7 +280,9 @@ async function smoke() {
       await until("点闰日固定浮窗", () => query(pinned));
       check("单本日期不直接打开详情", !(await query(".drawer.on")));
       await mouseClick(popupCard);
-      await until("点浮窗里的书打开详情", () => query(".drawer.on [data-field-key=title] input[value='闰日唯一测试书']"));
+      await until("点浮窗里的书打开详情", () => run(() => document.querySelector(".drawer.on .catalog-summary h3")?.textContent.includes("闰日唯一测试书")));
+      await run(() => document.querySelector('.drawer.on [data-field-key="readDate"] .catalog-field-display')?.click());
+      await until("展开阅读结束时间输入框", () => query('.drawer.on input[type="date"][value="2024-02-29"]'));
       await run(() => {
         const date = document.querySelector('.drawer.on input[type="date"][value="2024-02-29"]');
         date.focus();
@@ -288,8 +290,8 @@ async function smoke() {
         date.dispatchEvent(new Event("input", { bubbles: true }));
         date.blur();
       });
-      await until("保存后两个格子同步更新", async () => await dayCount("2024-02-29") === 0 && await dayCount("2024-03-01") === 1);
       await click(".drawer.on .xbtn");
+      await until("保存后两个格子同步更新", async () => await dayCount("2024-02-29") === 0 && await dayCount("2024-03-01") === 1);
       check("关闭详情保留原日", await selectedDay() === "2024-02-29");
       await year(2025);
       await until("年历显示 2025 年", () => query(cell("2025-03-09")));
@@ -450,7 +452,7 @@ async function smoke() {
       await until("月历同样能固定浮窗", () => query(pinned));
       const rangeA = `${pinned} .rd-cal-hover-card`;
       await run((sel) => [...document.querySelectorAll(sel)].find((card) => card.textContent.includes('区间甲')).click(), rangeA);
-      await until("月历点浮窗内的书才开对应详情", () => query(".drawer.on [data-field-key=title] input[value='区间甲']"));
+      await until("月历点浮窗内的书才开对应详情", () => run(() => document.querySelector(".drawer.on .catalog-summary h3")?.textContent.includes("区间甲")));
       await click(".drawer.on .xbtn");
       await click(cell("2025-03-11"));
       check("月历将只填开始日的书计入当天", await dayCount("2025-03-11") === 4 && await run((sel) => {
@@ -529,7 +531,7 @@ async function smoke() {
       await booksWheel(1200, true);
       await until("书目恢复默认尺寸", async () => (await coverSize()) === "34×48");
       await click('.rd-vbook[data-id="dense-1"]');
-      await until("竖排书目打开详情", () => query(".drawer.on [data-field-key=title] input[value='同日测试书 1']"));
+      await until("竖排书目打开详情", () => run(() => document.querySelector(".drawer.on .catalog-summary h3")?.textContent.includes("同日测试书 1")));
       await click(".drawer.on .xbtn");
       check("关闭详情保留竖排日期", await timelineDay() === "2025-03-20");
       const top = () => evaluate("document.querySelector('.rd-vbooks').scrollTop");
@@ -650,7 +652,7 @@ async function smoke() {
       for (const type of ["mousePressed", "mouseReleased"]) {
         await call("Input.dispatchMouseEvent", { type, ...overlap.edge, button: "left", clickCount: 1 });
       }
-      await until("叠放封面用真实点击打开对应作品", () => query(".drawer.on [data-field-key=title] input[value='同日测试书 " + overlap.id.slice(6) + "']"));
+      await until("叠放封面用真实点击打开对应作品", () => run((id) => document.querySelector(".drawer.on .catalog-summary h3")?.textContent.includes("同日测试书 " + id.slice(6)), overlap.id));
       await click(".drawer.on .xbtn");
       await mouseClick(".rd-hcover-more");
       await until("叠放的数量按钮可打开未露出的书目", () => evaluate("[...document.querySelectorAll('.rd-hpanel-row')].some(el => el.textContent.includes('同日测试书 26'))"));

@@ -1,9 +1,10 @@
-import type { BookAiRequest, BookAiSettings } from "../../shared/bookAi";
+import type { BookAiOutputEvent, BookAiRequest, BookAiSettings } from "../../shared/bookAi";
 import { isSameSeriesVolume } from "../../shared/bookCreation";
 import { readSmallJson } from "../httpJson";
 import { BookAiFormatError, object, parseBookAiReply } from "./bookAiResult";
 import { lookupTools, providerUrl } from "./bookAiTools";
 import { ChatToolLimitError, runChatToolLoop, type ChatTool } from "./chatToolLoop";
+import { readChatStream } from "./bookAiStream";
 
 const FORMAT = `返回一个 JSON 对象，不带 Markdown。格式为 {"candidates":[{"title":"书名","authors":["作者"],
 "originalTitle":"原作名","subtitle":"副标题","originalSubtitle":"原作副标题","seriesName":"系列名","seriesOriginal":"系列原名",
@@ -25,22 +26,33 @@ class ProviderHttpError extends Error {
   }
 }
 
-function client(settings: BookAiSettings, apiKey: string, signal: AbortSignal, fetcher: typeof fetch, maxTokens = 3000) {
+function client(settings: BookAiSettings, apiKey: string, signal: AbortSignal, fetcher: typeof fetch, maxTokens = 3000,
+  output?: (event: BookAiOutputEvent) => void) {
   const endpoint = providerUrl(settings.baseUrl.replace(/\/+$/, "") + "/chat/completions");
-  return (messages: Record<string, unknown>[], definitions: Record<string, unknown>[]) => fetcher(endpoint, {
-    method: "POST", redirect: "error", signal,
-    headers: { "content-type": "application/json", ...(apiKey ? { authorization: "Bearer " + apiKey } : {}) },
-    body: JSON.stringify({
-      model: settings.model, messages, max_tokens: maxTokens,
-      ...(definitions.length ? { tools: definitions, tool_choice: "auto" } : {})
-    })
-  }).then(async (res) => {
+  return async (messages: Record<string, unknown>[], definitions: Record<string, unknown>[]) => {
+    const post = (stream: boolean) => fetcher(endpoint, {
+      method: "POST", redirect: "error", signal,
+      headers: { "content-type": "application/json", ...(apiKey ? { authorization: "Bearer " + apiKey } : {}) },
+      body: JSON.stringify({
+        model: settings.model, messages, max_tokens: maxTokens, ...(stream ? { stream: true } : {}),
+        ...(definitions.length ? { tools: definitions, tool_choice: "auto" } : {})
+      })
+    });
+    output?.({ type: "start" });
+    let res = await post(!!output);
+    if (output && [400, 415, 422, 501].includes(res.status)) {
+      await res.body?.cancel().catch(() => undefined);
+      res = await post(false);
+    }
     if (!res.ok) {
       await res.body?.cancel().catch(() => undefined);
       throw new ProviderHttpError(res.status);
     }
+    if (res.headers.get("content-type")?.toLowerCase().includes("text/event-stream")) {
+      return readChatStream(res, (text) => output?.({ type: "text", text }), 768_000);
+    }
     return readSmallJson(res, 768_000);
-  });
+  };
 }
 
 export async function checkBookAi(settings: BookAiSettings, apiKey: string, signal: AbortSignal, fetcher = fetch) {
@@ -65,9 +77,9 @@ export async function checkBookAi(settings: BookAiSettings, apiKey: string, sign
 }
 
 export async function fillBookAi(settings: BookAiSettings, apiKey: string, request: BookAiRequest,
-  signal: AbortSignal, fetcher = fetch) {
+  signal: AbortSignal, fetcher = fetch, output?: (event: BookAiOutputEvent) => void) {
   const series = request.series;
-  const complete = client(settings, apiKey, signal, fetcher, series ? 8000 : 3000);
+  const complete = client(settings, apiKey, signal, fetcher, series ? 8000 : 3000, output);
   const query = [series?.originalName || request.title, request.author].filter(Boolean).join(" ");
   const lookup = lookupTools(settings, fetcher, series ? { seriesQuery: query } : undefined);
   const messages = [
@@ -91,6 +103,7 @@ export async function fillBookAi(settings: BookAiSettings, apiKey: string, reque
     });
   }
   let candidates;
+  output?.({ type: "final", text: reply });
   try {
     candidates = parseBookAiReply(reply, lookup.links, Boolean(series));
   } catch (error) {
@@ -103,6 +116,7 @@ export async function fillBookAi(settings: BookAiSettings, apiKey: string, reque
         task: "将已有检索内容整理成完整且合法的 JSON。只返回 candidates 对象，省略没有依据的字段，勿使用工具。"
       }) }]
     });
+    output?.({ type: "final", text: formatted });
     candidates = parseBookAiReply(formatted, lookup.links, true);
   }
   if (series) {

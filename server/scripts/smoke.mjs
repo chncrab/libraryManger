@@ -121,11 +121,15 @@ const image = await request(path + "/assets/" + uploadedBook.book.cover, { heade
 assert.equal(image.status, 200);
 assert.deepEqual(Buffer.from(await image.arrayBuffer()), coverBytes);
 const previousTag = image.headers.get("etag");
+const metadataOnly = await command(token, "books:update", [id, { subtitle: "合成副标题" }]);
+assert.equal(metadataOnly.coverV, uploadedBook.book.coverV);
 const replacement = await command(token, "covers:upload", [id, {
   name: "替换.png", data: Buffer.concat([coverBytes, Buffer.from("replacement")]).toString("base64")
 }]);
 assert.ok(replacement.ok);
 const latest = await get(path + "/books/" + id, 200, token);
+assert.equal(latest.book.cover, uploadedBook.book.cover);
+assert.notEqual(latest.book.coverV, uploadedBook.book.coverV);
 const latestImage = await request(path + "/assets/" + latest.book.cover,
   { headers: { ...headers(second.token), "if-none-match": previousTag } });
 assert.equal(latestImage.status, 200);

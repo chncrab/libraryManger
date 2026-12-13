@@ -154,6 +154,25 @@ const repaired = await fillBookAi(settings, "", seriesRequest, signal, async (ur
 assert.ok(formatted);
 assert.equal(repaired[0].seriesIndex, 4);
 
+const output = [];
+const streamText = '{"candidates":[{"title":"流式书目"}]}';
+const encoder = new TextEncoder();
+const event = (delta) => "data: " + JSON.stringify({ choices: [{ index: 0, delta }] }) + "\r\n\r\n";
+const streamBytes = encoder.encode(event({ reasoning_content: "不可显示" }) +
+  event({ content: streamText.slice(0, -5) }) + event({ content: streamText.slice(-5) }) + "data: [DONE]\n\n");
+const streamed = await fillBookAi({ ...settings, wiki: false }, "", request, signal, async (_url, init) => {
+  assert.equal(JSON.parse(init.body).stream, true);
+  return new Response(new ReadableStream({
+    start(controller) {
+      for (let i = 0; i < streamBytes.length; i += 7) controller.enqueue(streamBytes.subarray(i, i + 7));
+      controller.close();
+    }
+  }), { headers: { "content-type": "text/event-stream" } });
+}, (change) => output.push(change));
+assert.equal(streamed[0].title, "流式书目");
+assert.equal(output.filter(({ type }) => type === "text").map(({ text }) => text).join(""), streamText);
+assert.deepEqual(output.at(-1), { type: "final", text: streamText });
+
 const db = openLibraryDb(":memory:");
 try {
   const created = createDraftBook(db, {

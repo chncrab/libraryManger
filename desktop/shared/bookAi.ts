@@ -4,6 +4,7 @@ export const BOOK_AI_GROUPS = ["地区", "题材", "细分题材"] as const;
 export type BookAiGroup = typeof BOOK_AI_GROUPS[number];
 export type BookAiCategory = { group: BookAiGroup; name: string };
 export type BookAiSource = { field: string; url: string; note?: string };
+export type BookAiOutputEvent = { type: "start" } | { type: "text" | "final"; text: string };
 
 export const BOOK_AI_TEXT_FIELDS = [
   "originalTitle", "subtitle", "originalSubtitle", "seriesName", "seriesOriginal", "country", "publishDate"
@@ -42,6 +43,7 @@ export interface BookAiApi {
   save(settings: BookAiSettings, apiKey?: string): Promise<BookAiResult<BookAiPublicSettings>>;
   test(settings: BookAiSettings, apiKey?: string): Promise<BookAiResult<{ tools: boolean }>>;
   fill(request: BookAiRequest): Promise<BookAiResult<BookAiCandidate[]>>;
+  onOutput(callback: (id: string, output: BookAiOutputEvent) => void): () => void;
   cancel(id: string): void;
 }
 

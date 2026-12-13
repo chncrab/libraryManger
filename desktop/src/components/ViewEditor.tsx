@@ -1,11 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { EMPTY_VIEW_FILTER, VIEW_PRESETS, newViewId } from "../../shared/types";
 import type { CatNode, LibraryView, ReadFilter, ViewLayout, ViewUnit } from "../../shared/types";
+import { READING_FACETS } from "../../shared/catalogFacets";
+import { quickFacetLabel } from "./QuickSidebar";
 
 interface Props {
   /** 传 null 是新建，否则是在改这一条 */
   initial: LibraryView | null;
   cats: CatNode[];
+  canShare?: boolean;
+  presetKeywords?: string[];
   onCancel: () => void;
   /** 返回 null 表示保存成功，返回一句话就是失败原因 */
   onSave: (v: LibraryView) => Promise<string | null>;
@@ -13,14 +17,13 @@ interface Props {
 
 const READS: { value: ReadFilter; label: string }[] = [
   { value: "all", label: "不限阅读状态" },
-  { value: "read", label: "已读" },
-  { value: "unread", label: "未读" },
-  { value: "rated", label: "有评分" }
+  ...Object.entries(READING_FACETS).map(([value, label]) => ({ value: value as ReadFilter, label }))
 ];
 
 const cloneView = (v: LibraryView): LibraryView => ({
   ...v,
   filter: {
+    ...v.filter,
     media: v.filter.media,
     keywords: [...v.filter.keywords],
     categories: [...v.filter.categories],
@@ -47,13 +50,14 @@ const parseKeywords = (s: string): string[] => {
   return out;
 };
 
-export default function ViewEditor({ initial, cats, onCancel, onSave }: Props) {
+export default function ViewEditor({ initial, cats, canShare, presetKeywords, onCancel, onSave }: Props) {
   const [draft, setDraft] = useState<LibraryView>(() =>
     initial
       ? cloneView(initial)
       : { id: newViewId(), name: "", unit: "book", layout: "shelf", filter: { ...EMPTY_VIEW_FILTER }, ord: 0 }
   );
   const [kw, setKw] = useState(() => (initial ? initial.filter.keywords.join(" ") : ""));
+  const [keepSearch, setKeepSearch] = useState(true);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
   const nameRef = useRef<HTMLInputElement | null>(null);
@@ -128,7 +132,7 @@ export default function ViewEditor({ initial, cats, onCancel, onSave }: Props) {
       name,
       filter: {
         ...draft.filter,
-        keywords: parseKeywords(kw),
+        keywords: keepSearch ? parseKeywords(kw) : (presetKeywords || []),
         categories: draft.filter.categories.filter((x, i, a) => x && a.indexOf(x) === i)
       }
     };
@@ -277,6 +281,15 @@ export default function ViewEditor({ initial, cats, onCancel, onSave }: Props) {
               </div>
             </div>
 
+            {draft.display ? <div className="vp-note">
+              {presetKeywords ? <label><input type="checkbox" checked={keepSearch} onChange={event => setKeepSearch(event.target.checked)} />
+                保留临时搜索词</label> : null}
+              <div>筛选条件 {draft.filter.quickFacets?.map(rule => (rule.paused ? "暂停 " : rule.excluded ? "排除 " : "") + quickFacetLabel(rule)).join("、") || "按上方预设"}</div>
+              <div>排序 {draft.display.sorts?.map(sort => sort.key + (sort.dir === 1 ? " ↑" : " ↓")).join("、") || "默认"}</div>
+              <div>布局 {draft.layout === "table" ? "表格" : "书柜"} · {draft.display.hidden?.length || 0} 列隐藏</div>
+              {canShare ? <label><input type="checkbox" checked={!draft.personal} onChange={event =>
+                setDraft(value => ({ ...value, personal: !event.target.checked }))} />设为共享视图</label> : null}
+            </div> : null}
             <p className="vp-note">
               名称必填。这里存的是视图的预筛选；进视图后顶栏搜索和左栏筛选都是临时条件，清掉就回到这份预筛选。
             </p>

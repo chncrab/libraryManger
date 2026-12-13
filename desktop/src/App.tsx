@@ -1,14 +1,21 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type SetStateAction } from "react";
 import api from "./api";
 import BookSearchInput from "./components/BookSearchInput";
 import Sidebar, { EMPTY_FILTER, type FilterState } from "./components/Sidebar";
+import QuickSidebar, { applyFacetAction, facetRuleActions, quickFacetLabel } from "./components/QuickSidebar";
+import { initialCatalogAppearance } from "./components/CatalogAppearance";
+import { catalogFacetKey, READING_FACETS, type CatalogFacetRule } from "../shared/catalogFacets";
+import { localReadingDay } from "../shared/readingFeatures";
+import "./components/catalogAppearance.css";
 import GridView from "./components/GridView";
 import TableView from "./components/TableView";
-import DetailPanel from "./components/DetailPanel";
+import DetailPanel, { type DetailReturnView } from "./components/DetailPanel";
+import useFloatingWindows from "./components/useFloatingWindows";
 import ReviewLib from "./components/ReviewLib";
 import ReadView from "./components/ReadView";
 import CtxMenu, { type CtxItem } from "./components/CtxMenu";
 import NasAccount from "./nas/NasAccount";
+import NasSyncIndicator from "./nas/NasSyncIndicator";
 import type { NasActivity, NasConnection, NasStatus } from "../shared/nas";
 import { compareReleaseVersions, parseReleaseVersion } from "../shared/version";
 import { useBookDrafts } from "./nas/useBookDrafts";
@@ -98,6 +105,7 @@ interface TempState {
   contextFilter?: BookFilterRule;
   /** 暂时隐藏的旧版高级筛选键，组规则的隐藏记在规则自己的 paused 上 */
   pausedAdv: string[];
+  quickFacets?: CatalogFacetRule[];
 }
 
 const makeTemp = (): TempState => ({
@@ -127,6 +135,8 @@ interface CtxState {
   filterRules?: BookFilterRule[];
 }
 
+const PERSONAL_BOOK_FIELDS = new Set(["isRead", "isReading", "readStart", "readDate", "rating", "wishDay"]);
+
 export default function App({ startupError, onStartupReady, nas, nasNotice, nasAccount, nasStatus, onConnectNas, onExitNas, onUseOfflineNas }: {
   startupError: string;
   onStartupReady: () => void;
@@ -138,28 +148,38 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
   nasStatus: NasStatus;
   onExitNas: () => Promise<void>;
 }) {
+  useFloatingWindows();
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [infoError, setInfoError] = useState("");
   const [dinfo, setDinfo] = useState<{ dir: string; covers: number; books: number; reviews: number } | null>(null);
-  const [scopedFacets, setScopedFacets] = useState<{ media: string; value: Facets } | null>(null);
+  const [scopedFacets, setScopedFacets] = useState<{ key: string; scope: string; tick: number; value: Facets } | null>(null);
   const [rows, setRows] = useState<BookRow[]>([]);
+  const [browseError, setBrowseError] = useState("");
   const [total, setTotal] = useState(0);
-  /* rows 属于哪个查询 key。key 一变就先不画旧数据，等新请求回来再换 */
+  /* 查询键与已显示的结果分开，用于在同一书库中原位替换。 */
   const [rowsKey, setRowsKey] = useState("");
   const [loading, setLoading] = useState(false);
+  const [manualSyncing, setManualSyncing] = useState(false);
 
   const [page, setPageState] = useState<Page>("library");
+  const detailFlush = useRef<((closing?: boolean) => boolean | Promise<boolean>)>();
+  useEffect(() => api.onSaveDetailBeforeClose(async () => (await detailFlush.current?.(true)) !== false), []);
+  const afterDetailSave = useCallback((action: () => void, closing = false) => {
+    const result = detailFlush.current?.(closing);
+    if (result === undefined || result === true) action();
+    else if (result !== false) void result.then((ok) => { if (ok) action(); });
+  }, []);
   function setPage(next: Page) {
     if (nas && page === "review" && next !== page && hasNasDrafts() &&
         !window.confirm("当前窗口还有未保存的草稿。确定离开书评页？")) return;
-    setPageState(next);
+    if (next !== page) afterDetailSave(() => setPageState(next), page === "library");
   }
   const [reviewQuery, setReviewQuery] = useState("");
   const [views, setViews] = useState<LibraryView[]>([]);
   const [viewsLoaded, setViewsLoaded] = useState(false);
   const [viewId, setViewId] = useState(FIXED_VIEW_ID);
   const [newDraft, setNewDraft] = useState<DraftBookInput | null>(null);
-  const [batchAddOpen, setBatchAddOpen] = useState(false);
+  const [batchAdd, setBatchAdd] = useState<{ seriesId?: number } | null>(null);
   const [newRows, setNewRows] = useState<{ key: string; rows: BookRow[] } | null>(null);
   const creatingBook = useRef(false);
 
@@ -171,16 +191,25 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
   const [theme, setTheme] = useState(() => loadStr("theme", appearance?.theme || "dark"));
   const [darkPreset, setDarkPreset] = useState<DarkPreset>(() => normalizeDarkPreset(loadStr("darkPreset", appearance?.darkPreset || "obsidian"), true));
   const [lightPreset, setLightPreset] = useState<LightPreset>(() => normalizeLightPreset(loadStr("lightPreset", appearance?.lightPreset || "paper"), true));
+  const [catalogAppearance, setCatalogAppearance] = useState(initialCatalogAppearance);
+  useEffect(() => {
+    document.documentElement.dataset.catalogDensity = catalogAppearance.density;
+    saveJson("catalogAppearance", catalogAppearance);
+  }, [catalogAppearance]);
   const [buttonStyle, setButtonStyle] = useState<ButtonStyle>(() => normalizeButtonStyle(loadStr("buttonStyle", appearance?.buttonStyle || "raised"), true));
-  const canAdd = !nas || nasAccount?.grants?.addBooks !== false;
-  const canMaintain = !nas || nasAccount?.grants?.metadata !== false;
-  const canManageLibrary = !nas || nasAccount?.admin === true;
+  const nasWritable = nas && nasStatus !== "offline" && nasStatus !== "connecting";
+  const canAdd = !nas || (nasWritable && nasAccount?.grants?.addBooks !== false);
+  const canMaintain = !nas || (nasWritable && nasAccount?.grants?.metadata !== false);
+  const canManageLibrary = !nas || (nasWritable && nasAccount?.admin === true);
   const nasRelease = parseReleaseVersion(nasAccount?.serverVersion);
+  const readingFeatures = !nas || Boolean(nasRelease && compareReleaseVersions(nasRelease, { major: 0, minor: 3, patch: 15, development: 0 }) >= 0);
+  const quickFacetsSupported = !nas || Boolean(nasRelease &&
+    compareReleaseVersions(nasRelease, { major: 0, minor: 3, patch: 16, development: 0 }) >= 0);
   const canAddDraftCategory = canManageLibrary &&
     (!nas || Boolean(nasRelease && compareReleaseVersions(nasRelease, { major: 0, minor: 3, patch: 13, development: 0 }) >= 0));
-  const canRead = !nas || nasAccount?.grants?.reading !== false;
-  const canDelete = !nas || nasAccount?.grants?.deleteBooks !== false;
-  const canEditField = (field: FieldDef) => /^(isRead|isReading|readStart|readDate|rating)$/.test(field.patchKey) ? canRead : canMaintain;
+  const canRead = !nas || (nasWritable && nasAccount?.grants?.reading !== false);
+  const canDelete = !nas || (nasWritable && nasAccount?.grants?.deleteBooks !== false);
+  const canEditField = (field: FieldDef) => PERSONAL_BOOK_FIELDS.has(field.patchKey) ? canRead : canMaintain;
   const [skinPacks, setSkinPacks] = useState<InstalledSkinPack[]>([]);
   const [skinWarnings, setSkinWarnings] = useState<string[]>([]);
   const [skinSafeMode, setSkinSafeMode] = useState(false);
@@ -206,7 +235,21 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
   const motionReduced = motionPref === "1" || (motionPref === "auto" && sysReduceMotion);
 
   /* 多选：普通点击替换，Shift 或 Ctrl 点击叠加。详情面板认最后一本 */
-  const [picked, setPicked] = useState<string[]>([]);
+  const libraryScope = nasViewKey || info?.libraryRoot || "";
+  const personalViews = useRef(loadJson<Record<string, LibraryView[]>>("personalCatalogViews", {}));
+  const [layoutOverrides, setLayoutOverrides] = useState(() => loadJson<Record<string, "shelf" | "table">>("catalogViewLayouts", {}));
+  const [quickMenu, setQuickMenu] = useState<{ x: number; y: number; rule: CatalogFacetRule }>();
+  const [bookSelection, setBookSelection] = useState<{
+    picked: string[];
+    trail: { picked: string[]; view: DetailReturnView }[];
+    forward?: { picked: string[]; view: DetailReturnView }[];
+    returnView?: DetailReturnView;
+  }>({ picked: [], trail: [] });
+  const { picked } = bookSelection;
+  const setPicked = useCallback((update: SetStateAction<string[]>) => {
+    const next = typeof update === "function" ? update(picked) : update;
+    afterDetailSave(() => setBookSelection({ picked: next, trail: [] }), !next.length);
+  }, [afterDetailSave, picked]);
   const selected = picked.length ? picked[picked.length - 1] : null;
   const pickBook = (id: string, multi = false) => {
     if (!multi) {
@@ -215,6 +258,19 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
     }
     setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
   };
+  const pickAuthorBook = (id: string, view: DetailReturnView) => {
+    afterDetailSave(() => setBookSelection((current) => ({ picked: [id], trail: [...current.trail, { picked: current.picked, view }] })));
+  };
+  const backToBook = (view: DetailReturnView) => afterDetailSave(() => setBookSelection((current) => {
+    const prior = current.trail.at(-1);
+    return prior ? { picked: prior.picked, trail: current.trail.slice(0, -1), returnView: prior.view,
+      forward: [...(current.forward || []), { picked: current.picked, view }] } : current;
+  }));
+  const forwardToBook = (view: DetailReturnView) => afterDetailSave(() => setBookSelection(current => {
+    const next = current.forward?.at(-1);
+    return next ? { picked: next.picked, trail: [...current.trail, { picked: current.picked, view }],
+      forward: current.forward?.slice(0, -1), returnView: next.view } : current;
+  }));
   const [reviews, setReviews] = useState<ReviewRow[]>([]);
   const [cats, setCats] = useState<CatNode[]>([]);
   /* 字段定义：表格列、详情行、排序键、筛选控件全从它来 */
@@ -242,7 +298,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
   const [advOpen, setAdvOpen] = useState(false);
   const [panelPos, setPanelPos] = useState<{ x: number; y: number } | null>(null);
 
-  const [editor, setEditor] = useState<{ view: LibraryView | null } | null>(null);
+  const [editor, setEditor] = useState<{ view: LibraryView | null; presetKeywords?: string[] } | null>(null);
   const [delView, setDelView] = useState<LibraryView | null>(null);
 
   /* 浮层挂在触发按钮正下方，按钮在哪它就在哪 */
@@ -272,6 +328,8 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
   const bookSeq = useRef(0);
   const seriesSeq = useRef(0);
   const lastBookKey = useRef("");
+  const loadedBooks = useRef<{ key: string; tick: number }>();
+  const loadedSeries = useRef<{ key: string; tick: number }>();
   const keep = useRef({ top: 0, count: 0 });
 
   const viewsRef = useRef<LibraryView[]>([]);
@@ -285,10 +343,13 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
     window.setTimeout(() => setToast(""), 2200);
   };
 
-  const putViews = useCallback((list: LibraryView[]) => {
+  const putViews = useCallback((shared: LibraryView[]) => {
+    const list = [...shared.filter(view => !view.personal), ...(personalViews.current[libraryScope] || [])];
+    if (JSON.stringify(viewsRef.current) === JSON.stringify(list)) return viewsRef.current;
     viewsRef.current = list;
     setViews(list);
-  }, []);
+    return list;
+  }, [libraryScope]);
 
   const currentView = useMemo(() => {
     const fallback = nasAccount?.layout === "grid" ? { ...ALL_VIEW, layout: "shelf" as const } : ALL_VIEW;
@@ -296,12 +357,24 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
     return views.find((v) => v.id === viewId) || fallback;
   }, [views, viewId, nasAccount?.layout]);
   const unit = currentView.unit;
-  const layout = currentView.layout;
+  const layoutKey = JSON.stringify([libraryScope, viewId]);
+  const layout = layoutOverrides[layoutKey] || currentView.layout;
+  function switchCatalogLayout(next: "shelf" | "table") {
+    const values = { ...layoutOverrides, [layoutKey]: next };
+    setLayoutOverrides(values);
+    saveJson("catalogViewLayouts", values);
+  }
+  useEffect(() => {
+    if (currentView.display?.sorts) {
+      if (unit === "book") setSorts(currentView.display.sorts);
+      else setSerSorts(currentView.display.sorts);
+    }
+    if (currentView.display?.hidden) setHidden(currentView.display.hidden);
+  }, [currentView, unit]);
   const viewMedia = currentView.filter.media;
 
   const temp = temps[viewId] ?? EMPTY_TEMP;
   const facetMedia = viewMedia || temp.filter.media;
-  const facets = scopedFacets?.media === facetMedia ? scopedFacets.value : null;
   const sortables = useMemo(() => sortablesOf(fields), [fields]);
 
   /* Ctrl+滚轮只跟着书库的表格走：书架布局不挂，单册和系列共用同一个字号。
@@ -323,42 +396,31 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
 
   useEffect(() => {
     if (!info?.hasLibrary) return;
-    api.dataInfo().then(setDinfo);
+    void api.dataInfo().then(setDinfo).catch(() => undefined);
   }, [tick, info?.hasLibrary]);
 
   /* 任何写操作之后把书评清单也重拉一遍，删掉的那篇不该还留在左栏 */
   const reloadReviews = useCallback(() => api.reviews().then(setReviews), []);
   useEffect(() => {
     if (!info?.hasLibrary || page !== "review") return;
-    reloadReviews();
+    void reloadReviews().catch((error) => { if (nas) say(error?.message || "此书评列表尚无可用缓存"); });
   }, [page, tick, reloadReviews, info?.hasLibrary]);
-
-  useEffect(() => {
-    if (!info?.hasLibrary || page !== "library") return;
-    let alive = true;
-    api.facets(facetMedia).then((value) => {
-      if (alive) setScopedFacets({ media: facetMedia, value });
-    }).catch(() => {
-      if (alive) setScopedFacets(null);
-    });
-    return () => { alive = false; };
-  }, [facetMedia, tick, page, info?.hasLibrary]);
 
   /* 表格里的分类多选要用整棵树，分类管理改完也要跟着变。
      新建视图的编辑器在书评页也能打开，所以这里只按库门禁，不按页面 */
   useEffect(() => {
     if (!info?.hasLibrary) return;
-    api.categoryTree().then(setCats);
+    void api.categoryTree().then(setCats).catch(() => undefined);
   }, [tick, info?.hasLibrary]);
 
   useEffect(() => {
     if (!info?.hasLibrary || page !== "library") return;
-    api.listFields().then(setFields);
+    void api.listFields().then(setFields).catch(() => undefined);
   }, [tick, page, info?.hasLibrary]);
 
   useEffect(() => {
     if (!info?.hasLibrary || page !== "review") return;
-    api.reviewDirInfo().then(setDirInfo);
+    void api.reviewDirInfo().then(setDirInfo).catch(() => undefined);
   }, [tick, page, info?.hasLibrary]);
 
   /* 在书库的 reviews 文件夹里改了 md，主进程同步完会喊一声，界面这边重取 */
@@ -418,11 +480,11 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
     loadViews()
       .then((r) => {
         if (!alive) return;
-        putViews(r.views);
+        const available = putViews(r.views);
         if (!startupApplied.current) {
           startupApplied.current = true;
           if (startupView === "firstShelf") {
-            const first = r.views.find((v) => v.layout === "shelf");
+            const first = available.find((v) => v.layout === "shelf");
             if (first) setViewId(first.id);
           } else if (startupView === "last") {
             const last = nasViewKey ? loadJson<Record<string, ViewLocation>>("nasViewLocations", {})[nasViewKey] : {
@@ -432,7 +494,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
             const lp = last?.page;
             if (lp === "review" || lp === "read" || lp === "library") setPage(lp);
             const lv = last?.viewId;
-            if (lv && (lv === FIXED_VIEW_ID || r.views.some((v) => v.id === lv))) setViewId(lv);
+            if (lv && (lv === FIXED_VIEW_ID || available.some((v) => v.id === lv))) setViewId(lv);
           }
         }
         if (r.msg) say(r.msg);
@@ -637,7 +699,8 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
     });
   };
 
-  const clearFilters = () => setTemp({ filter: { ...EMPTY_FILTER }, adv: { ...EMPTY_ADV, fvals: [] }, contextFilter: undefined, pausedAdv: [] });
+  const clearFilters = () => setTemp({ q: "", qNow: "", filter: { ...EMPTY_FILTER }, adv: { ...EMPTY_ADV, fvals: [] },
+    contextFilter: undefined, pausedAdv: [], quickFacets: [] });
   const clearSearch = () => setTemp({ q: "", qNow: "" });
 
   const activeCategories = temp.filter.categories.filter((name) => !temp.filter.pausedCategories.includes(name));
@@ -665,16 +728,18 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
   };
 
   const presetKey = JSON.stringify(currentView.filter);
-  const tempKey = JSON.stringify({ q: temp.qNow, filter: temp.filter, adv: effectiveAdv });
-  const bookKey = page + "|" + viewId + "|" + unit + "|" + presetKey + "|" + tempKey + "|" + JSON.stringify(sorts);
-  const seriesKey = page + "|" + viewId + "|" + unit + "|" + presetKey + "|" + tempKey;
+  const tempKey = JSON.stringify({ q: temp.qNow, filter: temp.filter, adv: effectiveAdv, quickFacets: temp.quickFacets });
+  const resultScope = JSON.stringify([libraryScope, unit]) + "|";
+  const seriesKey = resultScope + JSON.stringify(viewId) + "|" + presetKey + "|" + tempKey;
+  const bookKey = seriesKey + "|" + JSON.stringify(sorts);
   const newRowsKey = JSON.stringify([info?.libraryRoot, viewId, layout, currentView.filter, temp.q, temp.filter, effectiveAdv]);
   const pinned = layout === "table" && newRows?.key === newRowsKey ? newRows.rows : [];
 
-  /* 旧 key 的 rows/total 一律不画，避免切视图后的那一帧还挂着上一批书 */
-  const shownRows = rowsKey === bookKey ? rows : [];
+  const shownRows = rowsKey.startsWith(resultScope) ? rows : [];
+  const booksCurrent = rowsKey === bookKey;
+  const seriesCurrent = seriesRowsKey === seriesKey;
   const tableRows = pinned.length ? [...pinned, ...shownRows.filter((book) => !pinned.some((row) => row.id === book.id))] : shownRows;
-  const shownTotal = rowsKey === bookKey ? total : 0;
+  const shownTotal = rowsKey.startsWith(resultScope) ? total : 0;
 
   const buildBookQuery = (offset: number, limit: number): BookQuery => {
     const preset = currentView.filter;
@@ -684,6 +749,10 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
       media: preset.media || temp.filter.media || undefined,
       presetRead: preset.read !== "all" ? preset.read : undefined,
       presetCategories: preset.categories.length ? preset.categories : undefined,
+      quickFacets: quickFacetsSupported ? temp.quickFacets : undefined,
+      presetQuickFacets: quickFacetsSupported ? preset.quickFacets : undefined,
+      presetAdvanced: quickFacetsSupported ? preset.advanced : undefined,
+      presetExcludeCategories: quickFacetsSupported ? preset.excludeCategories : undefined,
       read: temp.filter.read !== "all" ? temp.filter.read : undefined,
       noCover: temp.filter.noCover,
       categories: includeCategories.length ? includeCategories : undefined,
@@ -706,6 +775,10 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
       presetQ: preset.keywords.join(" ").trim() || undefined,
       media: preset.media || temp.filter.media || undefined,
       presetCategories: preset.categories.length ? preset.categories : undefined,
+      quickFacets: quickFacetsSupported ? temp.quickFacets : undefined,
+      presetQuickFacets: quickFacetsSupported ? preset.quickFacets : undefined,
+      presetAdvanced: quickFacetsSupported ? preset.advanced : undefined,
+      presetExcludeCategories: quickFacetsSupported ? preset.excludeCategories : undefined,
       categories: includeCategories.length ? includeCategories : undefined,
       excludeCategories: excludeCategories.length ? excludeCategories : undefined,
       presetRead: preset.read !== "all" ? preset.read : undefined,
@@ -716,6 +789,23 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
       fvals: effectiveAdv.fvals || []
     };
   };
+
+  const facetQuery = quickFacetsSupported ? (unit === "series" ? buildSeriesQuery() : buildBookQuery(0, 1)) : undefined;
+  const facetKey = facetQuery ? JSON.stringify([unit, { ...facetQuery, offset: undefined, limit: undefined, sorts: undefined }]) : facetMedia;
+  const facets = scopedFacets?.scope === libraryScope ? scopedFacets.value : undefined;
+  const facetsCurrent = scopedFacets?.key === facetKey && scopedFacets.tick === tick && scopedFacets.scope === libraryScope;
+  useEffect(() => {
+    if (!info?.hasLibrary || page !== "library" || facetsCurrent) return;
+    let alive = true;
+    const timer = window.setTimeout(() => {
+      api.facets(facetQuery ? "" : facetMedia, facetQuery, unit).then(value => {
+        if (alive) setScopedFacets({ key: facetKey, scope: libraryScope, tick, value });
+      }).catch(() => undefined);
+    }, nas ? 180 : 90);
+    return () => { alive = false; window.clearTimeout(timer); };
+    // facetKey contains the effective query and excludes pagination and sort.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [facetKey, tick, page, info?.hasLibrary, libraryScope, facetsCurrent]);
 
   /* 单册分页。请求带序号，切标签或改条件后旧结果直接丢掉 */
   useEffect(() => {
@@ -729,21 +819,27 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
     let raf = 0;
     const seq = ++bookSeq.current;
     const sameQuery = lastBookKey.current === bookKey;
+    lastBookKey.current = bookKey;
+    if (loadedBooks.current?.key === bookKey && loadedBooks.current.tick === tick) {
+      setLoading(false);
+      setBrowseError("");
+      loadingRef.current = false;
+      const top = keep.current.top;
+      raf = requestAnimationFrame(() => { if (scrollRef.current) scrollRef.current.scrollTop = top; });
+      return () => cancelAnimationFrame(raf);
+    }
     if (!sameQuery) {
       keep.current = { top: 0, count: 0 };
-      lastBookKey.current = bookKey;
-      /* 换标签或换条件时先把旧结果撤掉，免得新请求回来前还挂着上一批书 */
-      setRows([]);
-      setTotal(0);
-      offsetRef.current = 0;
     }
     setLoading(true);
+    setBrowseError("");
     loadingRef.current = true;
     const want = Math.max(PAGE, sameQuery ? keep.current.count : 0);
     api
       .listBooks(buildBookQuery(0, want))
       .then((r) => {
         if (!alive || seq !== bookSeq.current) return;
+        loadedBooks.current = { key: bookKey, tick };
         setRowsKey(bookKey);
         setRows(r.rows);
         setTotal(r.total);
@@ -755,8 +851,10 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
           if (scrollRef.current) scrollRef.current.scrollTop = top;
         });
       })
-      .catch(() => {
-        if (!alive || seq !== bookSeq.current || nas) return;
+      .catch((error) => {
+        if (!alive || seq !== bookSeq.current) return;
+        if (nas) setBrowseError(error?.message?.includes("缓存") ? "此页尚无可用缓存，联网后可查看" : "书目读取失败，请刷新后重试");
+        if (rowsKey.startsWith(resultScope) && rows.length) return;
         setRowsKey(bookKey);
         setRows([]);
         setTotal(0);
@@ -771,7 +869,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
       if (raf) cancelAnimationFrame(raf);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bookKey, tick, info?.hasLibrary]);
+  }, [page, unit, bookKey, tick, info?.hasLibrary]);
 
   /* 系列不分页，一次取回后在内存里排 */
   useEffect(() => {
@@ -781,18 +879,27 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
       setSeriesLoading(false);
       return;
     }
+    if (loadedSeries.current?.key === seriesKey && loadedSeries.current.tick === tick) {
+      setSeriesLoading(false);
+      setBrowseError("");
+      return;
+    }
     let alive = true;
     const seq = ++seriesSeq.current;
     setSeriesLoading(true);
+    setBrowseError("");
     api
       .seriesList(buildSeriesQuery())
       .then((list) => {
         if (!alive || seq !== seriesSeq.current) return;
+        loadedSeries.current = { key: seriesKey, tick };
         setSeriesRowsKey(seriesKey);
         setSeriesRows(Array.isArray(list) ? list : []);
       })
-      .catch(() => {
-        if (!alive || seq !== seriesSeq.current || nas) return;
+      .catch((error) => {
+        if (!alive || seq !== seriesSeq.current) return;
+        if (nas) setBrowseError(error?.message?.includes("缓存") ? "此系列列表尚无可用缓存，联网后可查看" : "系列读取失败，请刷新后重试");
+        if (seriesRowsKey.startsWith(resultScope) && seriesRows.length) return;
         setSeriesRowsKey(seriesKey);
         setSeriesRows([]);
       })
@@ -804,12 +911,12 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [seriesKey, tick, info?.hasLibrary]);
+  }, [page, unit, seriesKey, tick, info?.hasLibrary]);
 
   const loadMore = useCallback(() => {
     if (page !== "library" || unit !== "book" || loadingRef.current) return;
     /* 新 key 的查询还没落地时不要拿旧偏移去续页 */
-    if (lastBookKey.current !== bookKey) return;
+    if (!booksCurrent || lastBookKey.current !== bookKey) return;
     if (!total || offsetRef.current >= total) return;
     loadingRef.current = true;
     const seq = bookSeq.current;
@@ -821,16 +928,43 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
         offsetRef.current += r.rows.length;
         keep.current.count = offsetRef.current;
       })
-      .catch(() => {})
+      .catch((error) => { if (nas && seq === bookSeq.current) say(error?.message || "此页尚无可用缓存，联网后可查看"); })
       .finally(() => {
         if (seq === bookSeq.current) loadingRef.current = false;
       });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [page, unit, total, temp, currentView, sorts]);
+  }, [page, unit, total, temp, currentView, sorts, booksCurrent]);
+
+  const adjacentInFlight = useRef(false);
+  async function adjacentBook(direction: -1 | 1) {
+    if (!booksCurrent || adjacentInFlight.current) return;
+    const index = tableRows.findIndex(row => row.id === selected);
+    if (index < 0) return;
+    const request = bookSeq.current;
+    adjacentInFlight.current = true;
+    try {
+      let target = tableRows[index + direction];
+      if (!target && direction === 1 && rows.length < shownTotal) {
+        const result = await api.listBooks(buildBookQuery(rows.length, PAGE));
+        if (request !== bookSeq.current || lastBookKey.current !== bookKey) return;
+        const known = new Set(rows.map(row => row.id));
+        const next = result.rows.filter(row => !known.has(row.id));
+        target = next[0];
+        if (!target) return;
+        setRows(prev => [...prev, ...next.filter(row => !prev.some(old => old.id === row.id))]);
+        offsetRef.current = Math.max(offsetRef.current, rows.length + result.rows.length);
+        keep.current.count = offsetRef.current;
+      }
+      if (!target || (await detailFlush.current?.()) === false || lastBookKey.current !== bookKey) return;
+      const targetId = target.id;
+      setBookSelection(current => current.picked.at(-1) === selected ? { picked: [targetId], trail: [] } : current);
+    } catch (error) { say(error instanceof Error ? error.message : "下一页书目暂不可用"); }
+    finally { adjacentInFlight.current = false; }
+  }
 
   const onScroll = () => {
     const el = scrollRef.current;
-    if (!el) return;
+    if (!el || page !== "library" || !booksCurrent) return;
     keep.current.top = el.scrollTop;
     if (el.scrollHeight - el.scrollTop - el.clientHeight < 400) loadMore();
   };
@@ -843,12 +977,13 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
       setAdvOpen(false);
       setSerPanel(null);
       setNewDraft(null);
-      setBatchAddOpen(false);
+      setBatchAdd(null);
     }
     if (page !== "review") setReviewQuery("");
   }, [page]);
 
-  const selectView = (id: string) => {
+  const selectView = (id: string) => afterDetailSave(() => {
+    if (id !== viewId || page !== "library") setPicked([]);
     setPage("library");
     setViewId(id);
     setNewRows(null);
@@ -856,12 +991,13 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
     setSerPanel(null);
     setColOpen(false);
     setAdvOpen(false);
-  };
+  }, id !== viewId || page !== "library");
 
   /* 全局快捷键：/ 聚焦当前搜索，Ctrl 1 第一个自定义书架，Ctrl 2 全部，Ctrl 3 书评，Ctrl 4 阅读 */
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const t = e.target as HTMLElement | null;
+      const t = e.target instanceof HTMLElement ? e.target : null;
+      if (t?.closest("dialog[open], .series-completion")) return;
       const typing = !!t && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable);
       if (e.key === "/" && !typing && searchRef.current) {
         e.preventDefault();
@@ -1062,7 +1198,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
   const addBooks = async (input: NewBookInput) => {
     const result = await api.createBooks(input);
     if (!result.ok) return result;
-    setBatchAddOpen(false);
+    setBatchAdd(null);
     const added = result.ids?.length ?? 0;
     say(`已添加 ${added} 卷` + (result.skipped ? `，跳过 ${result.skipped} 卷已有书目` : ""));
     bump();
@@ -1079,6 +1215,32 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
       bump();
     } catch (error) { say(error instanceof Error ? error.message : "保存失败"); }
   };
+
+  const readingUpdates = useRef(new Set<string>());
+  async function changeReading(id: string, action: "wish" | "start" | "finish" | "unread" | "set-wish") {
+    if (!canRead || readingUpdates.current.has(id)) return false;
+    readingUpdates.current.add(id);
+    try {
+      const book = (await api.getBook(id))?.book;
+      if (!book) throw new Error("书目已不可用");
+      if (action === "start" && readingFeatures) {
+        const result = await api.startReadingEntry(id, localReadingDay());
+        if (!result.ok) throw new Error(result.msg);
+        bump();
+        return true;
+      }
+      const patch: BookPatch = action === "wish" || action === "set-wish"
+        ? { wishDay: action === "wish" && book.wishDay != null ? null : localReadingDay() }
+        : action === "finish" ? { isRead: true, isReading: false, readDate: localReadingDay() }
+        : action === "start" ? { isReading: true, readStart: localReadingDay() }
+        : { isRead: false, isReading: false, readDate: "", wishDay: null };
+      const saved = nas ? await bookDrafts.save(book, patch) : await api.updateBook(id, patch);
+      if (!saved) return false;
+      if (!nas) { updateNewRow(saved); bump(); }
+      return true;
+    } catch (error) { say(error instanceof Error ? error.message : "阅读状态未保存"); return false; }
+    finally { readingUpdates.current.delete(id); }
+  }
 
   /* 从系列弹层进书评库：没有总评就先建一篇空白的，再切过去 */
   const writeSeriesReview = async (s: SeriesInfo) => {
@@ -1127,10 +1289,15 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
     const task = saveChain.current.then(async () => {
       const next = op(viewsRef.current);
       if (!next) return { ok: true };
-      const r = await saveViews(next, info?.libraryRoot || undefined);
-      if (!r.ok) return { ok: false, msg: r.msg || "视图配置没有保存成功" };
-      const saved = r.views !== undefined ? r.views : next.map((v, i) => ({ ...v, ord: i }));
-      putViews(saved);
+      const before = viewsRef.current.filter(v => !v.personal);
+      const shared = next.filter(v => !v.personal);
+      const own = next.filter(v => v.personal);
+      const r = JSON.stringify(before) === JSON.stringify(shared) ? { ok: true, views: before } :
+        await saveViews(shared, info?.libraryRoot || undefined);
+      if (!r.ok) return { ok: false, msg: "msg" in r ? r.msg || "视图配置没有保存成功" : "视图配置没有保存成功" };
+      personalViews.current = { ...personalViews.current, [libraryScope]: own };
+      saveJson("personalCatalogViews", personalViews.current);
+      const saved = putViews(r.views ?? shared);
       onSaved?.(saved);
       return { ok: true };
     });
@@ -1144,7 +1311,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
   const saveView = async (v: LibraryView): Promise<string | null> => {
     const name = v.name.trim();
     if (!name) return "名称不能为空";
-    const clean: LibraryView = { ...v, name };
+    const clean: LibraryView = { ...v, name, personal: v.personal || (!canManageLibrary && !viewsRef.current.some(item => item.id === v.id)) };
     const isNew = !viewsRef.current.some((x) => x.id === clean.id);
     const res = await persistViews((cur) => {
       if (cur.some((x) => x.id === clean.id)) return cur.map((x) => (x.id === clean.id ? clean : x));
@@ -1281,7 +1448,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
       if (r && !r.ok) say(r.msg || "已取消");
     }
     if (k === "covers") setCbatch(true);
-    if (k === "batchAdd") setBatchAddOpen(true);
+    if (k === "batchAdd") setBatchAdd({});
     if (k === "fields") setFadmin(true);
     if (k === "cats") setCadmin(true);
     if (k === "settings") setSettingsOpen(true);
@@ -1312,7 +1479,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
     }
   };
 
-  const readLabel = (r: string) => ({ read: "已读", unread: "未读", rated: "有评分", all: "" } as Record<string, string>)[r] || "";
+  const readLabel = (r: string) => READING_FACETS[r as keyof typeof READING_FACETS] || "";
 
   type Chip = {
     key: string;
@@ -1323,6 +1490,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
     advanced?: boolean;
     paused?: boolean;
     togglePause?: () => void;
+    quick?: CatalogFacetRule;
   };
   const chips: Chip[] = [];
   const preset = currentView.filter;
@@ -1330,6 +1498,12 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
     chips.push({ key: "p-kw-" + kw, label: "预设关键词 " + kw, preset: true, clear: editCurrentView });
   for (const c of preset.categories) chips.push({ key: "p-cat-" + c, label: "预设分类 " + c, preset: true, clear: editCurrentView });
   if (preset.read !== "all") chips.push({ key: "p-read", label: "预设 " + readLabel(preset.read), preset: true, clear: editCurrentView });
+
+  for (const rule of preset.quickFacets || []) chips.push({ key: "preset-" + catalogFacetKey(rule),
+    label: "预设 " + (rule.excluded ? "排除 " : "") + quickFacetLabel(rule, facets), preset: true, clear: editCurrentView });
+  for (const rule of temp.quickFacets || []) chips.push({ key: "quick-" + catalogFacetKey(rule),
+    label: (rule.excluded ? "排除 " : "") + quickFacetLabel(rule, facets), quick: rule,
+    clear: () => setTemp({ quickFacets: applyFacetAction(temp.quickFacets || [], rule, "remove") }) });
 
   if (!preset.media && temp.filter.media)
     chips.push({ key: "media", label: "媒介 " + temp.filter.media, clear: () => patch({ media: "" }) });
@@ -1417,11 +1591,11 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
     temp.filter.states.length > 0 ||
     temp.filter.decades.length > 0 ||
     temp.filter.seriesId !== null ||
-    advCount > 0 || !!temp.contextFilter;
+    advCount > 0 || !!temp.contextFilter || !!temp.quickFacets?.length || !!temp.q;
 
   /* 系列在内存里按册数、名字、均分或最近改动排 */
   const shownSeries = useMemo(() => {
-    if (seriesRowsKey !== seriesKey) return [];
+    if (!seriesRowsKey.startsWith(resultScope)) return [];
     const cmp: Record<SerSort, (a: SeriesInfo, b: SeriesInfo) => number> = {
       n: (a, b) => a.n - b.n,
       name: (a, b) => a.label.localeCompare(b.label, "zh"),
@@ -1438,11 +1612,25 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
       }
       return a.label.localeCompare(b.label, "zh");
     });
-  }, [seriesRows, seriesRowsKey, seriesKey, serSorts]);
+  }, [seriesRows, seriesRowsKey, resultScope, serSorts]);
+  const showingPreviousResults = page === "library" && (unit === "series"
+    ? !seriesCurrent && shownSeries.length > 0 : !booksCurrent && tableRows.length > 0);
+  useLayoutEffect(() => {
+    const results = scrollRef.current;
+    if (!results || page !== "library") return;
+    results.inert = showingPreviousResults;
+    return () => { results.inert = false; };
+  }, [showingPreviousResults, page, unit, layout, info?.hasLibrary]);
+
+  const resultsStatus = showingPreviousResults
+    ? browseError || "正在更新书库结果…"
+    : browseError && (unit === "series" ? shownSeries.length > 0 : shownRows.length > 0) ? browseError : "";
+  const catalogStatus = resultsStatus ? <div className="catalog-results-status" role="status"><span>{resultsStatus}</span></div> : null;
 
   useEffect(() => {
-    if (skinsLoaded && (infoError || (info && (!info.hasLibrary || rowsKey === bookKey)))) onStartupReady();
-  }, [skinsLoaded, info, infoError, rowsKey, bookKey, onStartupReady]);
+    const displayed = page !== "library" || (unit === "series" ? seriesRowsKey === seriesKey : rowsKey === bookKey);
+    if (skinsLoaded && (infoError || (info && (!info.hasLibrary || displayed)))) onStartupReady();
+  }, [skinsLoaded, info, infoError, page, unit, rowsKey, bookKey, seriesRowsKey, seriesKey, onStartupReady]);
 
   /* 还没选书库就先把整页换成选择页，主界面一律不铺 */
   if (!info?.hasLibrary) {
@@ -1460,9 +1648,11 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
     );
   }
 
-  const sidebar = (
+  const sidebar = quickFacetsSupported ? <QuickSidebar facets={facets ?? null} pending={!facetsCurrent && nasStatus !== "offline"} rules={temp.quickFacets || []} unit={unit}
+    scope={libraryScope} view={viewId} onChange={quickFacets => setTemp({ quickFacets })}
+    onManageCats={canManageLibrary ? () => setCadmin(true) : undefined} /> : (
     <Sidebar
-      facets={facets}
+      facets={facets ?? null}
       filter={temp.filter}
       presetMedia={viewMedia}
       unit={unit}
@@ -1473,6 +1663,18 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
   );
 
   const currentSorts = unit === "series" ? serSorts : sorts;
+  const captureView = () => setEditor({ presetKeywords: currentView.filter.keywords, view: {
+    id: crypto.randomUUID(), name: "", unit, layout, ord: views.length, personal: true,
+    display: { sorts: currentSorts, hidden },
+    filter: {
+      ...currentView.filter,
+      keywords: [...currentView.filter.keywords, ...temp.qNow.split(/\s+/).filter(Boolean)],
+      categories: [...currentView.filter.categories, ...includeCategories],
+      quickFacets: [...(currentView.filter.quickFacets || []), ...(temp.quickFacets || [])],
+      excludeCategories: [...(currentView.filter.excludeCategories || []), ...excludeCategories],
+      advanced: advCount ? effectiveAdv : currentView.filter.advanced
+    }
+  } });
   const availableSorts = unit === "series" ? SERIES_SORTS : sortables;
   const changeSorts = (next: SortSpec[]) => {
     setNewRows(null);
@@ -1480,6 +1682,16 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
     else setSorts(next);
   };
   const renderChip = (chip: Chip) => {
+    if (chip.quick) {
+      const rule = chip.quick;
+      const openMenu = (e: React.MouseEvent) => { e.preventDefault(); setQuickMenu({ x: e.clientX, y: e.clientY, rule }); };
+      return <button type="button" className={"chip on" + (rule.paused ? " paused" : "")} key={chip.key} title="点击或右键管理条件"
+        onClick={openMenu} onContextMenu={openMenu} onAuxClick={e => {
+          if (e.button !== 1) return;
+          e.preventDefault();
+          setTemp({ quickFacets: applyFacetAction(temp.quickFacets || [], rule, rule.excluded ? "include" : "exclude") });
+        }}>{rule.paused ? "已暂停 · " : ""}{chip.label}</button>;
+    }
     const name = chip.category;
     if (name !== undefined) {
       const paused = temp.filter.pausedCategories.includes(name);
@@ -1547,6 +1759,16 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
       </div>
       {(unit === "series" ? seriesLoading : loading) ? <span>读取中…</span> : null}
       <div className="toolbar-actions">
+        {layout === "shelf" ? <select className="mini" aria-label="书柜展示预设" value={catalogAppearance.preset}
+          onChange={event => setCatalogAppearance({ ...catalogAppearance, preset: event.target.value as typeof catalogAppearance.preset })}>
+          <option value="minimal">极简</option><option value="standard">标准</option><option value="rich">丰富</option><option value="custom">自定义</option>
+        </select> : null}
+        {quickFacetsSupported && <>
+          <button type="button" className="mini" onClick={captureView}>保存为视图</button>
+          <button type="button" className="mini" onClick={() => switchCatalogLayout(layout === "shelf" ? "table" : "shelf")}>
+            {layout === "shelf" ? "表格" : "书柜"}
+          </button>
+        </>}
         <button type="button" className="mini" onClick={clearFilters} disabled={!tempDirty}>清除条件</button>
         <SortAdd sorts={currentSorts} onChange={changeSorts} sortables={availableSorts}
           defaultDir={unit === "series" ? seriesSortDirection : undefined} />
@@ -1580,8 +1802,8 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
         active={page === "library"}
         onSelect={selectView}
         onAdd={() => setEditor({ view: null })}
-        onMenu={(e, v) => { if (canManageLibrary) setVctx({ x: e.clientX, y: e.clientY, view: v }); }}
-        onDelete={(v) => { if (canManageLibrary) setDelView(v); }}
+        onMenu={(e, v) => { if (canManageLibrary || v.personal) setVctx({ x: e.clientX, y: e.clientY, view: v }); }}
+        onDelete={(v) => { if (canManageLibrary || v.personal) setDelView(v); }}
         onMove={(from, to) => { if (canManageLibrary) moveView(from, to); }}
         addDisabled={!viewsLoaded || !canManageLibrary}
       />
@@ -1632,12 +1854,32 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
             阅读记录
           </button>
         </div>
-        {nas ? <button className="mini" type="button" onClick={() => void window.nasApi.refresh()}>刷新</button> : null}
+        {nas ? (
+          <NasSyncIndicator
+            status={nasStatus}
+            activity={nasActivity}
+            account={nasAccount}
+            drafts={bookDrafts.items}
+            busyCount={bookDrafts.busyCount}
+            manualSyncing={manualSyncing}
+            onSync={async () => {
+              if (manualSyncing) return;
+              setManualSyncing(true);
+              try {
+                await detailFlush.current?.(true);
+                await bookDrafts.retryAll();
+                await window.nasApi.refresh();
+              } finally {
+                setManualSyncing(false);
+              }
+            }}
+            onOpenDraft={bookDrafts.openDraft}
+          />
+        ) : null}
         <NasAccount account={nasAccount} status={nasStatus} items={moreItems} activity={nasActivity} clientVersion={info.version}
           onPick={(key) => { void pickMore(key); }} connect={() => { void leaveAccount(true); }}
           exit={() => { void leaveAccount(false); }} />
       </header>
-      {nas && nasStatus === "offline" ? <div className="nas-drafts" role="status">NAS 连接中断，恢复连接后可继续保存。</div> : null}
       {bookDrafts.render}
 
       <div className="body" onMouseDownCapture={(e) => {
@@ -1647,7 +1889,8 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
         window.getSelection()?.removeAllRanges();
       }}>
         {page === "read" ? (
-          <ReadView key={"rv-" + viewPrefsGen} ver={tick} nas={nas} onPick={(id) => pickBook(id)} />
+          <ReadView key={"rv-" + viewPrefsGen} ver={tick} nas={nas} onPick={(id) => pickBook(id)} detailOpen={!!selected}
+            readingFeatures={readingFeatures} canRecordReading={canRead} onSaved={bump} />
         ) : page === "review" ? (
           <ReviewLib
             key={"rl-" + viewPrefsGen}
@@ -1669,29 +1912,35 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
             dirInfo={dirInfo}
             onRefreshDir={() => api.reviewDirInfo().then(setDirInfo)}
           />
-        ) : unit === "series" ? (
+        ) : null}
+        <div className="catalog-page" hidden={page !== "library"}>
+        {unit === "series" ? (
           <>
             {sidebar}
             <div className="main">
               {toolbar}
+              {catalogStatus}
 
               {advOpen ? (
                 <AdvPanel adv={temp.adv} fields={fields} categories={cats.map((c) => c.name)} onChange={setAdv} onClose={() => setAdvOpen(false)} pos={panelPos} />
               ) : null}
 
               <div className={"scroll" + (tableZoomOn ? " table-zoom" : "")} ref={scrollRef}>
-                {layout === "table" ? (
+                {!shownSeries.length && (seriesLoading || browseError) ? (
+                  <div className="empty">{browseError || "读取中…"}</div>
+                ) : layout === "table" ? (
                   <>
                     {pinned.length ? (
                       <section className="new-series-books" aria-label="新增书目">
                         <TableView rows={pinned} selected={picked} fields={fields} cats={cats} hidden={hidden}
-                          onSelect={pickBook} onCtx={openCtx} onPatch={patchBook} canEditField={canEditField} newBookId={pinned[0]?.id} nas={nas} />
+                          onSelect={pickBook} onCtx={openCtx} onPatch={patchBook} canEditField={canEditField} newBookId={pinned[0]?.id}
+                          nas={nas} offline={nasStatus === "offline"} />
                       </section>
                     ) : null}
                       <SeriesTable key={"st-" + viewPrefsGen} list={shownSeries} onOpen={setSerPanel} />
                     </>
                   ) : (
-                    <SeriesGrid key={"sg-" + viewPrefsGen} list={shownSeries} onOpen={setSerPanel} />
+                    <SeriesGrid key={"sg-" + viewPrefsGen} list={shownSeries} onOpen={setSerPanel} appearance={catalogAppearance} />
                   )}
               </div>
             </div>
@@ -1701,6 +1950,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
             {sidebar}
             <div className="main">
               {toolbar}
+              {catalogStatus}
 
               {colOpen ? (
                 <ColumnPanel fields={fields} hidden={hidden} onChange={setHidden} onClose={() => setColOpen(false)} pos={panelPos} />
@@ -1713,7 +1963,8 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
                 {(layout === "table" ? tableRows.length : shownRows.length) ? (
                   <>
                     {layout === "shelf" ? (
-                      <GridView key={"gv-" + viewPrefsGen} rows={shownRows} selected={picked} onSelect={pickBook} onCtx={openCtx} />
+                      <GridView key={"gv-" + viewPrefsGen} rows={shownRows} selected={picked} onSelect={pickBook} onCtx={openCtx}
+                        appearance={catalogAppearance} onReading={canRead ? (book, action) => afterDetailSave(() => { void changeReading(book.id, action); }) : undefined} />
                     ) : (
                       <TableView
                         key={"tv-" + viewPrefsGen}
@@ -1731,7 +1982,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
                       />
                     )}
                     <div className="loadmore">
-                      {shownRows.length < shownTotal ? "往下滚继续加载（已显示 " + shownRows.length + "）" : "到底了"}
+                      {booksCurrent ? (shownRows.length < shownTotal ? "往下滚继续加载（已显示 " + shownRows.length + "）" : "到底了") : null}
                     </div>
                   </>
                 ) : info.bookCount === 0 ? (
@@ -1764,27 +2015,45 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
                     <div className="eg-path">{dinfo?.dir || info.libraryRoot}</div>
                   </div>
                 ) : (
-                  <div className="empty">{loading ? "读取中…" : "没有符合条件的书"}</div>
+                  <div className="empty">{browseError || (loading || !booksCurrent ? "读取中…" : "没有符合条件的书")}</div>
                 )}
               </div>
             </div>
           </>
         )}
+        </div>
       </div>
 
-      <DetailPanel id={selected} fields={fields} cats={cats} onClose={() => setPicked([])} onSaved={saveAndRefresh}
+      {quickMenu && <CtxMenu x={quickMenu.x} y={quickMenu.y} items={facetRuleActions(quickMenu.rule)}
+        onClose={() => setQuickMenu(undefined)} onPick={action => setTemp({ quickFacets: applyFacetAction(temp.quickFacets || [], quickMenu.rule, action) })} />}
+      <DetailPanel key={libraryScope} id={selected} fields={fields} cats={cats} flushRef={detailFlush}
+        onClose={() => afterDetailSave(() => setBookSelection({ picked: [], trail: [] }), true)} onSaved={saveAndRefresh}
+        appearance={catalogAppearance} scope={libraryScope} modern={quickFacetsSupported}
+        onReading={changeReading} canPin={page === "library"}
+        bookPosition={page === "library" && unit === "book" && booksCurrent && tableRows.some(row => row.id === selected)
+          ? { index: tableRows.findIndex(row => row.id === selected), total: shownTotal, onMove: adjacentBook } : undefined}
         canEditField={canEditField} canMaintain={canMaintain} canManageLibrary={canManageLibrary}
-        refresh={nas ? tick : undefined} saveNasBook={nas ? bookDrafts.save : undefined} />
+        refresh={tick} saveNasBook={nas ? bookDrafts.save : undefined} offline={nasStatus === "offline" || nasStatus === "connecting"}
+        readingFeatures={readingFeatures} canRecordReading={canRead} onPickAuthorBook={pickAuthorBook}
+        onBack={bookSelection.trail.length ? backToBook : undefined}
+        onForward={bookSelection.forward?.length ? forwardToBook : undefined} returnView={bookSelection.returnView} />
       {page === "library" && newDraft ? (
         <NewBookDrawer initial={newDraft} fields={fields} cats={cats} nas={nas} canCreateCategory={canAddDraftCategory}
           onSave={saveNewBook} onClose={() => setNewDraft(null)} />
       ) : null}
-      {batchAddOpen ? <SeriesCompletionDialog onClose={() => setBatchAddOpen(false)} onCreate={addBooks} /> : null}
+      {batchAdd ? <SeriesCompletionDialog initialSeriesId={batchAdd.seriesId} fields={fields} cats={cats}
+        canEditField={(field) => canRead || !PERSONAL_BOOK_FIELDS.has(field.patchKey)}
+        onClose={() => setBatchAdd(null)} onCreate={addBooks} /> : null}
 
       {serPanel ? (
         <SeriesPanel
+          key={serPanel.id}
           series={serPanel}
+          readingFeatures={readingFeatures}
+          refresh={tick}
           readOnly={!canMaintain}
+          completionOpen={!!batchAdd}
+          onComplete={canAdd ? () => setBatchAdd({ seriesId: serPanel.id }) : undefined}
           onClose={() => setSerPanel(null)}
           onOpenBook={(id) => {
             setSerPanel(null);
@@ -1820,6 +2089,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
           onChangeDarkPreset={setDarkPreset}
           lightPreset={lightPreset}
           onChangeLightPreset={setLightPreset}
+          catalogAppearance={catalogAppearance} onCatalogAppearance={setCatalogAppearance}
           buttonStyle={buttonStyle}
           onChangeButtonStyle={setButtonStyle}
           tagScheme={tagScheme}
@@ -1885,6 +2155,8 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
         <ViewEditor
           key={editor.view?.id || "new"}
           initial={editor.view}
+          presetKeywords={editor.presetKeywords}
+          canShare={canManageLibrary}
           cats={cats}
           onCancel={() => setEditor(null)}
           onSave={saveView}

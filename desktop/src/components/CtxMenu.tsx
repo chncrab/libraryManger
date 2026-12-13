@@ -16,13 +16,14 @@ interface Props {
   items: CtxItem[];
   onPick: (key: string) => void;
   onClose: () => void;
+  ignoreOutside?: (target: Node) => boolean;
 }
 
 /**
  * 右键与下拉菜单：支持一级菜单及单层嵌套子菜单，自动按视口边界回收位置。
  * 点击别处、按 Esc 或滚动列表时收起。
  */
-export default function CtxMenu({ x, y, items, onPick, onClose }: Props) {
+export default function CtxMenu({ x, y, items, onPick, onClose, ignoreOutside }: Props) {
   const ref = useRef<HTMLDivElement | null>(null);
   const subRef = useRef<HTMLDivElement | null>(null);
   const [pos, setPos] = useState({ x, y });
@@ -57,7 +58,7 @@ export default function CtxMenu({ x, y, items, onPick, onClose }: Props) {
   useEffect(() => {
     const away = (e: MouseEvent) => {
       const target = e.target as Node;
-      if (ref.current?.contains(target) || subRef.current?.contains(target)) return;
+      if (ref.current?.contains(target) || subRef.current?.contains(target) || ignoreOutside?.(target)) return;
       onClose();
     };
     const esc = (e: KeyboardEvent) => {
@@ -74,7 +75,7 @@ export default function CtxMenu({ x, y, items, onPick, onClose }: Props) {
       window.removeEventListener("keydown", esc);
       window.removeEventListener("scroll", onClose, true);
     };
-  }, [onClose]);
+  }, [onClose, ignoreOutside]);
 
   const pickLeaf = (it: CtxItem) => {
     /* 灰掉的项点下去也要收菜单，否则看着像没反应 */

@@ -9,13 +9,14 @@ import type {
 } from "../../shared/types";
 import { FIXED_VIEW_ID, VIEW_CONFIG_KEY, VIEW_PRESETS } from "../../shared/types";
 import { setSetting } from "./settingsService";
+import { normalizeCatalogFacets, READING_FACETS } from "../../shared/catalogFacets";
 
 /**
  * 自定义书库视图的读写。配置跟着书库存进 settings，换书库就换一套。
  * 「全部」不在这里，它由界面虚拟出来；配置里出现这个固定 ID 一律拒绝。
  */
 
-const READ_VALUES: ReadFilter[] = ["all", "read", "unread", "rated"];
+const READ_VALUES = ["all", ...Object.keys(READING_FACETS)] as ReadFilter[];
 const UNITS: ViewUnit[] = ["book", "series"];
 const LAYOUTS: ViewLayout[] = ["shelf", "table"];
 
@@ -66,18 +67,29 @@ function normalizeView(raw: unknown, ord: number): LibraryView | null {
   const f = (v.filter && typeof v.filter === "object" ? v.filter : {}) as Record<string, unknown>;
   const media = typeof f.media === "string" ? f.media.trim() : "";
   const read = READ_VALUES.includes(f.read as ReadFilter) ? (f.read as ReadFilter) : "all";
+  const quickFacets = normalizeCatalogFacets(f.quickFacets);
+  const excludeCategories = stringList(f.excludeCategories);
+  const display = v.display && typeof v.display === "object" ? v.display as LibraryView["display"] : undefined;
   return {
     id,
     name,
     unit,
     layout,
     ord,
+    ...(display ? { display: {
+      sorts: Array.isArray(display.sorts) ? display.sorts.filter(s => s && typeof s.key === "string" && (s.dir === 1 || s.dir === -1)).slice(0, 8) : undefined,
+      hidden: display.hidden ? stringList(display.hidden) : undefined
+    } } : {}),
     filter: {
       /* 「全部」在配置里统一存空串 */
       media: media === "全部" ? "" : media,
       keywords: stringList(f.keywords),
       categories: stringList(f.categories),
-      read
+      read,
+      ...(quickFacets.length ? { quickFacets } : {}),
+      ...(excludeCategories.length ? { excludeCategories } : {}),
+      ...(f.advanced && typeof f.advanced === "object" && !Array.isArray(f.advanced)
+        ? { advanced: { ...f.advanced } as LibraryView["filter"]["advanced"] } : {})
     }
   };
 }

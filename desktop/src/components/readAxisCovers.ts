@@ -108,7 +108,7 @@ export function flattenCoverItems(piles: CoverPile[], m: CoverMetrics): CoverIte
     const shown = visibleCoverCount(pile);
     for (let i = 0; i < shown; i++) {
       const entry = pile.entries[i];
-      items.push({ key: "cover:" + entry.id, kind: "cover", entry, wx: pile.left + i * m.step });
+      items.push({ key: "cover:" + (entry.readingId ?? entry.id), kind: "cover", entry, wx: pile.left + i * m.step });
     }
     if (pile.entries.length > MAX_COVERS) {
       items.push({ key: "more:" + pile.day, kind: "more", pile, wx: pile.left + pileWorldWidth(pile, m) });

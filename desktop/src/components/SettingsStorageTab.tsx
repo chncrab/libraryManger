@@ -29,14 +29,33 @@ export default function SettingsStorageTab({
   const [defaultPath, setDefaultPath] = useState("");
   const [busy, setBusy] = useState("");
   const [notice, setNotice] = useState("");
+  const [cached, setCached] = useState<{ bytes: number; limit: number }>();
+  const sizeText = (bytes: number) => bytes === 0 ? "0 MB" : `${Math.max(0.1, bytes / 1024 ** 2).toFixed(1)} MB`;
 
   const refresh = () => {
-    if (nas) return;
+    if (nas) {
+      void window.nasApi.cacheInfo().then((result) => { if (result.ok) setCached(result.value); }).catch(() => undefined);
+      return;
+    }
     void api.libraryRecent().then(setRecent);
     void api.defaultLibraryPath().then(setDefaultPath);
   };
 
   useEffect(refresh, [libraryPath, nas]);
+
+  async function clearCache(): Promise<void> {
+    setBusy("清理中…");
+    setNotice("");
+    try {
+      const result = await window.nasApi.clearCache();
+      setNotice(result.ok ? "已清理当前账号的浏览缓存。" : result.message);
+      refresh();
+    } catch {
+      setNotice("无法清理缓存，请稍后重试。");
+    } finally {
+      setBusy("");
+    }
+  }
 
   const copyPath = async () => {
     if (!libraryPath) return;
@@ -138,6 +157,20 @@ export default function SettingsStorageTab({
           </div></> : null}
         </div>
       </section>
+
+      {nas ? <section className="settings-sec">
+        <div className="settings-sec-h">
+          <b>NAS 浏览缓存</b>
+          <span className="dim">已浏览的书目、封面和书评可离线查看</span>
+        </div>
+        <div className="settings-actions">
+          {cached ? <span>{sizeText(cached.bytes)} · 本机总上限 {sizeText(cached.limit)}</span> : null}
+          <button type="button" className="mini" disabled={!!busy || cached?.bytes === 0} onClick={() => void clearCache()}>
+            {busy || "清理当前账号缓存"}
+          </button>
+        </div>
+        {notice ? <div className="settings-inline-msg" role="status">{notice}</div> : null}
+      </section> : null}
 
       {!nas ? <><section className="settings-sec">
         <div className="settings-sec-h">

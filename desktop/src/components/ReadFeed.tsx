@@ -630,7 +630,7 @@ const ReadFeed = forwardRef<ReadTimelineHandle, Props>(function ReadFeed(
                 </button>
                 {g.entries.map((e) => (
                   <button
-                    key={e.id}
+                    key={e.readingId ?? e.id}
                     className="rd-vbook"
                     onClick={() => onPick(e.id)}
                     title={e.title}

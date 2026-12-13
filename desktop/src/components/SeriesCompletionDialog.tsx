@@ -2,29 +2,60 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import api from "../api";
 import { isSameSeriesVolume, type NewBookInput, type NewBookOptions, type NewBookResult, type SeriesVolume } from "../../shared/bookCreation";
-import type { BookAiCandidate, BookAiSource } from "../../shared/bookAi";
-import type { BookRow } from "../../shared/types";
+import { BOOK_AI_GROUPS, type BookAiCandidate, type BookAiSource } from "../../shared/bookAi";
+import type { BookRow, CatNode, FieldDef } from "../../shared/types";
+import { draftValuesOf, FieldEditor, patchOf } from "./FieldRenderer";
+import ColumnResizeHandle, { useColumnWidths } from "./ColumnResizeHandle";
+import BookAiOutput, { useBookAiOutput } from "./BookAiOutput";
 
-type Row = SeriesVolume & { id: string; include: boolean; sources?: BookAiSource[]; inferredVolume?: boolean };
-const newRow = (): Row => ({ id: crypto.randomUUID(), include: true, title: "", seriesIndex: null });
+type Row = { id: string; include: boolean; volume: SeriesVolume; sources?: BookAiSource[]; inferredVolume?: boolean };
+const newRow = (): Row => ({ id: crypto.randomUUID(), include: true, volume: { title: "" } });
+const hasDraft = ({ volume }: Row) => Object.entries(volume).some(([key, value]) =>
+  key === "custom" ? Object.values(volume.custom ?? {}).some((items) => items.length > 0) :
+    typeof value === "string" ? !!value.trim() : Array.isArray(value) ? value.length > 0 : value != null && value !== false);
+const inheritedFields = new Set(["seriesName", "seriesOriginal", "mediaType", "authors", "country"]);
+const inheritedLabels = /^(?:系列(?:名|原名)?|作者(?:名|原名|国籍)?|国籍|媒介)$/;
 
-export default function SeriesCompletionDialog({ onClose, onCreate }: {
+export default function SeriesCompletionDialog({ initialSeriesId, fields, cats, canEditField, onClose, onCreate }: {
+  initialSeriesId?: number;
+  fields: FieldDef[];
+  cats: CatNode[];
+  canEditField: (field: FieldDef) => boolean;
   onClose: () => void;
   onCreate: (input: NewBookInput) => Promise<NewBookResult>;
 }) {
   const [series, setSeries] = useState<NewBookOptions["series"]>();
-  const [selected, setSelected] = useState(0);
+  const [selected, setSelected] = useState(initialSeriesId ?? 0);
   const [search, setSearch] = useState("");
   const [members, setMembers] = useState<BookRow[]>();
-  const [rows, setRows] = useState<Row[]>([]);
+  const [rows, setRows] = useState<Row[]>(() => [newRow()]);
+  const liveRows = useRef(rows);
+  const panel = useRef<HTMLElement>(null);
   const [busy, setBusy] = useState(false);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const job = useRef<string>();
+  const stream = useBookAiOutput();
+  const { widthFor, resize } = useColumnWidths("seriesCompletionColumnWidths");
   const choice = series?.find(({ id }) => id === selected);
   const shown = series?.filter(({ name }) => name.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase())) ?? [];
-  const checked = rows.filter((row) => row.include);
+  const checked = rows.filter((row) => row.include && hasDraft(row));
+  const visible = fields.filter((field) => !field.deletedAt && !inheritedFields.has(field.patchKey) && !inheritedLabels.test(field.label));
+  const columns = [...visible.filter(({ key }) => key === "index"), ...visible.filter(({ key }) => key === "title"),
+    ...visible.filter(({ key }) => key !== "index" && key !== "title")].map((field) => ({
+    field, width: widthFor(field.key, field.width || 140)
+  }));
+
+  function updateRows(update: (previous: Row[]) => Row[]) {
+    liveRows.current = update(liveRows.current);
+    setRows(liveRows.current);
+  }
+
+  function commitFocusedField() {
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && panel.current?.contains(active)) active.blur();
+  }
 
   function cancelJob() {
     if (job.current) window.bookAi.cancel(job.current);
@@ -48,49 +79,77 @@ export default function SeriesCompletionDialog({ onClose, onCreate }: {
     cancelJob();
     setSelected(id);
     setMembers(undefined);
-    setRows([]);
+    updateRows(() => [newRow()]);
     setBusy(false);
     setNotice("");
     setError("");
+    stream.begin();
   }
 
-  function patch(id: string, value: Partial<Row>) {
-    setRows((current) => current.map((row) => row.id === id ? { ...row, ...value } : row));
+  function patchRow(id: string, update: (row: Row) => Row) {
+    updateRows((current) => current.map((row) => row.id === id ? update(row) : row));
   }
 
+  function patchVolume(id: string, input: Partial<SeriesVolume>) {
+    patchRow(id, (row) => {
+      const volume = { ...row.volume, ...input };
+      if (input.custom) volume.custom = { ...row.volume.custom, ...input.custom };
+      if (input.isRead) volume.isReading = false;
+      if (input.isReading) volume.isRead = false;
+      return { ...row, volume, inferredVolume: Object.hasOwn(input, "seriesIndex") ? false : row.inferredVolume };
+    });
+  }
+
+  const knownCategories = BOOK_AI_GROUPS.flatMap((group) => {
+    const root = cats.find((node) => node.parentId == null && node.name === group);
+    return root ? cats.filter((node) => node.parentId === root.id).map(({ name }) => ({ group, name })) : [];
+  });
   function merge(result: BookAiCandidate[]) {
-    setRows((current) => {
-      const added: Row[] = [];
+    updateRows((current) => {
+      const updated = [...current];
       for (const item of result) {
-        if (current.length + added.length >= 100 ||
-            [...current, ...added].some((row) => isSameSeriesVolume(row, item))) continue;
-        added.push({ id: crypto.randomUUID(), include: true, title: item.title,
-          seriesIndex: item.seriesIndex, originalTitle: item.originalTitle, subtitle: item.subtitle,
-          originalSubtitle: item.originalSubtitle, publishDate: item.publishDate, authors: item.authors,
-          country: item.country, sources: item.sources, inferredVolume: item.inferredVolume });
+        const existing = updated.findIndex(({ volume }) => isSameSeriesVolume(volume, item));
+        const target = existing >= 0 ? existing : updated.findIndex((row) => !hasDraft(row));
+        if (target < 0 && updated.length >= 100) continue;
+        const row = updated[target] ?? newRow();
+        const current = row.volume;
+        const categories = item.categories.filter(({ group, name }) =>
+          knownCategories.some((category) => category.group === group && category.name === name)).map(({ name }) => name);
+        const volume = { ...current, title: current.title.trim() ? current.title : item.title,
+          seriesIndex: current.seriesIndex ?? item.seriesIndex,
+          originalTitle: current.originalTitle?.trim() ? current.originalTitle : item.originalTitle,
+          subtitle: current.subtitle?.trim() ? current.subtitle : item.subtitle,
+          originalSubtitle: current.originalSubtitle?.trim() ? current.originalSubtitle : item.originalSubtitle,
+          publishDate: current.publishDate?.trim() ? current.publishDate : item.publishDate,
+          categories: current.categories?.length ? current.categories : categories };
+        const next = { ...row, volume, sources: item.sources, inferredVolume: current.seriesIndex == null ? item.inferredVolume : row.inferredVolume };
+        if (target < 0) updated.push(next);
+        else updated[target] = next;
       }
-      return [...current, ...added];
+      return updated;
     });
   }
 
   async function fill() {
     if (!choice || !members) return;
+    commitFocusedField();
     const id = crypto.randomUUID();
     job.current = id;
+    stream.begin(id);
     setBusy(true);
     setError("");
     setNotice("正在查询系列资料。检索可能需要等候，可随时取消。");
     try {
       const first = members[0];
       const result = await window.bookAi.fill({
-        id, title: choice.name, author: first?.authors.join("、") || "", categories: [],
+        id, title: choice.name, author: first?.authors.join("、") || "", categories: knownCategories,
         series: { originalName: first?.seriesOriginal || "", members: members.map(({ title, originalTitle, seriesIndex }) =>
           ({ title, originalTitle, seriesIndex })) }
       });
       if (job.current !== id) return;
       if (!result.ok) { setError(result.message); setNotice(""); return; }
       merge(result.value);
-      setNotice(result.value.length ? "请勾选要添加的卷册，核对后点「确定添加」。" : "暂未查到有来源的缺失卷册，可以手动补录。");
+      setNotice(result.value.length ? "请核对草稿并勾选要入库的卷册。" : "暂未查到有来源的缺失卷册，可以手动补录。");
     } catch {
       if (job.current === id) { setError("AI 系列查询失败"); setNotice(""); }
     } finally {
@@ -99,12 +158,14 @@ export default function SeriesCompletionDialog({ onClose, onCreate }: {
   }
 
   async function save() {
-    if (saving || !members || !checked.length) return;
+    if (saving || !members) return;
+    commitFocusedField();
+    const volumes = liveRows.current.filter((row) => row.include && hasDraft(row)).map(({ volume }) => volume);
+    if (!volumes.length) return;
     setError("");
-    if (checked.some((row) => !row.title.trim())) { setError("请填写勾选卷册的书名"); return; }
+    if (volumes.some((volume) => !volume.title.trim())) { setError("请填写勾选卷册的书名"); return; }
     setSaving(true);
     try {
-      const volumes = checked.map(({ id: _id, include: _include, sources: _sources, inferredVolume: _inferred, ...volume }) => volume);
       const result = await onCreate({ mode: "series-complete", seriesId: selected, volumes });
       if (!result.ok) setError(result.msg || "批量补全失败");
     } catch {
@@ -112,9 +173,25 @@ export default function SeriesCompletionDialog({ onClose, onCreate }: {
     } finally { setSaving(false); }
   }
 
+  function cell(row: Row, field: FieldDef) {
+    const { volume } = row;
+    if (field.builtin === 3 || field.type === "image") return <span className="dim" title="入库后可编辑">—</span>;
+    const values = draftValuesOf(field, volume);
+    if (!canEditField(field)) return <span className="dim">{values.join("、") || "—"}</span>;
+    if (field.patchKey === "seriesIndex") return <>
+      <input className="vp-in" type="number" min={0} max={10000} step="any" aria-label="卷号" value={volume.seriesIndex ?? ""}
+        onChange={(event) => patchVolume(row.id, { seriesIndex: event.target.value ? Number(event.target.value) : null })} />
+      {row.inferredVolume ? <small>推定</small> : null}
+    </>;
+    if (field.patchKey === "title" || field.patchKey === "publishDate") return <input className="vp-in" aria-label={field.label}
+      value={values[0] || ""} onChange={(event) => patchVolume(row.id, patchOf(field, [event.target.value]))} />;
+    return <FieldEditor field={field} values={values} pickAll={field.patchKey === "categories" ? cats : undefined}
+      onCommit={(next) => patchVolume(row.id, patchOf(field, next))} />;
+  }
+
   return createPortal(<>
     <div className="mask on" onClick={() => { if (!saving) onClose(); }} />
-    <section className="cadmin vp series-completion" role="dialog" aria-modal="true" aria-label="批量补全系列"
+    <section ref={panel} className="cadmin vp series-completion" role="dialog" aria-modal="true" aria-label="批量补全系列"
       onKeyDown={(event) => {
         if (event.key === "Escape" && !event.nativeEvent.isComposing && !saving) {
           event.stopPropagation();
@@ -122,11 +199,13 @@ export default function SeriesCompletionDialog({ onClose, onCreate }: {
         }
       }}>
       <header className="cad-h">
-        <h3>批量补全系列</h3><span className="spacer" />
+        <h3>批量补全系列</h3>
+        {initialSeriesId && choice ? <span className="dim">{choice.name}</span> : null}
+        <span className="spacer" />
         <button className="xbtn" type="button" aria-label="关闭" onClick={onClose} disabled={saving}>×</button>
       </header>
       <div className="vp-b series-completion-body">
-        <label className="vp-row"><span className="vp-l">查找系列</span>
+        {!initialSeriesId ? <><label className="vp-row"><span className="vp-l">查找系列</span>
           <input className="vp-in" autoFocus value={search} onChange={(e) => setSearch(e.target.value)} disabled={saving} />
         </label>
         <label className="vp-row"><span className="vp-l">选择系列</span>
@@ -135,42 +214,44 @@ export default function SeriesCompletionDialog({ onClose, onCreate }: {
             {choice && !shown.includes(choice) ? <option value={selected}>{choice.name} · {choice.mediaType}</option> : null}
             {shown.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.mediaType}</option>)}
           </select>
-        </label>
-        {members?.length ? <details>
-          <summary>已入库 {members.length} 卷</summary>
-          <ul>{members.map((book) => <li key={book.id}>{book.seriesIndex == null ? "" : `第 ${book.seriesIndex} 卷 · `}{book.title}</li>)}</ul>
-        </details> : null}
-        <div className="settings-actions">
-          <button className="mini" type="button" disabled={!members || busy || saving} onClick={() => void fill()}>AI 补全</button>
+        </label></> : null}
+        <div className="settings-actions series-completion-toolbar">
+          <button className="mini primary" type="button" disabled={!choice || !members || busy || saving} onClick={() => void fill()}>AI 补全</button>
           {busy ? <button className="mini" type="button" onClick={() => { cancelJob(); setBusy(false); setNotice("已取消查询"); }}>取消查询</button> : null}
           <button className="mini" type="button" disabled={!members || saving || rows.length >= 100}
-            onClick={() => setRows((items) => [...items, newRow()])}>手动添加卷册</button>
+            onClick={() => updateRows((items) => [...items, newRow()])}>新增行</button>
         </div>
         {notice ? <p role="status">{notice}</p> : null}
-        {rows.length ? <table className="series-completion-table">
-          <thead><tr><th>添加</th><th>卷号</th><th>书名</th><th>出版日期</th><th>来源</th><th>操作</th></tr></thead>
-          <tbody>{rows.map((row) => <tr key={row.id}>
-            <td><input type="checkbox" aria-label="添加此卷" checked={row.include} disabled={saving}
-              onChange={(e) => patch(row.id, { include: e.target.checked })} /></td>
-            <td><input className="vp-in" type="number" min={0} max={10000} step="any" aria-label="卷号" value={row.seriesIndex ?? ""} disabled={saving}
-              onChange={(e) => patch(row.id, { seriesIndex: e.target.value ? Number(e.target.value) : null, inferredVolume: false })} />
-              {row.inferredVolume ? <small>推定</small> : null}</td>
-            <td><input className="vp-in" aria-label="书名" value={row.title} disabled={saving}
-              onChange={(e) => patch(row.id, { title: e.target.value })} /></td>
-            <td><input className="vp-in" aria-label="出版日期" value={row.publishDate || ""} disabled={saving}
-              onChange={(e) => patch(row.id, { publishDate: e.target.value })} /></td>
-            <td>{[...new Set(row.sources?.map(({ url }) => url))].map((url, index) =>
-              <a key={url} href={url} target="_blank" rel="noreferrer">资料 {index + 1}</a>)}</td>
-            <td><button className="mini" type="button" disabled={saving}
-              onClick={() => setRows((items) => items.filter(({ id }) => id !== row.id))}>移除</button></td>
-          </tr>)}</tbody>
-        </table> : null}
+        <BookAiOutput output={stream.output} />
+        {selected ? <fieldset className="detail-fields" disabled={saving}><div className="series-completion-grid">
+          <table className="series-completion-table" style={{ width: 188 + columns.reduce((total, column) => total + column.width, 0) }}>
+            <colgroup><col style={{ width: 44 }} />
+              {columns.map(({ field, width }) => <col key={field.key} style={{ width }} />)}
+              <col style={{ width: 70 }} /><col style={{ width: 74 }} />
+            </colgroup>
+            <thead><tr><th>添加</th>
+              {columns.map(({ field, width }) => <th key={field.key}>{field.label}
+                <ColumnResizeHandle label={field.label} width={width} onResize={(next, persist) => resize(field.key, next, persist)} />
+              </th>)}
+              <th>来源</th><th>操作</th>
+            </tr></thead>
+            <tbody>{rows.map((row) => <tr key={row.id}>
+              <td><input type="checkbox" aria-label="添加此卷" checked={row.include}
+                onChange={(event) => patchRow(row.id, (current) => ({ ...current, include: event.target.checked }))} /></td>
+              {columns.map(({ field }) => <td key={field.key} className="ctl">{cell(row, field)}</td>)}
+              <td>{[...new Set(row.sources?.map(({ url }) => url))].map((url, index) =>
+                <a key={url} href={url} target="_blank" rel="noreferrer">资料 {index + 1}</a>)}</td>
+              <td><button className="mini" type="button" onClick={() => updateRows((items) =>
+                items.length === 1 ? [newRow()] : items.filter(({ id }) => id !== row.id))}>移除</button></td>
+            </tr>)}</tbody>
+          </table>
+        </div></fieldset> : null}
         {error ? <p className="vp-err" role="alert">{error}</p> : null}
       </div>
       <footer className="cad-foot">
         <button className="mini" type="button" onClick={onClose} disabled={saving}>取消</button>
-        <button className="mini primary" type="button" disabled={saving || busy || !checked.length}
-          onClick={() => void save()}>{saving ? "正在添加…" : `确定添加 ${checked.length} 卷`}</button>
+        <button className="mini primary" type="button" disabled={saving || busy || !members || !checked.length}
+          onClick={() => void save()}>{saving ? "正在添加…" : "确定添加 " + checked.length + " 卷"}</button>
       </footer>
     </section>
   </>, document.body);

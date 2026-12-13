@@ -31,6 +31,10 @@ function seed(work) {
   const { openDb, closeDb } = require("../dist-electron/electron/db/index.js");
   const library = path.join(work, "library");
   const empty = path.join(work, "empty-library");
+  const cover = "fixture-cover.png";
+  fs.mkdirSync(path.join(library, "covers"), { recursive: true });
+  fs.writeFileSync(path.join(library, "covers", cover), Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAMCAIAAADQ/GvKAAAAEklEQVR4nGOwK1yLFTGMSqAjAFMAgoFVSFfHAAAAAElFTkSuQmCC", "base64"));
 
   const db = openDb(path.join(library, "library.db"));
   const addSeries = db.prepare("INSERT INTO series (media_type, name, zh_name) VALUES (?, ?, ?)");
@@ -88,7 +92,7 @@ function seed(work) {
     const coauthor = author.run("乙作者").lastInsertRowid;
     authorLink.run("n1", coauthor);
     authorLink.run("n3", coauthor);
-    db.prepare("UPDATE books SET country = '日本' WHERE id = 'n1'").run();
+    db.prepare("UPDATE books SET country = '日本', cover_file = ? WHERE id = 'n1'").run(cover);
     const imprint = db.prepare("INSERT INTO fields (key, label, type, ord, filterable) VALUES ('test-imprint', '版本', 'text', 100, 1)").run().lastInsertRowid;
     db.prepare("INSERT INTO book_field_values (book_id, field_id, val) VALUES ('n1', ?, '初版')").run(imprint);
   })();
@@ -115,6 +119,23 @@ async function smoke() {
   const work = fs.mkdtempSync(path.join(dataDir, ".smoke-views-"));
   const library = path.join(work, "library");
   const empty = path.join(work, "empty-library");
+  const testApp = path.join(work, "app");
+  const closeRequest = path.join(work, "close-request");
+  const manifest = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
+  fs.mkdirSync(testApp);
+  fs.writeFileSync(path.join(testApp, "package.json"), JSON.stringify({ name: manifest.name, version: manifest.version, main: "smoke-main.cjs" }));
+  fs.writeFileSync(path.join(testApp, "smoke-main.cjs"), `
+const { app, BrowserWindow } = require("electron");
+const fs = require("node:fs");
+app.setAppPath(${JSON.stringify(root)});
+require(${JSON.stringify(path.join(root, manifest.main))});
+const closeRequest = ${JSON.stringify(closeRequest)};
+fs.watchFile(closeRequest, { interval: 100, persistent: false }, (stat) => {
+  if (!stat.size) return;
+  fs.unwatchFile(closeRequest);
+  BrowserWindow.getAllWindows()[0]?.close();
+});
+`);
   const env = { ...process.env, BOOKLIB_ROOT: library };
   delete env.NODE_OPTIONS;
   delete env.ELECTRON_RUN_AS_NODE;
@@ -125,7 +146,7 @@ async function smoke() {
     const child = spawn(
       electron,
       [
-        ".",
+        testApp,
         "--user-data-dir=" + path.join(work, "profile"),
         "--remote-debugging-port=" + port,
         "--disable-gpu",
@@ -507,6 +528,8 @@ async function smoke() {
     check("搜索在第二行左侧", chrome.searchBelow);
     if (process.platform === "win32") check("标签避开 Windows 原生窗口按钮", chrome.overlay);
     await until("全部默认表格", async () => (await count(BOOK_ROWS)) === 11, 10000);
+    check("书库内容切换时不重播整页淡入", await run(() =>
+      getComputedStyle(document.querySelector(".catalog-page .table")).animationName === "none"));
     const allTitles = await run(() => [...document.querySelectorAll(".table:not(.sertable) tbody td.title")].map((e) => e.textContent.trim()));
     check("「全部」表格含所有媒介", allTitles.includes("银河英雄传说 1 黎明篇") && allTitles.includes("苍蓝钢铁 1"));
     check("「全部」工具栏计数一致", (await totalText()).includes("共 11 本"), await totalText());
@@ -907,7 +930,8 @@ async function smoke() {
     await until("切回书库时临时搜索保留", async () => (await count(BOOK_ROWS)) === 5 && (await searchValue()) === "星海", 10000);
 
     const namedButton = (scope, title) => run((selector, name) => {
-      const button = [...document.querySelectorAll(selector + " button")].find((item) => item.textContent.trim() === name);
+      const button = [...document.querySelectorAll(selector + " button")]
+        .find((item) => item.textContent.trim() === name || item.getAttribute("aria-label") === name);
       if (!button || button.disabled) return false;
       button.click();
       return true;
@@ -932,7 +956,7 @@ async function smoke() {
       select.dispatchEvent(new Event("change", { bubbles: true }));
       return true;
     }));
-    await until("系列卷目载入", () => namedButton(".series-completion", "手动添加卷册"));
+    await until("系列卷目载入", () => query('.series-completion tbody input[aria-label="书名"]'));
     await run(() => {
       const write = (selector, value) => {
         const input = document.querySelector(selector);
@@ -975,18 +999,93 @@ async function smoke() {
     await closeSettings();
     await openAiSettings();
     check("重新打开设置读取保存的豆瓣间隔", await getInterval() === "95");
+    assert(await namedButton(".settings-dlg", "皮肤"));
+    await until("外观设置已打开", () => query(".catalog-appearance-preview"));
+    for (const [label, value] of [["详情跟随封面取色", "full"], ["界面密度", "compact"], ["自动占位封面", "cloth"]]) {
+      await run((name, next) => {
+        const select = document.querySelector(`.catalog-appearance-settings select[aria-label="${name}"]`);
+        select.value = next;
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+      }, label, value);
+    }
+    await until("界面外观落盘", () => {
+      const saved = readConfig().viewPreferences.catalogAppearance;
+      return saved?.tint === "full" && saved.density === "compact" && saved.placeholder === "cloth";
+    });
     await closeSettings();
+    await run(() => document.querySelector('tr[data-book-id="n1"] .iconcell').click());
+    await until("书目侧栏载入", () => query(".drawer.on .catalog-summary"));
+    const coverSample = await run(async () => {
+      const image = document.querySelector(".drawer.on img.dc");
+      if (!image) return { file: (await window.api.getBook("n1")).book.cover, details: document.querySelector(".drawer.on .dcwrap")?.innerText };
+      await image.decode();
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 1;
+      const context = canvas.getContext("2d");
+      context.drawImage(image, 0, 0, 1, 1);
+      try { return [...context.getImageData(0, 0, 1, 1).data]; }
+      catch (error) { return { error: error.name }; }
+    });
+    assert.deepEqual(coverSample, [62, 113, 173, 255]);
+    await until("真实封面取色覆盖侧栏", () => run(() => {
+      const drawer = document.querySelector('.drawer.catalog-detail.on[data-cover-tint="full"]');
+      if (!drawer?.querySelector("img.dc")?.naturalWidth) return false;
+      const styles = [drawer, drawer.querySelector(".dh"), drawer.querySelector(".catalog-detail-footer")];
+      return styles.every(node => getComputedStyle(node).getPropertyValue("--cover-tone").trim() === "#3e71ad");
+    }));
+    assert(await namedButton(".drawer.on", "固定"));
+    await until("固定侧栏让出书库区域", () => run(() => document.querySelector(".drawer.on.pinned") &&
+      parseFloat(getComputedStyle(document.querySelector(".app > .body")).marginRight) > 300));
+    assert(await run(() => {
+      const button = document.querySelector('.drawer.on button[aria-label="下一本"]');
+      if (!button || button.disabled) return false;
+      button.click();
+      return true;
+    }));
+    await until("按当前书目排序切到下一本", () => run(() => {
+      const title = document.querySelector(".drawer.on .catalog-summary h3");
+      return title && !title.textContent.includes("银河英雄传说 1 黎明篇");
+    }));
+    await run(() => document.querySelector('tr[data-book-id="n1"] .iconcell').click());
+    await until("切回带真实封面的书目", () => run(() => document.querySelector(".drawer.on .catalog-summary h3")?.textContent.includes("银河英雄传说 1 黎明篇")));
+    await run(() => document.querySelector('.drawer.on [data-section="basic"] .catalog-empty-toggle').click());
+    assert(await run(() => {
+      const button = document.querySelector('.drawer.on [data-field-key="subtitle"] .catalog-field-display');
+      button?.click();
+      return !!button;
+    }));
+    await run(() => {
+      const input = document.querySelector('.drawer.on [data-field-key="subtitle"] input');
+      input.focus();
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, "关闭窗口时保存");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
     checkNoExceptions();
+    if (process.platform === "win32") {
+      fs.writeFileSync(closeRequest, "close\n");
+      for (let attempt = 0; app.child.exitCode == null && attempt < 100; attempt++) await wait(100);
+      assert.equal(app.child.exitCode, 0, "保存成功后窗口应该关闭");
+      const { DatabaseSync } = await import("node:sqlite");
+      const persisted = new DatabaseSync(path.join(library, "library.db"), { readOnly: true });
+      try { check("关闭窗口时保存仍获焦的字段", persisted.prepare("SELECT subtitle FROM books WHERE id = 'n1'").get().subtitle === "关闭窗口时保存"); }
+      finally { persisted.close(); }
+    }
 
     console.log("\n视图冒烟通过");
   } catch (error) {
+    console.error(error);
     if (app?.logs()) console.error(app.logs());
     throw error;
   } finally {
     await app?.close();
+    await wait(300);
     const cleanup = fs.realpathSync(work);
     if (path.dirname(cleanup) === dataDir && path.basename(cleanup).startsWith(".smoke-views-")) {
-      fs.rmSync(cleanup, { recursive: true, maxRetries: 5, retryDelay: 200 });
+      try {
+        fs.rmSync(cleanup, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+      } catch (e) {
+        console.warn("Cleanup warning:", e.message);
+      }
     }
   }
 }

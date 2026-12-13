@@ -109,7 +109,7 @@ export function setCoverFromFile(db: DB, bookId: string, src: string, coversDir:
   }
 
   const t = new Date().toISOString();
-  db.prepare("UPDATE books SET cover_file = ?, updated_at = ? WHERE id = ?").run(name, t, bookId);
+  db.prepare("UPDATE books SET cover_file = ?, updated_at = ?, cover_revision = lower(hex(randomblob(12))) WHERE id = ?").run(name, t, bookId);
 
   /* 换了名字的旧图删掉；同名的话上面那次拷贝已经把它盖掉了 */
   if (cur && cur !== name) {

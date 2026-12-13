@@ -22,9 +22,15 @@ assert.ok(!occupied, "The CDP test port is already in use");
 
 // A loopback proxy counts requests and can fail one poll without touching the NAS container.
 const observed = { events: 0, failEvents: 0, lostWrites: 0, writeBodies: [], assets: new Map(), conditional: 0,
-  assetsBySession: new Map(), firstRequestValidators: 0, versionReply: undefined };
+  assetsBySession: new Map(), firstRequestValidators: 0, versionReply: undefined, offline: false, commands: 0,
+  drawerWrites: null, listGate: null, listReads: null };
 const proxy = backend.protocol === "http:" && backend.hostname === "127.0.0.1" ? http.createServer(async (req, res) => {
   const route = new URL(req.url, backend);
+  if (route.pathname === "/api/v1/commands") observed.commands++;
+  if (observed.offline && route.pathname.startsWith("/api/v1")) {
+    res.writeHead(503, { "content-type": "application/json" }).end('{"error":"synthetic outage"}');
+    return;
+  }
   if (route.pathname === "/api/v1" && observed.versionReply !== undefined) {
     const status = observed.versionReply === null ? 503 : 200;
     res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(observed.versionReply));
@@ -49,11 +55,18 @@ const proxy = backend.protocol === "http:" && backend.hostname === "127.0.0.1" ?
   }
   let body;
   let drop = false;
-  if (observed.lostWrites && route.pathname === "/api/v1/commands") {
+  if ((observed.lostWrites || observed.drawerWrites || observed.listReads !== null) && route.pathname === "/api/v1/commands") {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     body = Buffer.concat(chunks);
     const command = JSON.parse(body.toString());
+    if (command.name === "books:list" && observed.listReads !== null) {
+      observed.listReads++;
+      if (observed.listGate && command.args[0]?.quickFacets?.some(rule => rule.value === "review")) {
+        await observed.listGate;
+      }
+    }
+    if (command.name === "books:update") observed.drawerWrites?.push(command.args.slice(0, 2));
     if (command.name === "books:update" && command.args[1]?.rating === 9.4) {
       observed.writeBodies.push(body.toString());
       drop = observed.lostWrites-- > 1;
@@ -81,13 +94,51 @@ const localLibrary = path.join(work, "local");
 const manifest = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
 const testApp = path.join(work, "app");
 const dialogs = path.join(work, "dialogs.jsonl");
+const annualPng = path.join(work, "annual.png");
 fs.mkdirSync(testApp);
 fs.writeFileSync(path.join(testApp, "package.json"), JSON.stringify({ name: manifest.name, version: manifest.version, main: "test.cjs" }));
 fs.writeFileSync(path.join(testApp, "test.cjs"), `
 const { app, dialog } = require("electron");
 const fs = require("node:fs");
 app.setAppPath(${JSON.stringify(root)});
+const networkFetch = globalThis.fetch;
+const fixtureUrl = "https://en.wikipedia.org/wiki/Synthetic_series_fixture";
+globalThis.fetch = (input, options) => {
+  const url = new URL(input instanceof Request ? input.url : input);
+  if (url.hostname.endsWith(".wikipedia.org") && url.pathname === "/w/api.php") {
+    return Promise.resolve(Response.json({ query: { pages: [{ pageid: 17, fullurl: fixtureUrl,
+      title: "合成卷目", extract: "第 3 卷由合成作者创作，2024 年 2 月首次出版。" }] } }));
+  }
+  if (url.href !== "http://127.0.0.1:48290/v1/chat/completions") return networkFetch(input, options);
+  const request = JSON.parse(options.body);
+  const series = request.messages.some((message) => message.role === "user" && message.content.includes("北线纪行"));
+  if (request.model !== "synthetic-book-model" || !series) return Promise.resolve(Response.json({}, { status: 400 }));
+  const candidates = request.tools ? [] : [{ title: "合成 AI 补全卷", seriesIndex: 3, authors: ["合成作者"],
+    publishDate: "2024-02", sources: ["title", "seriesIndex", "authors", "publishDate"].map((field) => ({ field, url: fixtureUrl })) }];
+  if (request.stream && candidates.length) {
+    const content = JSON.stringify({ candidates });
+    const split = content.indexOf("seriesIndex");
+    const delimiter = String.fromCharCode(10, 10);
+    const encoder = new TextEncoder();
+    const event = (delta) => encoder.encode("data: " + JSON.stringify({ choices: [{ index: 0, delta }] }) + delimiter);
+    return Promise.resolve(new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(event({ content: content.slice(0, split), reasoning_content: "内部推理不显示" }));
+        setTimeout(() => {
+          controller.enqueue(event({ content: content.slice(split) }));
+          controller.enqueue(encoder.encode("data: [DONE]" + delimiter));
+          controller.close();
+        }, 850);
+      }
+    }), { headers: { "content-type": "text/event-stream" } }));
+  }
+  return Promise.resolve(Response.json({ choices: [{ message: { content: JSON.stringify({ candidates }) } }] }));
+};
 const original = dialog.showMessageBox.bind(dialog);
+const saveFile = dialog.showSaveDialog.bind(dialog);
+dialog.showSaveDialog = (...args) => args.at(-1)?.defaultPath?.endsWith("阅读回顾.png")
+  ? Promise.resolve({ canceled: false, filePath: ${JSON.stringify(annualPng)} })
+  : saveFile(...args);
 dialog.showMessageBox = (...args) => {
   const options = args.at(-1);
   const preview = options.title === "预览个人阅读记录差异";
@@ -136,14 +187,13 @@ function connect(target) {
 }
 
 let next = 0;
-function evaluate(fn, ...args) {
+function debugCommand(method, params, label = method) {
   const id = ++next;
-  const expression = "(" + fn.toString() + ")(" + args.map((value) => JSON.stringify(value)).join(",") + ")";
   const transport = socket;
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       transport.removeEventListener("message", handler);
-      reject(new Error("CDP evaluation timed out: " + fn.toString().replace(/\s+/g, " ").slice(0, 160) + "\n" + logs));
+      reject(new Error("CDP evaluation timed out: " + label + "\n" + logs));
     }, 12_000);
     function handler(event) {
       const msg = JSON.parse(event.data);
@@ -152,11 +202,18 @@ function evaluate(fn, ...args) {
       transport.removeEventListener("message", handler);
       if (msg.error || msg.result?.exceptionDetails) {
         reject(new Error(msg.error?.message || msg.result.exceptionDetails.exception?.description || "CDP evaluation failed"));
-      } else resolve(msg.result?.result?.value);
+      } else resolve(msg.result);
     }
     transport.addEventListener("message", handler);
-    transport.send(JSON.stringify({ id, method: "Runtime.evaluate", params: { expression, returnByValue: true, awaitPromise: true } }));
+    transport.send(JSON.stringify({ id, method, params }));
   });
+}
+
+async function evaluate(fn, ...args) {
+  const expression = "(" + fn.toString() + ")(" + args.map((value) => JSON.stringify(value)).join(",") + ")";
+  const response = await debugCommand("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true },
+    fn.toString().replace(/\s+/g, " ").slice(0, 160));
+  return response?.result?.value;
 }
 
 async function click(label, scope = "body") {
@@ -167,6 +224,22 @@ async function click(label, scope = "body") {
     return !!button;
   }, label, scope);
   assert.ok(clicked, "Missing button: " + label);
+}
+
+async function closeReadingBackdrop() {
+  const point = await evaluate(() => {
+    const box = document.querySelector(".reading-dialog[open]").getBoundingClientRect();
+    return { x: box.left / 2, y: box.top + box.height / 2 };
+  });
+  await debugCommand("Input.dispatchMouseEvent", { type: "mousePressed", ...point, button: "left", clickCount: 1 });
+  await debugCommand("Input.dispatchMouseEvent", { type: "mouseReleased", ...point, button: "left", clickCount: 1 });
+  await until("Reading dialog stayed open after a backdrop click", () => evaluate(() => !document.querySelector(".reading-dialog[open]")));
+}
+
+async function dragPoint(x, y, dx, dy) {
+  await debugCommand("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 });
+  await debugCommand("Input.dispatchMouseEvent", { type: "mouseMoved", x: x + dx, y: y + dy, button: "left", buttons: 1 });
+  await debugCommand("Input.dispatchMouseEvent", { type: "mouseReleased", x: x + dx, y: y + dy, button: "left", clickCount: 1 });
 }
 
 const has = (selector, text) => evaluate((sel, content) =>
@@ -233,8 +306,21 @@ try {
   await click("登录", ".nas-connect");
   await until("Original library view did not open after NAS login", () => has(".body", "冬夜列车"));
   assert.equal(await evaluate(() => document.querySelectorAll(".nas-library, .nas-catalog").length), 0);
-  assert.equal(await evaluate(() => [...document.querySelectorAll(".topbar button")]
-    .filter((item) => item.textContent.trim() === "刷新").length), 1);
+  assert.equal(await evaluate(() => document.querySelectorAll(".topbar .nas-sync-btn").length), 1);
+  assert.equal(await evaluate(() => {
+    const svg = document.querySelector(".topbar .nas-sync-btn .nas-sync-rings");
+    const r = svg?.getBoundingClientRect();
+    return !!r && r.width >= 20 && r.height >= 20;
+  }), true);
+  if (process.env.NAS_SYNC_DEMO_PATH) {
+    const clip = await evaluate(() => {
+      const topbar = document.querySelector(".topbar");
+      const r = topbar.getBoundingClientRect();
+      return { x: Math.max(0, r.right - 260), y: r.top, width: Math.min(260, r.right), height: r.height + 6, scale: 2 };
+    });
+    const { data } = await debugCommand("Page.captureScreenshot", { format: "png", clip });
+    fs.writeFileSync(process.env.NAS_SYNC_DEMO_PATH, Buffer.from(data, "base64"));
+  }
   assert.equal(await has(".topbar", "退出 NAS"), false);
   assert.equal(await evaluate(() => document.querySelectorAll('.topbar button[aria-label="更多"]').length), 1);
   const serverVersion = JSON.parse(fs.readFileSync(new URL("../../server/package.json", import.meta.url), "utf8")).version;
@@ -307,13 +393,77 @@ try {
   const coverRequestsBefore = coverHits();
   assert.ok(await readCover(cover));
   assert.ok(await readCover(cover));
+  const pixels = await evaluate(async (src) => {
+    const image = new Image();
+    await new Promise((resolve, reject) => {
+      image.onload = resolve;
+      image.onerror = () => reject(new Error("封面读取失败"));
+      image.src = src;
+    });
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 1;
+    const context = canvas.getContext("2d");
+    context.drawImage(image, 0, 0, 1, 1);
+    try { return [...context.getImageData(0, 0, 1, 1).data]; }
+    catch (error) { return error.name; }
+  }, cover);
+  assert.ok(Array.isArray(pixels), `NAS cover pixels are unreadable: ${pixels}`);
   if (proxy) {
     assert.ok(coverHits() - coverRequestsBefore <= 1, "The same cover missed the session cache");
+    phase = "延迟筛选保留书架与热封面";
+    await click("书柜", ".toolbar");
+    const captureCover = () => evaluate((src) => {
+      const image = [...document.querySelectorAll(".catalog-shelf .card img")].find(item => item.src === src);
+      if (!image) return false;
+      image.loading = "eager";
+      if (!image.complete || !image.naturalWidth) return false;
+      window.__warmCover = image;
+      return true;
+    }, cover);
+    await until("The shelf did not display the warm cover", captureCover);
+    const shelfHits = coverHits();
+    observed.listReads = 0;
+    let releaseList;
+    observed.listGate = new Promise(resolve => { releaseList = resolve; });
+    try {
+      assert.ok(await evaluate(() => {
+        const filter = [...document.querySelectorAll(".quick-facet")].find(item => item.firstElementChild?.textContent === "有书评");
+        filter?.click();
+        return !!filter;
+      }));
+      await until("The delayed filter did not start", () => observed.listReads === 1);
+      assert.ok(await evaluate(() => {
+        const image = window.__warmCover;
+        return document.querySelector(".catalog-results-status") && image.isConnected && image.naturalWidth > 0 &&
+          document.querySelectorAll(".catalog-shelf .card").length === 3;
+      }), "Filtering replaced the mounted shelf before the result arrived");
+    } finally {
+      releaseList();
+      observed.listGate = null;
+    }
+    await until("Delayed filter result did not replace the previous results", () => evaluate(() =>
+      document.querySelectorAll(".catalog-shelf .card").length === 1 && window.__warmCover.isConnected));
+    assert.equal(coverHits(), shelfHits, "Filtering fetched the same cover again");
+    const completedReads = observed.listReads;
+    await click("阅读记录", ".topbar");
+    await until("Reading page did not render", () => has(".topbar .seg .on", "阅读记录"));
+    assert.equal(await evaluate(() => window.__warmCover.isConnected && window.__warmCover.closest(".catalog-page").hidden), true);
+    await click("书库", ".topbar");
+    await until("Returning to the shelf did not reuse the warm cover", () => evaluate(() =>
+      window.__warmCover.isConnected && window.__warmCover.naturalWidth > 0 && !window.__warmCover.closest(".catalog-page").hidden));
+    assert.equal(coverHits(), shelfHits, "Returning to the shelf fetched the same cover again");
+    assert.equal(observed.listReads, completedReads, "Returning to an unchanged shelf repeated the catalog query");
+    observed.listReads = null;
+    await click("清除条件", ".toolbar");
+    await until("Clearing the filter did not restore the shelf", () => evaluate(() => document.querySelectorAll(".catalog-shelf .card").length === 3));
+    await click("表格", ".toolbar");
+    await until("The catalog did not return to the table", () => has(".table", "冬夜列车"));
     const conditionalBefore = observed.conditional;
     const coverCheck = new URL(cover);
     coverCheck.searchParams.set("v", "revalidate-test");
     assert.ok(await readCover(coverCheck.href));
     assert.equal(observed.conditional - conditionalBefore, 1, "Changed cover revision did not revalidate");
+    assert.ok(await readCover(cover));
     phase = "轮询失败退避与重连补查";
     await evaluate(() => {
       window.__pollTest = { status: "", refreshes: 0 };
@@ -330,6 +480,10 @@ try {
     await until("The recovered connection did not reconcile the library", () =>
       evaluate(() => window.__pollTest.refreshes > 0 && window.__pollTest.status === "connected"), 10_000);
     phase = "同账号跨设备更新与丢失保存响应";
+    // CDP can drive a background window, but Chromium only delivers normal form blur
+    // events when the document has focus.
+    await debugCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
+    assert.ok(await evaluate(() => document.hasFocus()), "The rating editor test needs document focus");
     const login = await fetch(backend.origin + "/api/v1/session", { method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ username, password }) }).then((res) => res.json());
     const before = await evaluate(() => window.__pollTest.refreshes);
@@ -350,7 +504,12 @@ try {
     await until("Same-account write did not trigger automatic refresh",
       () => evaluate((count) => window.__pollTest.refreshes > count, before), 75_000);
     assert.equal(await evaluate((selector) => document.querySelector(selector)?.value, ratingCell + " input"), "8.8");
-    await evaluate((selector) => document.querySelector(selector)?.blur(), ratingCell + " input");
+    assert.ok(await evaluate((selector) => {
+      const input = document.querySelector(selector);
+      if (document.activeElement !== input) return false;
+      input.blur();
+      return true;
+    }, ratingCell + " input"), "Rating editor lost focus before the conflict check");
     await until("The conflict dialog did not preserve both values", () => has(".nas-draft-dialog", "8.7"));
     assert.ok(await has(".nas-draft-dialog", "8.8"));
     const stale = await evaluate(async (opened) =>
@@ -384,10 +543,266 @@ try {
     await evaluate(() => window.nasApi.setUnsaved(false));
   }
   phase = "原有 NAS 功能";
-  await click("刷新", ".topbar");
+  await evaluate(() => document.querySelector(".topbar .nas-sync-btn")?.click());
+  await until("Sync popover did not open", () => has(".nas-sync-popover", "立即同步"));
+  assert.equal(await evaluate(() => document.querySelectorAll(".nas-sync-popover .nas-sync-rings").length), 0);
+  await click("立即同步", ".nas-sync-popover");
   await until("Refresh lost NAS catalog", () => has(".body", "冬夜列车"));
   await click("阅读记录", ".topbar");
-  await until("Original reading statistics not shown", () => has(".rd-left", "本有日期"));
+  await until("Original reading statistics not shown", () => has(".rd-left", "有日期"));
+  phase = "阅读功能入口与 PNG 导出";
+  const suggestions = await evaluate(async () => {
+    await window.api.updateBook("demo-spring", { states: ["实体"] });
+    const books = [];
+    for (const title of ["推荐合成甲", "推荐合成乙", "推荐合成丙"]) {
+      const result = await window.api.createDraftBook({ title, mediaType: "小说", states: ["实体"] });
+      if (!result.ok) throw new Error(result.msg);
+      if (!result.book.states.includes("实体")) throw new Error("Recommendation fixture has no copy");
+      books.push(result.book.id);
+    }
+    return books;
+  });
+  assert.equal(suggestions.length, 3);
+  await click("下一本", ".rd-right");
+  await until("Recommendations dialog is missing", () => has(".reading-dialog[open]", "接着读系列"));
+  await click("换一本单册", ".reading-dialog");
+  await until("Recommendations did not show a standalone title", () => has(".reading-suggestion h4", "推荐合成"));
+  const suggestedTitle = () => evaluate(() => document.querySelector(".reading-suggestion h4")?.textContent);
+  const initialSuggestion = await suggestedTitle();
+  await click("换一本", ".reading-dialog");
+  await until("Changing a suggestion immediately repeated the current book", async () => await suggestedTitle() !== initialSuggestion);
+  const secondSuggestion = await suggestedTitle();
+  await click("换一本", ".reading-dialog");
+  await until("The third draw repeated a book within the same round", async () => {
+    const title = await suggestedTitle();
+    return title && title !== initialSuggestion && title !== secondSuggestion;
+  });
+  const suggestion = await suggestedTitle();
+  await click("翻翻存书", ".reading-dialog");
+  await until("Stored-book recommendations did not show categories and ownership", () => evaluate(() =>
+    [...document.querySelectorAll(".reading-suggestion p")].some((item) => item.textContent.startsWith("分类")) &&
+    [...document.querySelectorAll(".reading-suggestion p")].some((item) => item.textContent.startsWith("拥有"))));
+  const previousOldest = await suggestedTitle();
+  await click("换一本单册", ".reading-dialog");
+  assert.equal(await suggestedTitle(), suggestion);
+  await click("翻翻存书", ".reading-dialog");
+  assert.equal(await suggestedTitle(), previousOldest);
+  await click("换一本单册", ".reading-dialog");
+  await click("想读", ".reading-dialog");
+  await until("Want-to-read was not saved by the recommendations dialog", () => has(".reading-suggestion", "已标想读"));
+  await click("查看详情", ".reading-dialog");
+  await until("Suggested book details did not open", () => has(".drawer.on .catalog-summary h3", suggestion));
+  assert.ok(await has(".drawer.on .catalog-actions", "已标想读"));
+  await click("关闭", ".drawer.on");
+  await until("Recommendations did not reopen at the same suggestion", () => has(".reading-dialog[open] .reading-suggestion h4", suggestion));
+  assert.ok(await has(".reading-suggestion", "已标想读"));
+  await closeReadingBackdrop();
+  await click("年度回顾", ".rd-right");
+  await until("Annual preview did not render", () => evaluate(() => document.querySelector(".reading-annual-preview")?.width === 1040));
+  await evaluate(() => {
+    const year = document.querySelector(".reading-dialog select");
+    year.value = "2026";
+    year.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await until("Annual excerpt row did not render", () => has(".reading-dialog .reading-feature-row", "冬夜列车的摘录"));
+  await click("选用书评摘录", ".reading-dialog");
+  await until("Annual excerpt was not loaded", () => has(".reading-quote-feedback", "已选用单册书评"));
+  assert.equal(await evaluate(() => document.querySelector(".reading-dialog .reading-feature-row input")?.value),
+    "跨年读完的合成书评。");
+  await click("导出 PNG", ".reading-dialog");
+  await until("Annual PNG was not saved", () => fs.existsSync(annualPng) && fs.statSync(annualPng).size > 24);
+  assert.equal(fs.readFileSync(annualPng).subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+  await closeReadingBackdrop();
+  await click("书库", ".topbar");
+  await until("Book details entry is missing", () => evaluate(() => {
+    const cell = document.querySelector('tr[data-book-id="demo-winter"] .iconcell');
+    cell?.click();
+    return !!cell;
+  }));
+  await until("Reading history entry is missing", () => has(".drawer.on", "阅读历史"));
+  if (!await evaluate(() => document.querySelector('.drawer.on [data-section="history"] .catalog-section-heading')?.getAttribute("aria-expanded") === "true")) {
+    await click("阅读状态", ".drawer.on");
+  }
+  assert.ok(await evaluate(() =>
+    !document.querySelector('.drawer.on [data-field-key="wish"]') &&
+    document.querySelector('.drawer.on [data-field-key="wishDate"] .detail-grip[draggable=true]') &&
+    ["wish", "wishDate"].every((key) => document.querySelector(`.table th[data-col="${key}"]`))));
+  const useDrawerField = async (field, value) => {
+    const selector = `.drawer.on [data-field-key="${field}"] input`;
+    await evaluate((key) => {
+      if (!document.querySelector(`.drawer.on [data-field-key="${key}"]`)) {
+        document.querySelector('.drawer.on [data-section="basic"] .catalog-empty-toggle')?.click();
+      }
+    }, field);
+    await until("Missing displayed field: " + field, () => evaluate((key) => {
+      const button = document.querySelector(`.drawer.on [data-field-key="${key}"] .catalog-field-display`);
+      if (!button) return false;
+      button.focus();
+      button.click();
+      return true;
+    }, field));
+    assert.ok(await evaluate((sel) => { document.querySelector(sel)?.focus(); return document.activeElement?.matches(sel); }, selector));
+    assert.ok(await filled(selector, value));
+  };
+  observed.drawerWrites = [];
+  await useDrawerField("subtitle", "侧栏副标题");
+  await useDrawerField("originalSubtitle", "侧栏原作副标题");
+  const stillStored = await evaluate(async () => (await window.api.getBook("demo-winter")).book);
+  assert.notEqual(stillStored.subtitle, "侧栏副标题");
+  assert.notEqual(stillStored.originalSubtitle, "侧栏原作副标题");
+  assert.deepEqual(observed.drawerWrites, []);
+  await click("关闭", ".drawer.on");
+  await until("Closing the drawer did not save both fields", () => evaluate(async () => {
+    const { book } = await window.api.getBook("demo-winter");
+    return book.subtitle === "侧栏副标题" && book.originalSubtitle === "侧栏原作副标题";
+  }));
+  if (proxy) assert.deepEqual(observed.drawerWrites, [["demo-winter", { subtitle: "侧栏副标题", originalSubtitle: "侧栏原作副标题" }]]);
+  observed.drawerWrites = null;
+  assert.equal(await evaluate(() => !!document.querySelector(".nas-draft-dialog")), false);
+  await evaluate(() => document.querySelector('tr[data-book-id="demo-winter"] .iconcell').click());
+  await until("The drawer did not reopen for the navigation test", () => has(".drawer.on", "阅读历史"));
+  await useDrawerField("subtitle", "切页保存副标题");
+  await click("阅读记录", ".topbar");
+  await until("Changing pages did not save the active field", () => evaluate(async () =>
+    (await window.api.getBook("demo-winter")).book.subtitle === "切页保存副标题" &&
+    !document.querySelector(".drawer.on")));
+  await click("书库", ".topbar");
+  await until("The catalog did not reopen after the navigation test", () => evaluate(() => {
+    const icon = document.querySelector('tr[data-book-id="demo-winter"] .iconcell');
+    icon?.click();
+    return !!icon;
+  }));
+  await until("Reading history did not reopen after the batched edit", () => has(".drawer.on", "阅读历史"));
+  if (!await evaluate(() => document.querySelector('.drawer.on [data-section="readingAxis"] .catalog-section-heading')?.getAttribute("aria-expanded") === "true")) {
+    await click("阅读历史", ".drawer.on");
+  }
+  await until("Reading history axis did not display the saved date", () => evaluate(() =>
+    document.querySelector(".drawer.on .reading-mini-axis")?.textContent?.includes("2026") &&
+    [...document.querySelectorAll(".drawer.on .reading-axis-mark")].some(el => (el.getAttribute("title") || "").includes("2026-01-02"))));
+  assert.ok(await has(".reading-axis-mark", "★"));
+  assert.equal(await has(".reading-history", "编辑这次阅读"), false);
+  await click("重读", ".reading-history");
+  await until("New reread bar did not appear", () => evaluate(() => !!document.querySelector('.reading-axis-mark[data-state="reading"]')));
+  const openReread = () => evaluate(() => document.querySelector('.reading-axis-mark[data-state="reading"]').click());
+  await openReread();
+  const editor = ".reading-entry-dialog[open]";
+  await until("Clicking a history bar did not open an editor", () => has(editor, "结束日期"));
+  assert.ok(await filled(editor + ' input[type="number"]', "7.6"));
+  await click("保存", editor);
+  await until("The new rating did not appear on the bar", () => has('.reading-axis-mark[data-state="reading"]', "★ 7.6"));
+  await openReread();
+  await click("删除该记录", editor);
+  await click("确认删除", editor);
+  await until("Deleting a reread did not restore the previous bar", () => evaluate(() =>
+    document.querySelectorAll('.reading-axis-mark:not([data-state="wish"])').length === 1 && !document.querySelector(".reading-entry-dialog")));
+  if (process.env.READING_HISTORY_DEMO_PATH) {
+    const clip = await evaluate(async () => {
+      const section = document.querySelector(".drawer.on .reading-history");
+      section.scrollIntoView({ block: "center", behavior: "instant" });
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const { left, top, width, height } = section.getBoundingClientRect();
+      return { x: left - 8, y: top - 4, width: width + 16, height: height + 8, scale: 1 };
+    });
+    const { data } = await debugCommand("Page.captureScreenshot", { format: "png", clip });
+    fs.writeFileSync(process.env.READING_HISTORY_DEMO_PATH, Buffer.from(data, "base64"));
+  }
+  await click("作者作品表", ".drawer.on");
+  await until("Author work list did not display a known work", () => has(".drawer.on", "春日终站"));
+  assert.ok(await has(".drawer.on .author-works", "未读"));
+  assert.ok(await has(".drawer.on .author-works .author-owned", "实体"));
+  assert.ok(await has('.drawer.on .author-works [aria-current="true"]', "冬夜列车"));
+  const statusButton = '.drawer.on [data-author-status="demo-spring"]';
+  const toggleStatus = () => evaluate((selector) => {
+    const button = document.querySelector(selector);
+    button.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    button.click();
+  }, statusButton);
+  await toggleStatus();
+  await until("Author status menu did not open in the drawer", () => has(".drawer.on .ctx[role=menu]", "想读"));
+  await toggleStatus();
+  await until("Clicking the same status did not close the menu", () => evaluate(() => !document.querySelector(".drawer.on .ctx")));
+  await click("移除 演示旅行", ".drawer.on");
+  assert.ok(await has(".drawer.on .catalog-tag-row.pending", "演示旅行"));
+  await click("春日终站", ".drawer.on .author-works");
+  await until("Author link did not open its book", () => has(".drawer.on .catalog-summary h3", "春日终站"));
+  assert.ok(await evaluate(async () => (await window.api.getBook("demo-winter")).book.categories.includes("演示旅行")));
+  await click("返回", ".drawer.on");
+  await until("Back did not restore the earlier author list", () => has(".drawer.on .author-works", "春日终站"));
+  assert.ok(await has(".drawer.on .catalog-summary h3", "冬夜列车"));
+  await click("撤回删除 演示旅行", ".drawer.on");
+  assert.equal(await has(".drawer.on .catalog-tag-row.pending", "演示旅行"), false);
+  await click("移除 演示旅行", ".drawer.on");
+  await click("关闭", ".drawer.on");
+  await until("Closing the drawer did not commit the staged tag deletion", () => evaluate(async () =>
+    !(await window.api.getBook("demo-winter")).book.categories.includes("演示旅行")));
+  assert.equal(await evaluate(async () => (await window.api.facets()).categories.some(item => item.name === "演示旅行")), false);
+  phase = "系列侧栏与批量补全表格";
+  assert.ok(await evaluate(() => {
+    const tab = [...document.querySelectorAll(".viewtabs .vt-tab")].find((node) => node.querySelector(".vt-name")?.textContent.trim() === "系列小说");
+    tab?.click();
+    return !!tab;
+  }));
+  await until("Demo series card did not open", () => evaluate(() => {
+    const entry = [...document.querySelectorAll(".sgrid .scard, .sertable tbody tr")]
+      .find((node) => node.textContent.includes("北线纪行"));
+    entry?.click();
+    return !!entry;
+  }));
+  const seriesDrawer = '.drawer[aria-label="系列"]';
+  await until("Series drawer did not render", () => has(seriesDrawer, "补全系列"));
+  assert.equal(await has(seriesDrawer, "调整阅读顺序"), false);
+  assert.equal(await has(seriesDrawer, "库内已登记"), false);
+  await click("补全系列", seriesDrawer);
+  const completion = ".series-completion";
+  await until("The preselected series did not show an editable row", () => evaluate(() =>
+    !!document.querySelector('.series-completion tbody input[aria-label="书名"]')));
+  assert.ok(await has(completion + " thead", "想读时间"));
+  assert.ok(await has(completion + " thead", "备注"));
+  assert.equal(await has(completion + " thead", "作者"), false);
+  const dialogBounds = () => evaluate(() => {
+    const { x, y, width, height } = document.querySelector(".series-completion").getBoundingClientRect();
+    return { x, y, width, height };
+  });
+  await delay(320);
+  const originalBounds = await dialogBounds();
+  await dragPoint(originalBounds.x + 110, originalBounds.y + 18, 25, 20);
+  const moved = await dialogBounds();
+  assert.ok(moved.x > originalBounds.x && moved.y > originalBounds.y);
+  await dragPoint(moved.x + moved.width - 6, moved.y + moved.height - 6, -34, 42);
+  const resized = await dialogBounds();
+  assert.ok(resized.width < moved.width && resized.height > moved.height);
+  assert.ok(await evaluate(() => {
+    const separator = document.querySelector('.series-completion [aria-label="调整书名列宽"]');
+    const width = Number(separator.getAttribute("aria-valuenow"));
+    separator.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    return width > 0;
+  }));
+  assert.ok(await filled(completion + ' input[aria-label="卷号"]', "3"));
+  assert.ok(await filled(completion + ' input[aria-label="书名"]', "保留手填卷名"));
+  const configured = await evaluate(async () => window.bookAi.save({
+    baseUrl: "http://127.0.0.1:48290/v1", model: "synthetic-book-model", prompt: "生成合成书目。",
+    wiki: true, douban: false, doubanIntervalSeconds: 60, tools: []
+  }));
+  assert.ok(configured.ok, configured.message);
+  await until("The AI action did not become available", () => evaluate(() =>
+    [...document.querySelectorAll(".series-completion button")].some((button) => button.textContent === "AI 补全" && !button.disabled)));
+  await click("AI 补全", completion);
+  await until("AI did not show text while the stream was running", () => evaluate(() =>
+    document.querySelector(".series-completion .book-ai-output summary")?.textContent === "实时输出" &&
+    document.querySelector(".series-completion .book-ai-output pre")?.textContent.includes("合成 AI 补全卷")));
+  await until("AI did not fill the publication date on the hand-edited draft row", () => evaluate(() =>
+    document.querySelector('.series-completion input[aria-label="出版日期"]')?.value === "2024-02-01" &&
+    document.querySelector(".series-completion .book-ai-output summary")?.textContent === "最终输出"));
+  assert.equal(await has(".series-completion .book-ai-output pre", "内部推理不显示"), false);
+  assert.equal(await evaluate(() => document.querySelector('.series-completion input[aria-label="书名"]').value), "保留手填卷名");
+  assert.equal(await evaluate(() => document.querySelectorAll(".series-completion tbody tr").length), 1);
+  await click("确定添加 1 卷", completion);
+  await until("The series drawer did not show the newly added volume", () => has(seriesDrawer, "保留手填卷名"));
+  await click("关闭", seriesDrawer);
+  await evaluate(() => [...document.querySelectorAll(".viewtabs .vt-tab")].find((node) =>
+    node.querySelector(".vt-name")?.textContent.trim() === "全部")?.click());
+  await click("阅读记录", ".topbar");
+  phase = "原有 NAS 功能";
 
   const remote = await evaluate(async () => {
     const created = await window.api.createDraftBook({ title: "NAS 客户端回归图书", mediaType: "小说" });
@@ -432,6 +847,56 @@ try {
   assert.equal(await evaluate(async () => (await window.nasApi.current())?.address), new URL(server).origin);
   await click("书库", ".topbar");
   await until("The application did not reopen the remembered NAS library", () => has(".body", "冬夜列车"));
+  if (proxy) {
+    phase = "NAS 磁盘缓存跨重启与重连";
+    await evaluate(() => window.nasApi.refresh());
+    const query = { q: "冬夜", limit: 10, offset: 0 };
+    const bookId = "demo-winter";
+    const expected = await evaluate(async (args, id) => {
+      const review = (await window.api.reviews()).find((entry) => entry.bookId === id);
+      if (!review) throw new Error("Missing synthetic review");
+      return { list: await window.api.listBooks(args), book: await window.api.getBook(id),
+        review: await window.api.readReview(review.kind, review.id), reviewId: review.id, reviewKind: review.kind };
+    }, query, bookId);
+    assert.ok(expected.list.rows.length);
+    assert.match(expected.review.md, /合成书评/);
+    assert.ok(await readCover(cover));
+    assert.ok(await evaluate(async () => (await window.nasApi.cacheInfo()).value.bytes > 0));
+    await closeNormally();
+    observed.offline = true;
+    const previousCommands = observed.commands;
+    await launch();
+    await until("Offline restart did not render the cached library", () => has(".body", "冬夜列车"));
+    assert.equal(await evaluate(() => document.querySelector(".nas-sync-btn")?.getAttribute("data-sync-state")), "offline");
+    await evaluate(() => document.querySelector(".nas-sync-btn")?.click());
+    await until("Sync popover did not show offline cache", () => has(".nas-sync-popover", "离线缓存"));
+    await evaluate(() => document.querySelector(".nas-sync-btn")?.click());
+    const saved = await evaluate(async (args, id, reviewId, reviewKind) => ({
+      list: await window.api.listBooks(args), book: await window.api.getBook(id),
+      review: await window.api.readReview(reviewKind, reviewId),
+      missing: await window.api.listBooks({ q: "从未查询的内容" }).catch((error) => error.message),
+      rejected: await window.api.updateBook(id, { rating: 0 }).catch((error) => error.message)
+    }), query, bookId, expected.reviewId, expected.reviewKind);
+    assert.deepEqual(saved.list, expected.list);
+    assert.deepEqual(saved.book, expected.book);
+    assert.equal(saved.review.md, expected.review.md);
+    assert.match(saved.missing, /缓存/);
+    assert.match(saved.rejected, /暂停写入/);
+    assert.ok(await readCover(cover));
+    assert.equal(observed.commands, previousCommands, "Offline cache sent book queries or writes");
+    observed.offline = false;
+    const conditions = observed.conditional;
+    await evaluate(() => window.nasApi.refresh());
+    await until("Cached session could not reauthenticate", () => evaluate(() =>
+      document.querySelector(".nas-sync-btn")?.getAttribute("data-sync-state") === "synced"));
+    const recheck = new URL(cover);
+    recheck.searchParams.set("retry", "1");
+    assert.ok(await readCover(recheck.href));
+    assert.ok(observed.conditional > conditions, "Disk cover did not carry ETag across restart");
+    assert.deepEqual(await evaluate(() => window.nasApi.clearCache()), { ok: true, value: true });
+    assert.equal(await evaluate(async () => (await window.nasApi.cacheInfo()).value.bytes), 0);
+    phase = "原有 NAS 功能";
+  }
   await evaluate(() => document.querySelector(".nas-more-trigger")?.click());
   for (const hidden of ["切换书库", "目录与路径"]) assert.equal(await has("#nas-account-panel", hidden), false);
   await click("合成管理员", "#nas-account-panel");
@@ -499,11 +964,12 @@ try {
   assert.equal(await evaluate(async () => (await window.nasApi.current()).profile.nickname), "桌面烟测读者");
   if (proxy) {
     const previousHits = coverHits();
+    const priorValidatorCount = observed.firstRequestValidators;
     const readerCover = new URL(cover);
     readerCover.searchParams.set("v", "reader-cache-test");
     assert.ok(await readCover(readerCover.href));
     assert.equal(coverHits() - previousHits, 1, "Reader did not fetch the cover in its own session");
-    assert.equal(observed.firstRequestValidators, 0, "A new session reused a cached validator");
+    assert.equal(observed.firstRequestValidators, priorValidatorCount, "A different account reused another account's validator");
   }
 
   phase = "推送与拉取";
@@ -556,6 +1022,8 @@ try {
   assert.equal(disabled.status, 200);
   await evaluate(() => window.nasApi.refresh());
   await until("Expired NAS session did not return to sign-in", () => has(".nas-connect", "NAS 登录已失效"));
+  assert.equal(remembered().resume, false);
+  assert.equal(await evaluate(() => window.nasApi.current()), null);
   console.log("Windows NAS 冒烟通过：菜单、书库读写、封面缓存、断线补查、会话失效、空同步与冲突保留");
 } catch (error) {
   console.error("Windows 测试阶段：" + phase + "\n" + logs);

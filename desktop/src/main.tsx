@@ -130,6 +130,7 @@ async function boot() {
       if (!root.inert) return;
       update({ percent: 100, message: hasLibrary ? "书库已就绪" : "请选择书库" });
       root.inert = false;
+      requestAnimationFrame(() => api.startupPresented());
       if (!screen) return;
       screen.setAttribute("aria-hidden", "true");
       if (prefersReducedMotion()) {

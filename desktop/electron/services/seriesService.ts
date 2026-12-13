@@ -66,7 +66,7 @@ export function listSeries(db: DB, arg: string | SeriesQuery = ""): SeriesInfo[]
 
   const covers = db
     .prepare(
-      `SELECT series_id AS sid, cover_file AS file, updated_at AS upd
+      `SELECT series_id AS sid, cover_file AS file, cover_revision AS revision
          FROM books
         WHERE series_id IS NOT NULL AND deleted_at IS NULL AND cover_file <> ''
         ORDER BY series_index IS NULL, series_index, title`
@@ -87,7 +87,7 @@ export function listSeries(db: DB, arg: string | SeriesQuery = ""): SeriesInfo[]
       read: r.read || 0,
       avg: r.avg == null ? null : Number(r.avg),
       cover: coverOf.get(r.id)?.file || "",
-      coverV: coverOf.get(r.id)?.upd || "",
+      coverV: coverOf.get(r.id)?.revision || "",
       updatedAt: r.updatedAt || "",
       ...(q.includeAuthor ? { author: seriesAuthor(db, r.id) } : {})
     }))

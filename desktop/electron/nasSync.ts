@@ -68,6 +68,9 @@ async function createCache(root: string, source: LocalSyncLibrary, seedReading: 
     try {
       // An offline copy is a standalone library. It carries only this account's visible progress.
       if (!seedReading) db.exec("UPDATE books SET is_read = 0, is_reading = 0, read_start = '', read_date = '', rating = NULL");
+      for (const table of ["reading_entries", "reading_wishes", "author_wishes", "author_picks"]) {
+        db.exec(`DELETE FROM ${table}${seedReading ? " WHERE account_id <> 'local'" : ""}`);
+      }
       db.exec("DROP TABLE IF EXISTS nas_reading; DROP TABLE IF EXISTS nas_reading_migrations; DROP TABLE IF EXISTS nas_command_history");
     } finally { db.close(); }
     for (const [from, name] of [[source.paths.coverDir, "covers"], [source.paths.reviewDir, "reviews"]]) {

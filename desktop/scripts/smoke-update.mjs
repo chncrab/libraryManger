@@ -17,6 +17,11 @@ const client = (number, extra = {}) => {
   return makeAsset(name, { size: payload.length, digest: "sha256:" + sha256,
     browser_download_url: `${RELEASES_PAGE}/download/v${number}/${name}`, ...extra });
 };
+const portable = (number, extra = {}) => {
+  const name = `booklib-${number}-windows-x64.zip`;
+  return makeAsset(name, { size: payload.length, digest: "sha256:" + sha256,
+    browser_download_url: `${RELEASES_PAGE}/download/v${number}/${name}`, ...extra });
+};
 
 const releases = [
   release("v0.3.9", [client("0.3.9"), makeAsset("booklib-server-0.3.9-linux-amd64.tar.gz")]),
@@ -44,9 +49,10 @@ for (const invalid of ["0.3.09", "0.3.9\n", "0.3.9-dev.01", "0.3.9-dev.900719925
 assert.equal(publishedVersions([release("v0.3.10", [client("0.3.10", { digest: null })])]).clients.stable.installer, undefined);
 assert.equal(publishedVersions([release("v0.3.10", [client("0.3.10", { browser_download_url: "https://example.com/setup.exe" })])]).clients.stable.installer, undefined);
 assert.equal(publishedVersions([release("v0.3.10-beta", [client("0.3.10")])]).clients.stable, undefined);
-const zipOnly = publishedVersions([release("v0.3.11", [makeAsset("booklib-0.3.11-windows-x64.zip")])]);
+const zipOnly = publishedVersions([release("v0.3.11", [portable("0.3.11")])]);
 assert.equal(selectClientUpdate(zipOnly, "0.3.10").update?.version, "0.3.11");
 assert.equal(selectClientUpdate(zipOnly, "0.3.10").update?.installer, undefined);
+assert.ok(selectClientUpdate(zipOnly, "0.3.10").update?.portable);
 const manifest = parseUpdateManifest({ schemaVersion: 1, ...published });
 assert.deepEqual(manifest.clients, published.clients);
 assert.throws(() => parseUpdateManifest({ ...manifest, schemaVersion: 2 }), /格式/);
@@ -57,9 +63,20 @@ assert.throws(() => parseUpdateManifest({ ...manifest, clients: { stable: {
 assert.throws(() => parseUpdateManifest({ ...manifest, clients: { stable: {
   ...published.clients.stable, installer: { ...published.clients.stable.installer, sha256: "invalid" }
 } } }), /校验/);
-const nextDev = mergeReleaseIntoManifest(manifest, release("v0.3.12-dev.11", [client("0.3.12-dev.11")], { prerelease: true }));
+const nextDev = mergeReleaseIntoManifest(manifest, release("v0.3.12-dev.11", [
+  client("0.3.12-dev.11"), portable("0.3.12-dev.11")
+], { prerelease: true }));
 assert.equal(nextDev.clients.development.version, "0.3.12-dev.11");
 assert.deepEqual(nextDev.clients.stable, manifest.clients.stable);
+assert.match(selectClientUpdate(nextDev, "0.3.12-dev.10").update?.portable.url, /dev\.11-windows-x64\.zip$/);
+assert.equal(selectClientUpdate(nextDev, "0.3.9").update?.portable, undefined);
+assert.deepEqual(parseUpdateManifest(nextDev), nextDev);
+const stableZip = mergeReleaseIntoManifest(nextDev, release("v0.3.11", [client("0.3.11"), portable("0.3.11")]));
+assert.match(selectClientUpdate(stableZip, "0.3.10").update?.portable.url, /0\.3\.11-windows-x64\.zip$/);
+assert.match(selectClientUpdate(stableZip, "0.3.10").update?.installer.url, /setup\.exe$/);
+assert.throws(() => parseUpdateManifest({ ...stableZip, clients: { stable: {
+  ...stableZip.clients.stable, portable: stableZip.clients.stable.installer
+} } }), /地址/);
 assert.equal(nextDev.latestServer, manifest.latestServer);
 assert.throws(() => mergeReleaseIntoManifest(nextDev, releases[4]), /早于/);
 assert.throws(() => mergeReleaseIntoManifest(manifest, releases[1]), /没有可发布/);
@@ -142,6 +159,9 @@ try {
     assert.equal(url, asset.url);
     return Response.redirect("https://example.com/untrusted.exe");
   }), /下载地址无效/);
+  const stop = new AbortController();
+  await assert.rejects(downloadVerifiedInstaller(asset, path.join(work, "cancelled.exe"),
+    async () => new Response(payload), { signal: stop.signal, progress: () => stop.abort() }), /abort/i);
 } finally {
   await fs.rm(work, { force: true, recursive: true });
 }

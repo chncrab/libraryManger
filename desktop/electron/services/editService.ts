@@ -9,6 +9,7 @@ import { copyCoverFor, renameCoverFor } from "./coverService";
 import { setCustom } from "./fieldService";
 import { rebuildFts } from "../db/fts";
 import { createCategory } from "./categoryService";
+import { archiveReadingWish, saveReadingWish } from "./readingFeatures";
 
 /* 索引重写搬去了 db/fts，那边开库的迁移流程也要用。
    这里再导出一次，外部一直是从 editService 拿的 */
@@ -149,6 +150,13 @@ export function updateBook(db: DB, id: string, p: BookPatch, coversDir = ""): Bo
   if (p.coverFile !== undefined) put("cover_file", String(p.coverFile));
 
   const run = db.transaction(() => {
+    if (p.wishDay !== undefined) saveReadingWish(db, "local", id, p.wishDay);
+    else if (p.wishHistoryDay !== undefined) saveReadingWish(db, "local", id, p.wishHistoryDay, true);
+    else if (readingFlag === 1 || readFlag === 1 ||
+        (p.readStart !== undefined && String(p.readStart).trim() !== "") ||
+        (p.readDate !== undefined && String(p.readDate).trim() !== "")) {
+      archiveReadingWish(db, "local", id);
+    }
     if (sets.length) {
       put("updated_at", now());
       db.prepare(`UPDATE books SET ${sets.join(", ")} WHERE id = ?`).run(...vals, id);
@@ -160,20 +168,41 @@ export function updateBook(db: DB, id: string, p: BookPatch, coversDir = ""): Bo
       names.forEach((n, i) => ins.run(id, findOrCreateAuthor(db, n), i));
     }
     if (p.categories) {
+      const previous = db.prepare(`SELECT c.name FROM book_categories bc
+        JOIN categories c ON c.id=bc.category_id WHERE bc.book_id=?`).all(id) as { name: string }[];
       const names = [...new Set(p.categories.map((s) => s.trim()).filter(Boolean))];
+      const additions = p.catalogTags?.create;
+      if (additions !== undefined) {
+        if (!Array.isArray(additions) || additions.length > 60) throw new Error("新标签数量无效");
+        for (const item of additions) {
+          const name = typeof item?.name === "string" ? item.name.trim() : "";
+          if (!name || name.length > 80 || !names.includes(name) || !/^#[0-9a-f]{6}$/i.test(item.color) ||
+              (item.parentId !== null && !Number.isSafeInteger(item.parentId))) throw new Error("新标签资料无效");
+          const existing = db.prepare("SELECT parent_id FROM categories WHERE name=?").get(name) as { parent_id: number | null } | undefined;
+          if (existing) {
+            if (existing.parent_id !== item.parentId) throw new Error("同名标签位于其他分组");
+          } else {
+            const created = createCategory(db, name, item.parentId, item.color);
+            if (!created.ok) throw new Error(created.msg || "新标签未能创建");
+          }
+        }
+      }
       db.prepare("DELETE FROM book_categories WHERE book_id = ?").run(id);
       const ins = db.prepare("INSERT OR IGNORE INTO book_categories (book_id, category_id) VALUES (?, ?)");
       for (const n of names) ins.run(id, findOrCreateCategory(db, n));
+      if (Array.isArray(p.catalogTags?.prune)) {
+        const prune = new Set(p.catalogTags.prune);
+        const remove = db.prepare(`DELETE FROM categories WHERE name=?
+          AND (parent_id IS NOT NULL OR name NOT IN ('地区', '题材', '细分题材'))
+          AND NOT EXISTS (SELECT 1 FROM categories child WHERE child.parent_id=categories.id)
+          AND NOT EXISTS (SELECT 1 FROM book_categories bc WHERE bc.category_id=categories.id)`);
+        for (const { name } of previous) if (prune.has(name) && !names.includes(name)) remove.run(name);
+      }
     }
-    /* 拥有状态是电子书的唯一写入入口。电子书与实体、私印等可以并存，
-       但与「无」互斥，选中电子书时顺手清掉无 */
+    /* 电子和私印可以与任一实体库存状态并存。 */
     let ebookCol: string | null = null;
     if (p.states !== undefined) {
       const names = [...new Set(p.states.filter((s) => STATE_VALUES.includes(s)))];
-      if (names.includes("电子书")) {
-        const i = names.indexOf("无");
-        if (i >= 0) names.splice(i, 1);
-      }
       db.prepare("DELETE FROM book_states WHERE book_id = ?").run(id);
       const ins = db.prepare("INSERT OR IGNORE INTO book_states (book_id, state) VALUES (?, ?)");
       for (const n of names) ins.run(id, n);
@@ -185,7 +214,6 @@ export function updateBook(db: DB, id: string, p: BookPatch, coversDir = ""): Bo
       const v = String(p.ebookState).trim();
       if (v === "有") {
         db.prepare("INSERT OR IGNORE INTO book_states (book_id, state) VALUES (?, '电子书')").run(id);
-        db.prepare("DELETE FROM book_states WHERE book_id = ? AND state = '无'").run(id);
         ebookCol = "有";
       } else {
         /* 旧字段清空或设为「无」只撤掉电子书选项 */
@@ -215,6 +243,7 @@ export function setRead(db: DB, id: string, read: boolean): boolean {
               updated_at = ?
         WHERE id = ?`
     ).run(localDay(), now(), id);
+    archiveReadingWish(db, "local", id);
   } else {
     db.prepare("UPDATE books SET is_read = 0, updated_at = ? WHERE id = ?").run(now(), id);
   }
@@ -399,13 +428,15 @@ function completeSeries(db: DB, { seriesId, volumes }: NewBookInput): NewBookRes
     if (!series) throw new Error("这个系列已不存在");
     const known = db.prepare(`SELECT title, original_title AS originalTitle, series_index AS seriesIndex
       FROM books WHERE series_id = ? AND deleted_at IS NULL`).all(seriesId) as SeriesVolume[];
-    const authors = db.prepare(`SELECT a.name FROM books b JOIN book_authors ba ON ba.book_id = b.id
+    const inherited = db.prepare(`SELECT id, country FROM books WHERE series_id = ? AND deleted_at IS NULL
+      ORDER BY series_index IS NULL, series_index, created_at, id LIMIT 1`).get(seriesId) as { id: string; country: string } | undefined;
+    const authors = inherited ? db.prepare(`SELECT a.name FROM book_authors ba
       JOIN authors a ON a.id = ba.author_id
-      WHERE b.id = (SELECT id FROM books WHERE series_id = ? AND deleted_at IS NULL
-        ORDER BY series_index IS NULL, series_index, created_at, id LIMIT 1) ORDER BY ba.ord`).pluck().all(seriesId) as string[];
+      WHERE ba.book_id = ? ORDER BY ba.ord`).pluck().all(inherited.id) as string[] : [];
     const ids: string[] = [];
+    const addedIndices: number[] = [];
     let skipped = 0;
-    for (const volume of volumes) {
+    for (const [index, volume] of volumes.entries()) {
       const title = clean(volume?.title);
       const seriesIndex = volume?.seriesIndex ?? null;
       if (!title || title === "未命名" || (seriesIndex !== null &&
@@ -416,16 +447,29 @@ function completeSeries(db: DB, { seriesId, volumes }: NewBookInput): NewBookRes
         title, seriesIndex, seriesId, mediaType: series.media_type,
         originalTitle: clean(volume.originalTitle), subtitle: clean(volume.subtitle),
         originalSubtitle: clean(volume.originalSubtitle), publishDate: clean(volume.publishDate, 10),
-        country: clean(volume.country), authors: Array.isArray(volume.authors) && volume.authors.length
-          ? volume.authors.slice(0, 8).map((value) => clean(value)).filter(Boolean) : authors
+        country: clean(volume.country) || inherited?.country || "", authors: Array.isArray(volume.authors) && volume.authors.length
+          ? volume.authors.slice(0, 8).map((value) => clean(value)).filter(Boolean) : authors,
+        note: clean(volume.note, 20_000),
+        categories: Array.isArray(volume.categories) ? volume.categories.map((value) => clean(value)).filter(Boolean) : undefined,
+        states: Array.isArray(volume.states) ? volume.states.filter((value) => STATE_VALUES.includes(value)) : undefined,
+        custom: volume.custom && typeof volume.custom === "object" && !Array.isArray(volume.custom) ?
+          Object.fromEntries(Object.entries(volume.custom).filter(([, values]) => Array.isArray(values))
+            .map(([key, values]) => [key, values.slice(0, 300).filter((value) => typeof value === "string")])) : undefined,
+        isRead: typeof volume.isRead === "boolean" ? volume.isRead : undefined,
+        isReading: typeof volume.isReading === "boolean" ? volume.isReading : undefined,
+        wishDay: volume.wishDay,
+        readStart: typeof volume.readStart === "string" ? clean(volume.readStart, 40) : undefined,
+        readDate: typeof volume.readDate === "string" ? clean(volume.readDate, 40) : undefined,
+        rating: volume.rating == null || (Number.isFinite(volume.rating) && volume.rating > 0 && volume.rating <= 10) ? volume.rating : undefined
       };
       if (known.some((book) => isSameSeriesVolume(book, draft as SeriesVolume))) { skipped++; continue; }
       const result = createDraftBook(db, draft);
       if (!result.ok || !result.book) throw new Error(result.msg || "新增书目失败");
       ids.push(result.book.id);
+      addedIndices.push(index);
       known.push({ ...draft, title });
     }
-    return { ok: true, ids, skipped };
+    return { ok: true, ids, skipped, ...(ids.length ? { addedIndices } : {}) };
   });
   try { return run.immediate(); }
   catch (error) { return { ok: false, msg: error instanceof Error ? error.message : "批量补全失败" }; }

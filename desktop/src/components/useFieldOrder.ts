@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { loadJson, saveJson } from "../store";
 
+const defaultAnchors: Record<string, string> = { wish: "reading", wishDate: "readStart" };
+
 /**
  * 把存下来的键序套到当前键集合上。
  * 未知键（旧版本删掉的字段）丢掉，重复键只留第一次，新键按自然顺序补在后面。
@@ -18,7 +20,9 @@ export function normalizeFieldOrder(keys: string[], saved: string[]): string[] {
   for (const key of keys) {
     if (seen.has(key)) continue;
     seen.add(key);
-    out.push(key);
+    const at = out.indexOf(defaultAnchors[key]);
+    if (at < 0) out.push(key);
+    else out.splice(at, 0, key);
   }
   return out;
 }

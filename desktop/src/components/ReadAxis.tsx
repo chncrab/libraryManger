@@ -914,7 +914,7 @@ const ReadAxis = forwardRef<ReadTimelineHandle, Props>(function ReadAxis(
           </div>
           <div className="rd-hpanel-list">
             {panel.entries.map((e) => (
-              <button key={e.id} className="rd-hpanel-row" onClick={() => onPick(e.id)}>
+              <button key={e.readingId ?? e.id} className="rd-hpanel-row" onClick={() => onPick(e.id)}>
                 <span className="rd-hpanel-cov">
                   {e.cover ? <img src={coverUrl(e.cover, e.coverV)} alt="" loading="lazy" /> : null}
                 </span>

@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import api, { coverUrl } from "../api";
 import type { BookRow, SeriesInfo, SeriesPatch } from "../../shared/types";
+import { hasCopy } from "../../shared/readingFeatures";
+import "./readingFeatures.css";
 
 interface Props {
   series: SeriesInfo;
@@ -8,17 +10,22 @@ interface Props {
   onOpenBook: (id: string) => void;
   onWriteReview: (s: SeriesInfo) => void;
   onFilterSeries: (s: SeriesInfo) => void;
+  onComplete?: () => void;
+  completionOpen: boolean;
   /** 改完名字让外面重取系列网格与左栏分面 */
   onChanged: () => void;
   readOnly?: boolean;
+  readingFeatures?: boolean;
+  refresh?: number;
 }
 
 type NameKey = "zhName" | "name";
 
 /** 点系列卡弹这一层：列出系列里每一本，底部两个动作 */
-export default function SeriesPanel({ series, onClose, onOpenBook, onWriteReview, onFilterSeries, onChanged, readOnly = false }: Props) {
+export default function SeriesPanel({ series, onClose, onOpenBook, onWriteReview, onFilterSeries, onChanged, onComplete, completionOpen,
+  readOnly = false, readingFeatures, refresh }: Props) {
   const [info, setInfo] = useState<SeriesInfo>(series);
-  const [books, setBooks] = useState<BookRow[]>([]);
+  const [books, setBooks] = useState<BookRow[]>();
   const [hasReview, setHasReview] = useState(false);
   /* 一次只改一个名字：标题里点哪个，哪个原位变输入框 */
   const [editing, setEditing] = useState<NameKey | null>(null);
@@ -27,6 +34,8 @@ export default function SeriesPanel({ series, onClose, onOpenBook, onWriteReview
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [revTick, setRevTick] = useState(0);
+  const [readHistoryIds, setReadHistoryIds] = useState<string[]>();
+  const [loadError, setLoadError] = useState("");
 
   const infoRef = useRef(series);
   const editRef = useRef<{ key: NameKey | null; value: string }>({ key: null, value: "" });
@@ -40,12 +49,17 @@ export default function SeriesPanel({ series, onClose, onOpenBook, onWriteReview
 
   useEffect(() => {
     let alive = true;
-    api.seriesBooks(series.id).then((r) => alive && setBooks(r));
-    api.seriesReview(series.id).then((r) => alive && setHasReview(!!r));
+    void api.seriesBooks(series.id).then((r) => { if (alive) { setBooks(r); setLoadError(""); } })
+      .catch((error) => { if (alive) setLoadError(error?.message || "无法读取系列书目"); });
+    void api.seriesReview(series.id).then((r) => { if (alive) setHasReview(!!r); }).catch(() => undefined);
+    if (readingFeatures) void api.seriesReadingOrder(series.id).then((value) => { if (alive) setReadHistoryIds(value.readBookIds); })
+      .catch(() => { if (alive) setReadHistoryIds(undefined); });
     return () => {
       alive = false;
     };
-  }, [series.id, revTick]);
+  }, [series.id, revTick, refresh, readingFeatures]);
+
+  const readIds = new Set(readHistoryIds ?? books?.filter((book) => book.isRead).map((book) => book.id));
 
   const openEdit = (key: NameKey) => {
     const cur = infoRef.current[key];
@@ -156,7 +170,7 @@ export default function SeriesPanel({ series, onClose, onOpenBook, onWriteReview
      注册在捕获阶段：App 的 Esc 监听在冒泡阶段 */
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      if (e.key !== "Escape" || completionOpen) return;
       if (e.isComposing) {
         e.stopPropagation();
         return;
@@ -168,7 +182,7 @@ export default function SeriesPanel({ series, onClose, onOpenBook, onWriteReview
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [onClose]);
+  }, [onClose, completionOpen]);
 
   const keyIn = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
@@ -229,9 +243,11 @@ export default function SeriesPanel({ series, onClose, onOpenBook, onWriteReview
               {err ? <div className="sname-err">{err}</div> : null}
             </div>
             <span className="dim">
-              {info.n} 册 · 已读 {info.read}
+              {`${books?.length ?? info.n} 册 · 已读 ${readingFeatures && books ? readIds.size : info.read}`}
               {info.avg != null ? " · ★ " + info.avg.toFixed(1) : ""}
             </span>
+            {onComplete ? <button type="button" className="mini series-complete-trigger"
+              onClick={() => void runAfterSave(onComplete)}>补全系列</button> : null}
             <button className="xbtn" onClick={() => void runAfterSave(onClose)} aria-label="关闭">
               ×
             </button>
@@ -240,7 +256,7 @@ export default function SeriesPanel({ series, onClose, onOpenBook, onWriteReview
           {note ? <div className="snote">{note}</div> : null}
 
           <div className="sb-list">
-            {books.map((b) => (
+            {books?.map((b) => (
               <div key={b.id} className="sb-i" onClick={() => void runAfterSave(() => onOpenBook(b.id))}>
                 {b.cover ? <img className="sb-cov" src={coverUrl(b.cover, b.coverV)} alt="" loading="lazy" /> : <div className="sb-cov empty" />}
                 <div className="sb-b">
@@ -248,13 +264,17 @@ export default function SeriesPanel({ series, onClose, onOpenBook, onWriteReview
                   <div className="sb-m">
                     {b.seriesIndex != null ? "第 " + b.seriesIndex + " 册 · " : ""}
                     {b.authors[0] || "佚名"}
-                    {b.isRead ? " · 已读" : ""}
+                    {readingFeatures ? hasCopy(b.states, b.ebookState) ? " · 已拥有" : " · 未标记拥有" : ""}
+                    {readIds.has(b.id) ? " · 已读" : ""}
+                    {readingFeatures && b.isReading ? " · 在读" : ""}
                   </div>
                 </div>
                 <span className="sb-r">{b.rating != null && b.rating > 0 ? b.rating.toFixed(1) : ""}</span>
               </div>
             ))}
-            {books.length === 0 ? <div className="empty">这个系列下暂时没有在架的书</div> : null}
+            {loadError ? <div className="empty" role="status">{loadError}</div> :
+              !books ? <div className="empty">正在读取系列…</div> :
+              books.length === 0 ? <div className="empty">这个系列下暂时没有在架的书</div> : null}
           </div>
 
           <div className="sb-foot">

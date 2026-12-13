@@ -19,10 +19,33 @@ import type {
   StartupProgress
 } from "../shared/types";
 
+let saveDetailBeforeClose: (() => Promise<boolean>) | undefined;
+ipcRenderer.on("window:saveDetailBeforeClose", async (event) => {
+  const port = event.ports[0];
+  if (!port) return;
+  let saved = false;
+  try { saved = await (saveDetailBeforeClose?.() ?? true); }
+  catch { /* leave the window open if saving fails */ }
+  try { port.postMessage(saved); }
+  catch { /* the main process may have timed out */ }
+  finally { port.close(); }
+});
+
 const api: BooklibApi = {
+  onSaveDetailBeforeClose: (cb) => {
+    saveDetailBeforeClose = cb;
+    return () => { if (saveDetailBeforeClose === cb) saveDetailBeforeClose = undefined; };
+  },
   startLibrary: () => ipcRenderer.invoke("startup:open"),
   checkUpdates: (refresh) => ipcRenderer.invoke("updates:check", refresh),
   installUpdate: () => ipcRenderer.invoke("updates:install"),
+  cancelUpdate: () => ipcRenderer.invoke("updates:cancel"),
+  onUpdateDownload: (cb) => {
+    const listener: Parameters<typeof ipcRenderer.on>[1] = (_event, value) => cb(value);
+    ipcRenderer.on("updates:progress", listener);
+    return () => ipcRenderer.removeListener("updates:progress", listener);
+  },
+  startupPresented: () => ipcRenderer.send("startup:presented"),
   openUpdateReleases: () => ipcRenderer.invoke("updates:releases"),
   loadViewPreferences: (legacy) => ipcRenderer.invoke("viewPrefs:load", legacy),
   setViewPreference: (key, value) => ipcRenderer.invoke("viewPrefs:set", key, value),
@@ -68,15 +91,31 @@ const api: BooklibApi = {
   listBooks: (q: BookQuery) => ipcRenderer.invoke("books:list", q),
   suggestBookField: (q, field, prefix, seriesMode) => ipcRenderer.invoke("books:fieldSuggestions", q, field, prefix, seriesMode),
   getBook: (id: string) => ipcRenderer.invoke("books:get", id),
-  facets: (media?: string) => ipcRenderer.invoke("books:facets", media),
+  facets: (media, query, unit) => query === undefined
+    ? ipcRenderer.invoke("books:facets", media)
+    : ipcRenderer.invoke("books:facets", media, query, unit),
   bookCountries: () => ipcRenderer.invoke("books:countries"),
   seriesAvg: (id: number) => ipcRenderer.invoke("series:avg", id),
   seriesList: (query?: string | SeriesQuery) => ipcRenderer.invoke("series:list", query),
   seriesBooks: (id: number) => ipcRenderer.invoke("series:books", id),
   seriesReview: (id: number) => ipcRenderer.invoke("series:review", id),
   seriesUpdate: (id: number, patch: SeriesPatch) => ipcRenderer.invoke("series:update", id, patch),
-  readTimeline: (media?: string) => ipcRenderer.invoke("read:timeline", media),
-  readStats: (media?: string) => ipcRenderer.invoke("read:stats", media),
+  readTimeline: (media, history) => ipcRenderer.invoke("read:timeline", ...(history ? [media, true] : [media])),
+  readStats: (media, history) => ipcRenderer.invoke("read:stats", ...(history ? [media, true] : [media])),
+  readingHistory: (id) => ipcRenderer.invoke("read:history", id),
+  startReadingEntry: (id, day) => ipcRenderer.invoke("read:startEntry", id, day),
+  saveReadingWish: (id, day) => ipcRenderer.invoke("read:saveWish", id, day),
+  saveReadingEntry: (id, entry, patch) => ipcRenderer.invoke("read:saveEntry", id, entry, patch),
+  deleteReadingReread: (id, entry, revision) => ipcRenderer.invoke("read:deleteReread", id, entry, revision),
+  readingRecommendations: () => ipcRenderer.invoke("read:recommendations"),
+  readingAnnual: () => ipcRenderer.invoke("read:annual"),
+  authorWorks: (author) => ipcRenderer.invoke("authors:works", author),
+  saveAuthorWish: (author, wish) => ipcRenderer.invoke("authors:saveWish", author, wish),
+  changeAuthorWish: (author, id, book) => ipcRenderer.invoke("authors:changeWish", author, id, book),
+  saveAuthorPick: (author, book, note) => ipcRenderer.invoke("authors:savePick", author, book, note),
+  seriesReadingOrder: (id) => ipcRenderer.invoke("series:readingOrder", id),
+  saveSeriesReadingOrder: (id, order, expected) => ipcRenderer.invoke("series:saveReadingOrder", id, order, expected),
+  saveAnnualPng: (year, bytes) => ipcRenderer.invoke("app:saveAnnualPng", year, bytes),
   reviews: () => ipcRenderer.invoke("reviews:list"),
   reviewFileName: (kind: string, id: number) => ipcRenderer.invoke("reviews:fileName", kind, id),
   setRead: (id: string, read: boolean) => ipcRenderer.invoke("books:setRead", id, read),
@@ -193,6 +232,13 @@ const nasApi: NasApi = {
   logout: () => ipcRenderer.invoke("nas:logout"),
   current: () => ipcRenderer.invoke("nas:current"),
   refresh: () => ipcRenderer.invoke("nas:refresh"),
+  cacheInfo: () => ipcRenderer.invoke("nas:cacheInfo"),
+  clearCache: () => ipcRenderer.invoke("nas:clearCache"),
+  onConnection: (cb) => {
+    const listener: Parameters<typeof ipcRenderer.on>[1] = (_event, value) => cb(value);
+    ipcRenderer.on("nas:connection", listener);
+    return () => ipcRenderer.removeListener("nas:connection", listener);
+  },
   onActivity: (cb) => {
     const listener = (_event: Electron.IpcRendererEvent, value: Parameters<typeof cb>[0]) => cb(value);
     ipcRenderer.on("nas:activity", listener);
@@ -237,6 +283,11 @@ const bookAi: BookAiApi = {
   save: (settings, key) => ipcRenderer.invoke("book-ai:save", settings, key),
   test: (settings, key) => ipcRenderer.invoke("book-ai:test", settings, key),
   fill: (request) => ipcRenderer.invoke("book-ai:fill", request),
+  onOutput: (callback) => {
+    const listen: Parameters<typeof ipcRenderer.on>[1] = (_event, id, output) => callback(id, output);
+    ipcRenderer.on("book-ai:output", listen);
+    return () => { ipcRenderer.removeListener("book-ai:output", listen); };
+  },
   cancel: (id) => ipcRenderer.send("book-ai:cancel", id)
 };
 contextBridge.exposeInMainWorld("bookAi", bookAi);

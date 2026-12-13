@@ -2,10 +2,13 @@
 
 import type { BookSearchField } from "./bookSearch";
 import type { BookFilterGroup, BookFilterRule } from "./filterRules";
+import type { CatalogFacetRule, ReadingFacet } from "./catalogFacets";
 import type { NewBookInput, NewBookOptions, NewBookResult } from "./bookCreation";
 import type { SkinInstallResult, SkinListResult } from "./skins";
 import type { ViewPreferenceKey, ViewPreferences } from "./viewPreferences";
 import type { UpdateInstallResult, UpdateStatus } from "./updates";
+import type { ReadingAttempt, ReadingAttemptInput, ReadingFeatureResult, SeriesOrder, AuthorWorks } from "./readingFeatures";
+import type { InsightBook, InsightReading } from "./readingInsights";
 
 export type MediaType = "小说" | "漫画";
 
@@ -136,6 +139,9 @@ export interface BookRow {
   isRead: boolean;
   /** 是否正在阅读。与 isRead 互斥，勾一个会清掉另一个 */
   isReading: boolean;
+  rereading?: boolean;
+  wishDay?: string | null;
+  wishHistoryDay?: string | null;
   /** 读完那天。空串表示没填 */
   readDate: string;
   /** 开始读那天。空串表示没填，读取的地方按当天读完处理 */
@@ -182,9 +188,13 @@ export const EMPTY_ADV: AdvFilter = {
 };
 
 /** 阅读状态筛选。单册、系列与视图配置共用这一组值 */
-export type ReadFilter = "all" | "read" | "unread" | "rated";
+export type ReadFilter = "all" | ReadingFacet;
 
 export interface BookQuery {
+  quickFacets?: CatalogFacetRule[];
+  presetQuickFacets?: CatalogFacetRule[];
+  presetAdvanced?: AdvFilter;
+  presetExcludeCategories?: string[];
   /** 当前录入的书目临时排到表格顶部，后续仍按视图顺序排列。 */
   firstIds?: string[];
   q?: string;
@@ -224,6 +234,10 @@ export interface ListResult {
  * 册数、已读数、均分与封面仍按整套在架的书算。
  */
 export interface SeriesQuery {
+  quickFacets?: CatalogFacetRule[];
+  presetQuickFacets?: CatalogFacetRule[];
+  presetAdvanced?: AdvFilter;
+  presetExcludeCategories?: string[];
   media?: string;
   /** 视图预设关键词。与 q 各自成一条条件 */
   presetQ?: string;
@@ -253,6 +267,9 @@ export type ViewLayout = "shelf" | "table";
 
 /** 视图保存下来的预筛选。进视图后的临时条件在它之上再与一层 */
 export interface LibraryViewFilter {
+  quickFacets?: CatalogFacetRule[];
+  excludeCategories?: string[];
+  advanced?: AdvFilter;
   /** 空串表示全媒介 */
   media: string;
   /** 预设关键词，空格分词后每个词都要命中 */
@@ -270,6 +287,7 @@ export const EMPTY_VIEW_FILTER: LibraryViewFilter = {
 };
 
 export interface LibraryView {
+  display?: { sorts?: SortSpec[]; hidden?: string[] };
   /** 稳定 ID，保存后不再变，界面靠它记住当前标签 */
   id: string;
   name: string;
@@ -278,6 +296,7 @@ export interface LibraryView {
   filter: LibraryViewFilter;
   /** 顺序。保存时按数组下标重排，这里存一份方便界面直接读 */
   ord: number;
+  personal?: boolean;
 }
 
 /** 「全部」由界面虚拟构建，不进配置；这个 ID 不许出现在保存的视图里 */
@@ -351,6 +370,7 @@ export interface ViewSaveResult {
 /** 时间线上的一条。只装画那一条要用的东西，不把 BookRow 那二十几个字段搬过来 */
 export interface ReadEntry {
   id: string;
+  readingId?: number;
   title: string;
   authors: string[];
   seriesName: string;
@@ -404,10 +424,12 @@ export interface FacetItem {
 }
 
 export interface Facets {
+  quickCounts?: Record<string, number>;
   media: FacetItem[];
   read: FacetItem[];
   cover: FacetItem[];
   categories: FacetItem[];
+  countries?: FacetItem[];
   series: { id: number; name: string; mediaType: string; n: number }[];
   states: FacetItem[];
   ebook: FacetItem[];
@@ -585,6 +607,7 @@ export interface LibraryOpenResult {
 
 /** 编辑书时只传改过的字段，其余保持原值。作者、分类、实体书传了就是整组重写 */
 export interface BookPatch {
+  catalogTags?: { create?: { name: string; parentId: number | null; color: string }[]; prune?: string[] };
   title?: string;
   subtitle?: string;
   originalTitle?: string;
@@ -594,6 +617,8 @@ export interface BookPatch {
   publishDate?: string;
   isRead?: boolean;
   isReading?: boolean;
+  wishDay?: string | null;
+  wishHistoryDay?: string | null;
   readDate?: string;
   readStart?: string;
   rating?: number | null;
@@ -712,6 +737,9 @@ export interface BooklibApi {
   startLibrary(): Promise<{ hasLibrary: boolean; error: string; nasError?: string }>;
   checkUpdates(refresh?: boolean): Promise<UpdateStatus>;
   installUpdate(): Promise<UpdateInstallResult>;
+  cancelUpdate(): Promise<void>;
+  onUpdateDownload(cb: (download: import("./updates").UpdateDownload) => void): () => void;
+  startupPresented(): void;
   openUpdateReleases(): Promise<void>;
   loadViewPreferences(legacy: ViewPreferences): Promise<ViewPreferences>;
   setViewPreference(key: ViewPreferenceKey, value: unknown): Promise<boolean>;
@@ -720,6 +748,7 @@ export interface BooklibApi {
   setWindowTheme(theme: "light" | "dark" | { theme: "light" | "dark"; bg?: string; color?: string; symbolColor?: string }): Promise<void>;
   isWindowMaximized(): Promise<boolean>;
   onWindowMaximized(cb: (maximized: boolean) => void): () => void;
+  onSaveDetailBeforeClose(cb: () => Promise<boolean>): () => void;
 
   /* 书库文件夹：一个文件夹装全部用户数据，换机器搬它就行 */
   libraryRecent(): Promise<LibraryBrief[]>;
@@ -751,8 +780,8 @@ export interface BooklibApi {
 
   listBooks(q: BookQuery): Promise<ListResult>;
   suggestBookField(q: BookQuery, field: BookSearchField, prefix: string, seriesMode: boolean): Promise<string[]>;
-  getBook(id: string): Promise<{ book: BookRow; review: { md: string; grade: string; happenedAt: string } | null } | null>;
-  facets(media?: string): Promise<Facets>;
+  getBook(id: string): Promise<{ book: BookRow; review: { md: string; grade: string; happenedAt: string } | null; wishDay?: string | null } | null>;
+  facets(media?: string, query?: BookQuery, unit?: ViewUnit): Promise<Facets>;
   /** 本库未删除书目里出现过的国籍，去空白去重，供国籍下拉使用 */
   bookCountries(): Promise<string[]>;
   seriesAvg(id: number): Promise<SeriesAvg>;
@@ -764,9 +793,23 @@ export interface BooklibApi {
   seriesUpdate(id: number, patch: SeriesPatch): Promise<SeriesResult>;
   reviews(): Promise<ReviewRow[]>;
   /** 阅读时间线的全部条目，按结束日期从近到远；只读，不写库 */
-  readTimeline(media?: string): Promise<ReadEntry[]>;
+  readTimeline(media?: string, history?: boolean): Promise<ReadEntry[]>;
   /** 时间线顶栏那几个数 */
-  readStats(media?: string): Promise<ReadStats>;
+  readStats(media?: string, history?: boolean): Promise<ReadStats>;
+  readingHistory(id: string): Promise<ReadingAttempt[]>;
+  startReadingEntry(id: string, day: string): Promise<ReadingFeatureResult<ReadingAttempt[]>>;
+  saveReadingWish(id: string, day: string | null): Promise<ReadingFeatureResult<string | null>>;
+  saveReadingEntry(id: string, entry: number, patch: ReadingAttemptInput): Promise<ReadingFeatureResult<ReadingAttempt[]>>;
+  deleteReadingReread(id: string, entry: number, revision: number): Promise<ReadingFeatureResult<ReadingAttempt[]>>;
+  readingRecommendations(): Promise<InsightBook[]>;
+  readingAnnual(): Promise<{ books: InsightBook[]; readings: InsightReading[] }>;
+  authorWorks(author: string): Promise<AuthorWorks>;
+  saveAuthorWish(author: string, wish: { title: string; publication: string }): Promise<ReadingFeatureResult<AuthorWorks>>;
+  changeAuthorWish(author: string, id: number, book: string | null): Promise<ReadingFeatureResult<AuthorWorks>>;
+  saveAuthorPick(author: string, book: string, note: string): Promise<ReadingFeatureResult<AuthorWorks>>;
+  seriesReadingOrder(id: number): Promise<SeriesOrder>;
+  saveSeriesReadingOrder(id: number, order: string[], expected: string[]): Promise<ReadingFeatureResult<SeriesOrder>>;
+  saveAnnualPng(year: number, bytes: Uint8Array): Promise<boolean>;
   /** 单篇导出用的文件名，与落盘那份同一套规则（作者-《书名》书评.md / 作者-《系列名》系列.md） */
   reviewFileName(kind: string, id: number): Promise<string>;
   setRead(id: string, read: boolean): Promise<boolean>;

@@ -3778,26 +3778,75 @@ select.vp-in { flex: 0 1 180px; }
   resize: vertical;
 }
 .series-completion {
-  width: min(820px, calc(100vw - 32px));
+  width: min(930px, calc(100vw - 32px));
   max-width: calc(100vw - 32px);
 }
 .series-completion-body {
   max-height: min(64vh, 600px);
   overflow: auto;
 }
+.series-completion-toolbar { margin-block: 8px 12px; }
+.series-completion-grid { overflow-x: auto; }
+.series-completion-grid:has(.mp-pop) { padding-bottom: 270px; }
+.series-completion-table .mp-pop { min-width: 160px; }
 .series-completion-table {
-  width: 100%;
-  border-spacing: 0 5px;
+  table-layout: fixed;
+  border-collapse: collapse;
 }
+.series-completion-table th, .series-completion-table td { padding: 4px; border-bottom: 1px solid var(--line); }
 .series-completion-table th {
+  position: relative;
   font-size: 12px;
   text-align: left;
+  background: var(--bg3);
 }
-.series-completion-table td { padding-right: 8px; }
-.series-completion-table td:nth-child(2) { width: 74px; }
-.series-completion-table td:nth-child(4) { width: 124px; }
+.series-completion-table td input.vp-in { width: 100%; min-width: 0; }
 .series-completion-table td a {
   color: var(--acc);
   display: block;
   white-space: nowrap;
 }
+.book-ai-output pre {
+  max-height: min(24vh, 220px);
+  overflow: auto;
+  margin: 6px 0;
+  padding: 8px;
+  border: 1px solid var(--line2);
+  border-radius: var(--ctrl-r);
+  background: var(--bg3);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.cadmin > .cad-h, .reading-dialog > header, .bpick > .cad-h, .csrch > .cad-h, .cfm > .cfm-t, .new-book-drawer > .dh {
+  cursor: move;
+  touch-action: none;
+}
+:is(.cadmin, .reading-dialog, .bpick, .csrch, .cfm, .new-book-drawer)::after {
+  content: "";
+  position: absolute;
+  z-index: 3;
+  width: 10px;
+  height: 10px;
+  right: 3px;
+  bottom: 3px;
+  cursor: nwse-resize;
+  touch-action: none;
+  background: repeating-linear-gradient(135deg, transparent 0 2px, var(--fg3) 2px 3px);
+  clip-path: polygon(100% 0, 100% 100%, 0 100%);
+}
+.floating-window-dragging, .floating-window-dragging * { user-select: none; }
+:is(.cadmin, .reading-dialog, .bpick, .csrch, .cfm, .new-book-drawer).floating-window-adjusted {
+  position: fixed;
+  right: auto;
+  bottom: auto;
+  margin: 0;
+  max-width: none;
+  max-height: none;
+  transform: none;
+  animation: none;
+}
+.floating-window-adjusted > :is(.cad-h, .cad-foot) { flex-shrink: 0; }
+.cfm.floating-window-adjusted { display: flex; flex-direction: column; overflow: auto; }
+.cfm.floating-window-adjusted .cfm-b { margin-top: auto; }
+.floating-window-adjusted .series-completion-body { flex: 1; min-height: 0; max-height: none; }

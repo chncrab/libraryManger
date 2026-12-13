@@ -8,32 +8,40 @@
 .table th.col-over { box-shadow: inset 2px 0 0 var(--acc); }
 .table thead .col-resize { cursor: col-resize; }
 
-/* 详情行：专用的 || 手柄放在最左侧，不跟单元格里的输入抢拖动 */
+/* 详情行：专用的六点拖柄放在最左侧，不跟单元格里的输入抢拖动 */
 .kv > div.detail-row { gap: 6px; }
 .detail-grip {
   order: -1;
   position: relative;
   flex: none;
   width: 12px;
-  align-self: stretch;
+  height: 16px;
+  align-self: center;
   color: var(--fg3);
   cursor: grab;
   user-select: none;
   touch-action: none;
-  opacity: 0.55;
+  opacity: 0.45;
 }
-.detail-grip::before,
-.detail-grip::after {
+.detail-grip::before {
   content: "";
   position: absolute;
-  top: -2px;
-  bottom: -2px;
-  width: 1.5px;
-  border-radius: 1px;
+  left: 2px;
+  top: 2px;
+  width: 2.5px;
+  height: 2.5px;
+  border-radius: 50%;
   background: currentColor;
+  box-shadow:
+    5px 0 0 currentColor,
+    0 5px 0 currentColor,
+    5px 5px 0 currentColor,
+    0 10px 0 currentColor,
+    5px 10px 0 currentColor;
 }
-.detail-grip::before { left: 3px; }
-.detail-grip::after { right: 3px; }
+.detail-grip::after {
+  content: none;
+}
 .detail-grip:hover,
 .detail-grip:focus-visible {
   color: var(--acc);
@@ -44,3 +52,4 @@
   background: var(--bg3);
   box-shadow: inset 2px 0 0 var(--acc);
 }
+.detail-fields { min-width: 0; margin: 0; padding: 0; border: 0; }

@@ -837,7 +837,7 @@ export default function ReadCalendar({ list, focusDay, today, onFocusDay, onPick
           {selectedBooks.length ? (
             <div className="rd-cal-blist">
               {selectedBooks.map((e) => (
-                <button key={e.id} className="rd-cal-book" onClick={() => onPick(e.id)} title={e.title}>
+                <button key={e.readingId ?? e.id} className="rd-cal-book" onClick={() => onPick(e.id)} title={e.title}>
                   <span className="rd-cal-cover">
                     {e.cover ? <img src={coverUrl(e.cover, e.coverV)} alt="" loading="lazy" /> : null}
                   </span>

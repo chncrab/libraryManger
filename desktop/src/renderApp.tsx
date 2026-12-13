@@ -21,17 +21,28 @@ function AppMode(props: MountOptions) {
   const [notice, setNotice] = useState(props.startupNasError);
   useEffect(() => {
     let active = true;
+    let sessionChanged = false;
     void (window.nasApi?.current() ?? Promise.resolve(null))
-      .then((current) => { if (active) { setNas(current); setStatus(current ? "connected" : "local"); } })
+      .then((current) => {
+        if (!active || sessionChanged) return;
+        setNas(current);
+        setStatus(current ? current.offline ? "offline" : "connected" : "local");
+      })
       .catch(() => undefined)
       .finally(() => { if (active) setReady(true); });
     const unsubscribe = window.nasApi?.onExpired(() => {
-      setStatus("offline");
+      sessionChanged = true;
+      setNas(null);
+      setStatus("local");
       setNotice("NAS 登录已失效，请重新登录");
       setConnecting(true);
     });
+    const unsubscribeConnection = window.nasApi?.onConnection((account) => {
+      sessionChanged = true;
+      setNas(account);
+    });
     const unsubscribeStatus = window.nasApi?.onStatus(setStatus);
-    return () => { active = false; unsubscribe?.(); unsubscribeStatus?.(); };
+    return () => { active = false; unsubscribe?.(); unsubscribeStatus?.(); unsubscribeConnection?.(); };
   }, []);
   useEffect(() => {
     if (ready && connecting) props.onStartupReady();
