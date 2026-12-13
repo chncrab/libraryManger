@@ -2,13 +2,13 @@ import Database from "better-sqlite3";
 import { createHash } from "node:crypto";
 import type { DB } from "../../desktop/electron/db";
 import { mirrorReadingSummary } from "../../desktop/electron/db/readingEntriesSchema";
-import { readingWishDay, saveReadingWish } from "../../desktop/electron/services/readingFeatures";
+import { readingWishDay, readingWishHistoryDay, archiveReadingWish, saveReadingWish } from "../../desktop/electron/services/readingFeatures";
 import { isReadingDay } from "../../desktop/shared/readingFeatures";
 import type { BookPatch, BookRow } from "../../desktop/shared/types";
 import type { NasReadingRecord as ReadingRecord } from "../../desktop/shared/nas";
 import { CommandError } from "./requestError";
 
-export const readingFields = new Set(["isRead", "isReading", "readStart", "readDate", "rating", "wishDay"]);
+export const readingFields = new Set(["isRead", "isReading", "readStart", "readDate", "rating", "wishDay", "wishHistoryDay"]);
 const personalColumns = new Map([
   ["is_read", "COALESCE(p.is_read, 0)"],
   ["is_reading", "COALESCE(p.is_reading, 0)"],
@@ -70,7 +70,7 @@ export function openReadingView(dbFile: string, accountId: string): DB {
     view.exec(`CREATE TEMP VIEW books AS SELECT b.rowid AS rowid, ${fields.join(", ")}
       FROM main.books b LEFT JOIN main.nas_reading p ON p.book_id = b.id AND p.account_id = '${accountId}';
       CREATE TEMP VIEW visible_reading_wishes AS
-        SELECT book_id, day FROM main.reading_wishes WHERE account_id = '${accountId}';
+        SELECT book_id, day, archived FROM main.reading_wishes WHERE account_id = '${accountId}';
       CREATE TEMP VIEW visible_reading_entries AS
         SELECT book_id, is_read, is_reading, read_date FROM main.reading_entries WHERE account_id = '${accountId}'`);
     return view;
@@ -95,7 +95,7 @@ export function withBookReading(db: DB, accountId: string, book: BookRow): BookR
   const { bookId: _bookId, ...reading } = readingForBook(db, accountId, book.id);
   const rereading = reading.isReading && !!db.prepare(`SELECT 1 FROM reading_entries
     WHERE account_id=? AND book_id=? AND (is_read<>0 OR (is_reading=0 AND read_date<>'')) LIMIT 1`).get(accountId, book.id);
-  return { ...book, ...reading, rereading, wishDay: readingWishDay(db, book.id, accountId) };
+  return { ...book, ...reading, rereading, wishDay: readingWishDay(db, book.id, accountId), wishHistoryDay: readingWishHistoryDay(db, book.id, accountId) };
 }
 
 export const readingRevision = (records: ReadingRecord[]) => createHash("sha256").update(JSON.stringify(records)).digest("hex");
@@ -119,6 +119,9 @@ export function parseReadingRecords(raw: unknown): ReadingRecord[] {
 export function checkReading(patch: BookPatch): void {
   if (patch.wishDay != null && (typeof patch.wishDay !== "string" || !isReadingDay(patch.wishDay))) {
     throw new CommandError(400, "想读时间无效");
+  }
+  if (patch.wishHistoryDay != null && (typeof patch.wishHistoryDay !== "string" || !isReadingDay(patch.wishHistoryDay))) {
+    throw new CommandError(400, "想读历史时间无效");
   }
   for (const key of ["isRead", "isReading"] as const) {
     if (patch[key] !== undefined && typeof patch[key] !== "boolean") throw new CommandError(400, "阅读状态无效");
@@ -151,7 +154,15 @@ export function updateReading(db: DB, accountId: string, bookId: string, patch: 
   if (!db.prepare("SELECT 1 FROM books WHERE id = ? AND deleted_at IS NULL").get(bookId)) return false;
   if (patch.wishDay !== undefined) {
     saveReadingWish(db, accountId, bookId, patch.wishDay);
+    if (patch.wishHistoryDay !== undefined) saveReadingWish(db, accountId, bookId, patch.wishHistoryDay, true);
+    if (Object.keys(patch).every((k) => k === "wishDay" || k === "wishHistoryDay")) return true;
+  } else if (patch.wishHistoryDay !== undefined) {
+    saveReadingWish(db, accountId, bookId, patch.wishHistoryDay, true);
     if (Object.keys(patch).length === 1) return true;
+  } else if (patch.isReading === true || patch.isRead === true ||
+      (patch.readStart !== undefined && patch.readStart.trim() !== "") ||
+      (patch.readDate !== undefined && patch.readDate.trim() !== "")) {
+    archiveReadingWish(db, accountId, bookId);
   }
   const current = readingForBook(db, accountId, bookId);
   const isRead = patch.isRead === true || (patch.isReading !== true && (patch.isRead ?? current.isRead));

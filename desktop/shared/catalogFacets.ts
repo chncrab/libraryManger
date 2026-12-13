@@ -9,7 +9,7 @@ export const READING_FACETS = {
 } as const;
 
 export type ReadingFacet = keyof typeof READING_FACETS;
-export type CatalogFacetKind = "read" | "category" | "state" | "decade" | "cover" | "media" | "series";
+export type CatalogFacetKind = "read" | "category" | "country" | "state" | "decade" | "cover" | "media" | "series";
 export interface CatalogFacetRule {
   kind: CatalogFacetKind;
   value: string;
@@ -30,7 +30,7 @@ export function normalizeCatalogFacets(input: unknown): CatalogFacetRule[] {
       kind === "cover" ? !["yes", "no"].includes(value) :
       kind === "decade" ? !/^\d{1,4}0$/.test(value) :
       kind === "series" ? !/^\d{1,12}$/.test(value) :
-      !["media", "category", "state"].includes(kind)) continue;
+      !["media", "category", "country", "state"].includes(kind)) continue;
     out.set(catalogFacetKey(raw), { kind, value, excluded: raw.excluded === true, paused: raw.paused === true });
   }
   return [...out.values()];

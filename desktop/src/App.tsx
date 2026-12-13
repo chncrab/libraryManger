@@ -15,6 +15,7 @@ import ReviewLib from "./components/ReviewLib";
 import ReadView from "./components/ReadView";
 import CtxMenu, { type CtxItem } from "./components/CtxMenu";
 import NasAccount from "./nas/NasAccount";
+import NasSyncIndicator from "./nas/NasSyncIndicator";
 import type { NasActivity, NasConnection, NasStatus } from "../shared/nas";
 import { compareReleaseVersions, parseReleaseVersion } from "../shared/version";
 import { useBookDrafts } from "./nas/useBookDrafts";
@@ -158,6 +159,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
   /* 查询键与已显示的结果分开，用于在同一书库中原位替换。 */
   const [rowsKey, setRowsKey] = useState("");
   const [loading, setLoading] = useState(false);
+  const [manualSyncing, setManualSyncing] = useState(false);
 
   const [page, setPageState] = useState<Page>("library");
   const detailFlush = useRef<((closing?: boolean) => boolean | Promise<boolean>)>();
@@ -195,7 +197,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
     saveJson("catalogAppearance", catalogAppearance);
   }, [catalogAppearance]);
   const [buttonStyle, setButtonStyle] = useState<ButtonStyle>(() => normalizeButtonStyle(loadStr("buttonStyle", appearance?.buttonStyle || "raised"), true));
-  const nasWritable = nas && nasStatus !== "offline";
+  const nasWritable = nas && nasStatus !== "offline" && nasStatus !== "connecting";
   const canAdd = !nas || (nasWritable && nasAccount?.grants?.addBooks !== false);
   const canMaintain = !nas || (nasWritable && nasAccount?.grants?.metadata !== false);
   const canManageLibrary = !nas || (nasWritable && nasAccount?.admin === true);
@@ -1852,15 +1854,32 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
             阅读记录
           </button>
         </div>
-        {nas ? <button className="mini" type="button" onClick={() => void window.nasApi.refresh()}>刷新</button> : null}
+        {nas ? (
+          <NasSyncIndicator
+            status={nasStatus}
+            activity={nasActivity}
+            account={nasAccount}
+            drafts={bookDrafts.items}
+            busyCount={bookDrafts.busyCount}
+            manualSyncing={manualSyncing}
+            onSync={async () => {
+              if (manualSyncing) return;
+              setManualSyncing(true);
+              try {
+                await detailFlush.current?.(true);
+                await bookDrafts.retryAll();
+                await window.nasApi.refresh();
+              } finally {
+                setManualSyncing(false);
+              }
+            }}
+            onOpenDraft={bookDrafts.openDraft}
+          />
+        ) : null}
         <NasAccount account={nasAccount} status={nasStatus} items={moreItems} activity={nasActivity} clientVersion={info.version}
           onPick={(key) => { void pickMore(key); }} connect={() => { void leaveAccount(true); }}
           exit={() => { void leaveAccount(false); }} />
       </header>
-      {nas && nasStatus === "offline" ? <div className="nas-drafts" role="status">
-        离线缓存 · 只读。{(nasActivity.confirmedAt ?? nasAccount?.confirmedAt)
-          ? " 最近确认 " + new Date((nasActivity.confirmedAt ?? nasAccount?.confirmedAt)!).toLocaleString("zh-CN") : ""}
-      </div> : null}
       {bookDrafts.render}
 
       <div className="body" onMouseDownCapture={(e) => {
@@ -2014,7 +2033,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
         bookPosition={page === "library" && unit === "book" && booksCurrent && tableRows.some(row => row.id === selected)
           ? { index: tableRows.findIndex(row => row.id === selected), total: shownTotal, onMove: adjacentBook } : undefined}
         canEditField={canEditField} canMaintain={canMaintain} canManageLibrary={canManageLibrary}
-        refresh={tick} saveNasBook={nas ? bookDrafts.save : undefined} offline={nasStatus === "offline"}
+        refresh={tick} saveNasBook={nas ? bookDrafts.save : undefined} offline={nasStatus === "offline" || nasStatus === "connecting"}
         readingFeatures={readingFeatures} canRecordReading={canRead} onPickAuthorBook={pickAuthorBook}
         onBack={bookSelection.trail.length ? backToBook : undefined}
         onForward={bookSelection.forward?.length ? forwardToBook : undefined} returnView={bookSelection.returnView} />

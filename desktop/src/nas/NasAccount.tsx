@@ -7,7 +7,7 @@ import "./nas.css";
 
 const logo = new URL("../../build/icon.png", import.meta.url).href;
 const labels: Record<NasStatus, string> = {
-  local: "本地书库", connected: "已连接 NAS", offline: "连接中断", syncing: "旧版同步进行中", synced: "已连接 NAS"
+  local: "本地书库", connected: "已连接 NAS", connecting: "正在连接 NAS", offline: "连接中断", syncing: "旧版同步进行中", synced: "已连接 NAS"
 };
 const saveLabels = { saving: "正在保存", pending: "保存待确认", saved: "已保存", error: "保存失败" };
 

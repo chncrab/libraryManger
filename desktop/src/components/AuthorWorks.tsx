@@ -15,7 +15,7 @@ function readingStatus(book: AuthorBook): string {
   return "未读";
 }
 
-export default function AuthorWorks({ names, currentBook, seriesId, seriesName, initialAuthor, ownershipOptions, refresh, onPick, onReady, onStatus }: {
+export default function AuthorWorks({ names, currentBook, seriesId, seriesName, initialAuthor, ownershipOptions, refresh, onPick, onReady, onStatus, embedded, open: controlledOpen, onSummary }: {
   names: string[];
   currentBook: string;
   seriesId?: number | null;
@@ -26,8 +26,12 @@ export default function AuthorWorks({ names, currentBook, seriesId, seriesName, 
   onPick: (id: string, author: string) => void;
   onReady: () => void;
   onStatus?: (id: string, action: "unread" | "set-wish" | "start" | "finish") => Promise<boolean>;
+  embedded?: boolean;
+  open?: boolean;
+  onSummary?: (hint: string) => void;
 }) {
-  const [open, setOpen] = useState(!!initialAuthor);
+  const [innerOpen, setInnerOpen] = useState(!!initialAuthor);
+  const open = embedded ? !!controlledOpen : innerOpen;
   const [chosen, setChosen] = useState(initialAuthor);
   const [data, setData] = useState<{ author: string; works: Works }>();
   const [error, setError] = useState<{ author: string; message: string }>();
@@ -40,6 +44,10 @@ export default function AuthorWorks({ names, currentBook, seriesId, seriesName, 
     a.title.localeCompare(b.title, "zh-CN"));
   const series = seriesId == null ? [] : ordered.filter(item => item.seriesId === seriesId);
   const others = series.length ? ordered.filter(item => item.seriesId !== seriesId) : ordered;
+  useEffect(() => {
+    if (!onSummary) return;
+    onSummary(works?.books.length ? `${works.books.length} 本` : "");
+  }, [works, onSummary]);
   function row(book: typeof ordered[number]) {
     return <div key={book.id} className={"reading-feature-row author-work-row" + (book.id === currentBook ? " current" : "")}>
       <div className="author-work-title">
@@ -77,9 +85,8 @@ export default function AuthorWorks({ names, currentBook, seriesId, seriesName, 
     if (open && (works || message)) onReady();
   }, [open, works, message, onReady]);
 
-  return author ? <section className="reading-feature author-works">
-    <h4><button type="button" className="reading-disclosure" aria-expanded={open}
-      onClick={() => setOpen(!open)}>作者作品表<span className="reading-arrow" aria-hidden="true" /></button></h4>
+  if (!author) return null;
+  const body = <>
     {open ? <>
       {authors.length > 1 ? <div className="reading-feature-actions">
         {authors.map((name) => <button type="button" className="mini" aria-pressed={author === name} key={name}
@@ -97,5 +104,11 @@ export default function AuthorWorks({ names, currentBook, seriesId, seriesName, 
       items={[{ key: "unread", label: "未读" }, { key: "set-wish", label: "想读" }, { key: "start", label: "在读" }, { key: "finish", label: "已读" }]}
       onClose={() => setMenu(undefined)} onPick={key => { void onStatus(menu.id, key as "unread" | "set-wish" | "start" | "finish"); }} />,
     menu.host) : null}
-  </section> : null;
+  </>;
+  if (embedded) return body;
+  return <section className="reading-feature author-works">
+    <h4><button type="button" className="reading-disclosure" aria-expanded={open}
+      onClick={() => setInnerOpen(!open)}>作者作品表<span className="reading-arrow" aria-hidden="true" /></button></h4>
+    {body}
+  </section>;
 }

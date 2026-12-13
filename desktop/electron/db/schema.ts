@@ -454,5 +454,11 @@ export const MIGRATIONS: Migration[] = [
     CREATE TRIGGER books_cover_revision_change AFTER UPDATE OF cover_file ON books
       WHEN new.cover_file<>old.cover_file AND new.cover_revision=old.cover_revision
       BEGIN UPDATE books SET cover_revision=lower(hex(randomblob(12))) WHERE id=new.id; END;
+  ` },
+  { version: 21, name: "archive_wish_on_reading", sql: `
+    ALTER TABLE reading_wishes ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
+    DROP VIEW IF EXISTS visible_reading_wishes;
+    CREATE VIEW visible_reading_wishes AS
+      SELECT book_id, day, archived FROM reading_wishes WHERE account_id='local';
   ` }
 ];

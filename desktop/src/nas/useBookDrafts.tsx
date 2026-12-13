@@ -79,33 +79,43 @@ export function useBookDrafts(enabled: boolean, fields: FieldDef[], onSaved: (bo
     return [{ key, label: fields.find((field) => field.patchKey === key)?.label || key,
       input, remote: remote?.[key as keyof BookRow] }];
   }) : [];
+  const items = drafts.map(([key, draft]) => ({
+    key,
+    title: draft.original.title,
+    busy: draft.busy,
+    conflict: !!draft.remote,
+    error: draft.error
+  }));
+  const busyCount = drafts.filter(([, draft]) => draft.busy).length;
+  async function retryAll(): Promise<void> {
+    for (const [key, draft] of [...pending.current]) {
+      if (!draft.busy) await submit(key, draft, draft.remote || draft.original);
+    }
+  }
   return {
     save,
-    render: enabled && drafts.length ? <>
-      <div className="nas-drafts" role="status">
-        {drafts.map(([key, draft]) => <button type="button" className="mini" key={key} onClick={() => setOpened(key)}>
-          {draft.original.title} · {draft.busy ? "正在确认保存" : draft.remote ? "保存冲突" : "未保存"}
-        </button>)}
-      </div>
-      {opened && selected ? <>
-        <div className="mask on" onClick={() => setOpened(null)} />
-        <div className="cfm nas-draft-dialog" role="dialog" aria-label="处理未保存修改">
-          <div className="cfm-t">{selected.original.title}</div>
-          {selected.error ? <p role="alert">{selected.error}</p> : null}
-          <dl>{rows.map((row) => <div key={row.key}>
-            <dt>{row.label}</dt>
-            <dd>{selected.remote ? <>NAS 已保存 <pre>{print(row.remote)}</pre></> : null}
-              当前输入 <pre>{print(row.input)}</pre></dd>
-          </div>)}</dl>
-          <div className="cfm-b">
-            <button type="button" className="mini" onClick={() => setOpened(null)}>保留草稿</button>
-            <button type="button" className="mini" disabled={selected.busy} onClick={() => discard(opened)}>丢弃草稿</button>
-            <button type="button" className="mini primary" disabled={selected.busy} onClick={() => {
-              void submit(opened, selected, selected.remote || selected.original);
-            }}>{selected.remote ? "确认提交当前输入" : "重试保存"}</button>
-          </div>
+    items,
+    busyCount,
+    openDraft: (key: number) => setOpened(key),
+    retryAll,
+    render: enabled && opened && selected ? <>
+      <div className="mask on" onClick={() => setOpened(null)} />
+      <div className="cfm nas-draft-dialog" role="dialog" aria-label="处理未保存修改">
+        <div className="cfm-t">{selected.original.title}</div>
+        {selected.error ? <p role="alert">{selected.error}</p> : null}
+        <dl>{rows.map((row) => <div key={row.key}>
+          <dt>{row.label}</dt>
+          <dd>{selected.remote ? <>NAS 已保存 <pre>{print(row.remote)}</pre></> : null}
+            当前输入 <pre>{print(row.input)}</pre></dd>
+        </div>)}</dl>
+        <div className="cfm-b">
+          <button type="button" className="mini" onClick={() => setOpened(null)}>保留草稿</button>
+          <button type="button" className="mini" disabled={selected.busy} onClick={() => discard(opened)}>丢弃草稿</button>
+          <button type="button" className="mini primary" disabled={selected.busy} onClick={() => {
+            void submit(opened, selected, selected.remote || selected.original);
+          }}>{selected.remote ? "确认提交当前输入" : "重试保存"}</button>
         </div>
-      </> : null}
+      </div>
     </> : null
   };
 }

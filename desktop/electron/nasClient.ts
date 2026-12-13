@@ -34,6 +34,7 @@ type NasSession = {
   window: WebContents;
   books: Map<string, string>;
   online: boolean;
+  reconnecting: boolean;
   syncing: boolean;
   synced: boolean;
   covering: boolean;
@@ -219,7 +220,9 @@ function emit(current: NonNullable<typeof session>, events: NasEvent[] = []): vo
 
 function sendStatus(current: NonNullable<typeof session>): void {
   if (current !== session || current.window.isDestroyed()) return;
-  const status: NasStatus = current.syncing ? "syncing" : !current.online ? "offline" : current.synced ? "synced" : "connected";
+  const status: NasStatus = current.syncing ? "syncing"
+    : !current.online ? (current.reconnecting ? "connecting" : "offline")
+    : current.synced ? "synced" : "connected";
   current.window.send("nas:status", status);
 }
 
@@ -289,6 +292,10 @@ function poll(current: NasSession): void {
     !!browser && !browser.isDestroyed() && browser.isFocused() && browser.isVisible() && !browser.isMinimized());
   current.poller = makePollSchedule(async () => {
     if (current !== session) return true;
+    if (!current.online) {
+      current.reconnecting = true;
+      sendStatus(current);
+    }
     try {
       if (current.resume) {
         if (connecting) return false;
@@ -347,7 +354,10 @@ function poll(current: NasSession): void {
     } catch {
       offline(current);
       return false;
-    } finally { sendStatus(current); }
+    } finally {
+      current.reconnecting = false;
+      sendStatus(current);
+    }
   }, interval);
   const focus = () => { void current.poller?.trigger(); };
   const reschedule = () => current.poller?.reschedule();
@@ -421,7 +431,7 @@ async function authenticateNas(origin: string, username: string, password: strin
 
 function makeSession(window: WebContents, details: NasConnection, controller: AbortController, token: string,
   revisions: Revisions): NasSession {
-  return { origin: details.address, token, controller, details, window, books: new Map(), online: !!token, syncing: false, synced: false,
+  return { origin: details.address, token, controller, details, window, books: new Map(), online: !!token, reconnecting: false, syncing: false, synced: false,
     covering: false, needsRefresh: !token, covers: new Map(), coverRequests: new Map(), coverBytes: 0, revisions,
     activity: { confirmedAt: readNasConfirmation(cacheScope(details)) },
     pending: new Set(), writing: 0, cacheEpoch: 0, coverEpoch: 0, validateCoversAfter: 0 };

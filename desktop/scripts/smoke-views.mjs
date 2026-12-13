@@ -930,7 +930,8 @@ fs.watchFile(closeRequest, { interval: 100, persistent: false }, (stat) => {
     await until("切回书库时临时搜索保留", async () => (await count(BOOK_ROWS)) === 5 && (await searchValue()) === "星海", 10000);
 
     const namedButton = (scope, title) => run((selector, name) => {
-      const button = [...document.querySelectorAll(selector + " button")].find((item) => item.textContent.trim() === name);
+      const button = [...document.querySelectorAll(selector + " button")]
+        .find((item) => item.textContent.trim() === name || item.getAttribute("aria-label") === name);
       if (!button || button.disabled) return false;
       button.click();
       return true;
@@ -1047,7 +1048,7 @@ fs.watchFile(closeRequest, { interval: 100, persistent: false }, (stat) => {
     }));
     await run(() => document.querySelector('tr[data-book-id="n1"] .iconcell').click());
     await until("切回带真实封面的书目", () => run(() => document.querySelector(".drawer.on .catalog-summary h3")?.textContent.includes("银河英雄传说 1 黎明篇")));
-    await run(() => document.querySelector('.drawer.on [data-section="basic"] .mini.xs').click());
+    await run(() => document.querySelector('.drawer.on [data-section="basic"] .catalog-empty-toggle').click());
     assert(await run(() => {
       const button = document.querySelector('.drawer.on [data-field-key="subtitle"] .catalog-field-display');
       button?.click();
@@ -1072,13 +1073,19 @@ fs.watchFile(closeRequest, { interval: 100, persistent: false }, (stat) => {
 
     console.log("\n视图冒烟通过");
   } catch (error) {
+    console.error(error);
     if (app?.logs()) console.error(app.logs());
     throw error;
   } finally {
     await app?.close();
+    await wait(300);
     const cleanup = fs.realpathSync(work);
     if (path.dirname(cleanup) === dataDir && path.basename(cleanup).startsWith(".smoke-views-")) {
-      fs.rmSync(cleanup, { recursive: true, maxRetries: 5, retryDelay: 200 });
+      try {
+        fs.rmSync(cleanup, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+      } catch (e) {
+        console.warn("Cleanup warning:", e.message);
+      }
     }
   }
 }

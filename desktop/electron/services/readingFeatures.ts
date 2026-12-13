@@ -10,9 +10,19 @@ const stateOf = (row: EntryRow): ReadingState => row.isRead ? "completed" : row.
 const LOCAL_READING = "local";
 
 export function readingWishDay(db: DB, book: string, account = LOCAL_READING): string | null {
+  const day = db.prepare("SELECT day FROM reading_wishes WHERE account_id=? AND book_id=? AND archived=0")
+    .pluck().get(account, book) as string | undefined;
+  return day ?? null;
+}
+
+export function readingWishHistoryDay(db: DB, book: string, account = LOCAL_READING): string | null {
   const day = db.prepare("SELECT day FROM reading_wishes WHERE account_id=? AND book_id=?")
     .pluck().get(account, book) as string | undefined;
   return day ?? null;
+}
+
+export function archiveReadingWish(db: DB, account: string, book: string): void {
+  db.prepare("UPDATE reading_wishes SET archived=1 WHERE account_id=? AND book_id=? AND archived=0").run(account, book);
 }
 
 function present({ isRead, isReading, current, ...row }: EntryRow): ReadingAttempt {
@@ -24,14 +34,19 @@ function visibleBook(db: DB, id: unknown): id is string {
     !!db.prepare("SELECT 1 FROM books WHERE id = ? AND deleted_at IS NULL").get(id);
 }
 
-export function saveReadingWish(db: DB, account: string, book: string, day: string | null) {
+export function saveReadingWish(db: DB, account: string, book: string, day: string | null, keepArchived = false) {
   if (!visibleBook(db, book)) throw new Error("这本书已不在书库中");
   if (day === null) {
     db.prepare("DELETE FROM reading_wishes WHERE account_id=? AND book_id=?").run(account, book);
   } else {
     if (typeof day !== "string" || !isReadingDay(day)) throw new Error("请输入有效的想读日期");
-    db.prepare(`INSERT INTO reading_wishes (account_id, book_id, day) VALUES (?,?,?)
-      ON CONFLICT(account_id, book_id) DO UPDATE SET day=excluded.day`).run(account, book, day);
+    if (keepArchived) {
+      db.prepare(`INSERT INTO reading_wishes (account_id, book_id, day, archived) VALUES (?,?,?,1)
+        ON CONFLICT(account_id, book_id) DO UPDATE SET day=excluded.day`).run(account, book, day);
+    } else {
+      db.prepare(`INSERT INTO reading_wishes (account_id, book_id, day, archived) VALUES (?,?,?,0)
+        ON CONFLICT(account_id, book_id) DO UPDATE SET day=excluded.day, archived=0`).run(account, book, day);
+    }
   }
   return day;
 }
@@ -46,6 +61,7 @@ function writeSummary(db: DB, account: string, book: string, fields: Pick<Readin
       is_read=excluded.is_read, is_reading=excluded.is_reading, read_start=excluded.read_start,
       read_date=excluded.read_date, rating=excluded.rating`).run(account, book, ...values);
   }
+  if (fields.state === "reading" || fields.state === "completed") archiveReadingWish(db, account, book);
 }
 
 function history(db: DB, account: string, book: string): ReadingAttempt[] {
@@ -96,9 +112,18 @@ function saveReading(db: DB, account: string, book: string, id: number, patch: R
     } else {
       db.prepare(`UPDATE reading_entries SET is_read=?, is_reading=?, read_start=?, read_date=?, rating=?, note=?, revision=revision+1 WHERE id=?`)
         .run(Number(patch.state === "completed"), Number(patch.state === "reading"), patch.start, patch.end, patch.rating, patch.note, id);
+      if (patch.state === "reading" || patch.state === "completed") archiveReadingWish(db, account, book);
     }
     return history(db, account, book);
   })();
+}
+
+function clearSummary(db: DB, account: string, book: string): void {
+  if (account === LOCAL_READING) {
+    db.prepare("UPDATE books SET is_read=0, is_reading=0, read_start='', read_date='', rating=NULL WHERE id=?").run(book);
+  } else {
+    db.prepare("DELETE FROM nas_reading WHERE account_id=? AND book_id=?").run(account, book);
+  }
 }
 
 function deleteReread(db: DB, account: string, book: string, id: number, revision: number): ReadingAttempt[] {
@@ -108,11 +133,13 @@ function deleteReread(db: DB, account: string, book: string, id: number, revisio
     const record = rows.find((row) => row.id === id);
     if (!record) throw new Error("阅读记录不存在");
     if (record.revision !== revision) throw new Error("该次阅读已被修改，请重新打开后核对");
-    if (!rows.some((row) => row.id < id)) throw new Error("首次阅读记录不能通过此处删除");
 
     db.prepare("DELETE FROM reading_entries WHERE id=?").run(id);
-    if (record.current) {
-      const previous = rows.filter((row) => row.id !== id).reduce((latest, row) => row.id > latest.id ? row : latest);
+    const remaining = rows.filter((row) => row.id !== id);
+    if (!remaining.length) {
+      clearSummary(db, account, book);
+    } else if (record.current) {
+      const previous = remaining.reduce((latest, row) => row.id > latest.id ? row : latest);
       db.prepare("UPDATE reading_entries SET is_current=1, revision=revision+1 WHERE id=?").run(previous.id);
       writeSummary(db, account, book, previous);
     }
@@ -133,7 +160,7 @@ function recommendationBooks(db: DB, account: string): InsightBook[] {
     (SELECT json_group_array(name) FROM (SELECT a.name FROM book_authors ba JOIN authors a ON a.id=ba.author_id WHERE ba.book_id=b.id ORDER BY ba.ord)) AS authors,
     (SELECT json_group_array(c.name) FROM book_categories bc JOIN categories c ON c.id=bc.category_id WHERE bc.book_id=b.id) AS categories
     FROM books b LEFT JOIN series s ON s.id=b.series_id LEFT JOIN series_reading_order o ON o.series_id=b.series_id
-    LEFT JOIN reading_wishes w ON w.account_id=? AND w.book_id=b.id
+    LEFT JOIN reading_wishes w ON w.account_id=? AND w.book_id=b.id AND w.archived=0
     WHERE b.deleted_at IS NULL`).all(account, account, account) as (Omit<InsightBook, "owned" | "authors" | "categories" | "active" | "completed"> &
       { orderedBooks: string | null; states: string; ebookState: string; authors: string; categories: string; active: number; completed: number })[];
   const order = new Map<number, string[]>();
@@ -170,7 +197,7 @@ function authorWorks(db: DB, account: string, author: string): AuthorWorks {
     ${copies}, ${completed} AS read, w.day AS wishDay,
     COALESCE((SELECT max(r.read_date) FROM reading_entries r
       WHERE r.account_id=? AND r.book_id=b.id AND ${finished}), '') AS readDay
-    FROM books b LEFT JOIN reading_wishes w ON w.account_id=? AND w.book_id=b.id
+    FROM books b LEFT JOIN reading_wishes w ON w.account_id=? AND w.book_id=b.id AND w.archived=0
     WHERE b.deleted_at IS NULL AND
     EXISTS (SELECT 1 FROM book_authors ba JOIN authors a ON a.id=ba.author_id WHERE ba.book_id=b.id AND a.name=?)
     ORDER BY publication='', publication, b.title`).all(account, account, account, account, account, author) as
@@ -253,7 +280,8 @@ export function readingFeatureCommands(D: () => DB, account = LOCAL_READING) {
     "read:startEntry": (book: string, day?: string) => action(() => startReading(D(), account, book, day)),
     "read:saveEntry": (book: string, id: number, patch: ReadingAttemptInput) => action(() => saveReading(D(), account, book, id, patch)),
     "read:deleteReread": (book: string, id: number, revision: number) => action(() => deleteReread(D(), account, book, id, revision)),
-    "read:saveWish": (book: string, day: string | null) => action(() => saveReadingWish(D(), account, book, day)),
+    "read:saveWish": (book: string, day: string | null, keepArchived?: boolean) =>
+      action(() => saveReadingWish(D(), account, book, day, keepArchived === true)),
     "read:recommendations": () => recommendationBooks(D(), account),
     "read:annual": () => annualData(D(), account),
     "authors:works": (author: string) => authorWorks(D(), account, author),

@@ -37,7 +37,7 @@ export interface NasConnection extends NasLibrary {
 
 export type NasSavedLogin = Pick<NasConnection, "address"> & { username: string; nickname?: string };
 export type NasSyncDirection = "auto" | "push" | "pull";
-export type NasStatus = "local" | "connected" | "offline" | "syncing" | "synced";
+export type NasStatus = "local" | "connected" | "connecting" | "offline" | "syncing" | "synced";
 export type NasActivity = {
   refreshedAt?: number;
   confirmedAt?: number;

@@ -1,7 +1,8 @@
 import type { DB } from "../db";
 import { filterRulesWhere } from "./filterRules";
-import type { BookQuery, BookRow, ListResult, Facets, SortSpec, ViewUnit } from "../../shared/types";
+import type { BookQuery, BookRow, ListResult, Facets, SortSpec, ViewUnit, FacetItem } from "../../shared/types";
 import { catalogFacetKey, normalizeCatalogFacets, READING_FACETS, type CatalogFacetRule } from "../../shared/catalogFacets";
+import { compareCountries, countryRankSql } from "../../shared/countries";
 import { BOOK_SEARCH_FIELDS, parseBookSearch, type BookSearchFieldTerm } from "../../shared/bookSearch";
 import { seriesDisplay } from "../../shared/seriesText";
 import { customOfBooks } from "./fieldService";
@@ -17,8 +18,8 @@ const ORDER_COL: Record<string, string> = {
   rating: "b.rating",
   read: "b.read_date",
   reading: "b.is_reading",
-  wish: "(w.day IS NOT NULL)",
-  wishDate: "NULLIF(w.day, '')",
+  wish: "(w.day IS NOT NULL AND w.archived = 0)",
+  wishDate: "CASE WHEN w.archived = 0 THEN NULLIF(w.day, '') ELSE NULL END",
   readStart: "b.read_start",
   year: "b.publish_year",
   updated: "b.updated_at",
@@ -41,6 +42,12 @@ export function orderBy(db: DB, sorts?: SortSpec[]): string {
   const list = sorts && sorts.length ? sorts : [{ key: "title", dir: 1 } as SortSpec];
   const parts: string[] = [];
   for (const s of list) {
+    if (s.key === "country") {
+      const col = "TRIM(COALESCE(b.country, ''))";
+      const dir = s.dir === -1 ? "DESC" : "ASC";
+      parts.push(`(${col} = '') ASC`, `${countryRankSql(col)} ${dir}`, `${col} COLLATE NOCASE ${dir}`);
+      continue;
+    }
     const col = ORDER_COL[s.key];
     if (col) {
       if (NULL_LAST.has(s.key)) parts.push(`(${col} IS NULL) ASC`);
@@ -64,7 +71,8 @@ const SELECT_ROW = `
 SELECT b.id, b.title, b.subtitle, b.original_title, b.original_subtitle, b.media_type,
        b.series_id, b.series_index, b.series_original_override, b.country, b.is_mystery, b.publish_date, b.publish_year,
        b.is_read, b.is_reading, b.read_start, b.read_date, b.rating, b.ebook_state, b.note, b.cover_file, b.cover_revision,
-       w.day AS wish_day,
+       CASE WHEN w.archived = 0 THEN w.day ELSE NULL END AS wish_day,
+       w.day AS wish_history_day,
        (${rereadWhere("b")} AND b.is_reading = 1) AS rereading,
        s.name AS series_name, s.zh_name AS series_zh,
        (SELECT group_concat(name, '、') FROM (
@@ -105,6 +113,7 @@ function toRow(r: any): BookRow {
     isReading: !!r.is_reading,
     rereading: !!r.rereading,
     wishDay: r.wish_day ?? null,
+    wishHistoryDay: r.wish_history_day ?? null,
     readDate: r.read_date,
     readStart: r.read_start,
     rating: r.rating,
@@ -219,7 +228,7 @@ function readWhere(value: BookQuery["read"], alias: string): string | null {
   if (value === "unread") return `NOT ${everRead}`;
   if (value === "rated") return `${alias}.rating IS NOT NULL AND ${alias}.rating > 0`;
   if (value === "reading") return `${alias}.is_reading = 1`;
-  if (value === "wish") return `EXISTS (SELECT 1 FROM visible_reading_wishes w WHERE w.book_id = ${alias}.id)`;
+  if (value === "wish") return `EXISTS (SELECT 1 FROM visible_reading_wishes w WHERE w.book_id = ${alias}.id AND w.archived = 0)`;
   if (value === "reread") return rereadWhere(alias);
   if (value === "review") return `EXISTS (SELECT 1 FROM reviews r WHERE r.book_id = ${alias}.id AND r.deleted_at IS NULL)`;
   return null;
@@ -232,6 +241,7 @@ function quickFacetWhere(rule: CatalogFacetRule, alias: string): { sql: string; 
   if (rule.kind === "media") return { sql: `${alias}.media_type = ?`, params: [value] };
   if (rule.kind === "decade") return { sql: `COALESCE((${alias}.publish_year / 10) * 10 = ?, 0)`, params: [Number(value)] };
   if (rule.kind === "series") return { sql: `COALESCE(${alias}.series_id = ?, 0)`, params: [Number(value)] };
+  if (rule.kind === "country") return { sql: `TRIM(COALESCE(${alias}.country, '')) = ?`, params: [value] };
   if (rule.kind === "category") return {
     sql: `EXISTS (SELECT 1 FROM book_categories bc JOIN categories c ON c.id=bc.category_id
       WHERE bc.book_id=${alias}.id AND c.name=?)`, params: [value]
@@ -450,11 +460,10 @@ export function bookCountries(db: DB): string[] {
   const rows = db
     .prepare(
       `SELECT DISTINCT TRIM(b.country) AS name FROM books b
-        WHERE b.deleted_at IS NULL AND TRIM(COALESCE(b.country, '')) <> ''
-        ORDER BY name COLLATE NOCASE`
+        WHERE b.deleted_at IS NULL AND TRIM(COALESCE(b.country, '')) <> ''`
     )
     .all() as any[];
-  return rows.map((r) => String(r.name));
+  return rows.map((r) => String(r.name)).sort(compareCountries);
 }
 
 const SUGGEST_LIMIT = 10;
@@ -628,7 +637,11 @@ export function facets(db: DB, media = "", query?: BookQuery, unit: ViewUnit = "
     decades: all(
       `SELECT (b.publish_year / 10) * 10 AS name, COUNT(*) AS n FROM books b
         WHERE ${scope} AND b.publish_year IS NOT NULL GROUP BY name ORDER BY name`
-    )
+    ),
+    countries: (all(
+      `SELECT TRIM(b.country) AS name, COUNT(*) AS n FROM books b
+        WHERE ${scope} AND TRIM(COALESCE(b.country, '')) <> '' GROUP BY TRIM(b.country)`
+    ) as FacetItem[]).sort((a, b) => compareCountries(a.name, b.name))
   };
   if (query) result.quickCounts = countQuickFacets(db, result, query, unit);
   return result;
@@ -645,7 +658,7 @@ function countQuickFacets(db: DB, metadata: Facets, query: BookQuery, unit: View
   ]);
   // Categories and series can be grouped in one pass. Only selected options
   // need their own aggregate, since their count ignores that option's rule.
-  options.push(...active.filter(rule => rule.kind === "category" || rule.kind === "series"));
+  options.push(...active.filter(rule => rule.kind === "category" || rule.kind === "series" || rule.kind === "country"));
   const base = bookWhere(db, { ...query, quickFacets: undefined }, "b", { keywords: unit !== "series" });
   if (unit === "series") {
     base.sql += " AND s.id IS NOT NULL";
@@ -681,14 +694,21 @@ function countQuickFacets(db: DB, metadata: Facets, query: BookQuery, unit: View
         )) AS category_counts,
        (SELECT json_group_object(series_id, n) FROM (
           SELECT series_id, COUNT(*) AS n FROM matching WHERE series_id IS NOT NULL GROUP BY series_id
-        )) AS series_counts
+        )) AS series_counts,
+       (SELECT json_group_object(name, n) FROM (
+          SELECT TRIM(b2.country) AS name, COUNT(*) AS n FROM matching m
+          JOIN books b2 ON b2.id=m.id WHERE TRIM(COALESCE(b2.country, '')) <> '' GROUP BY TRIM(b2.country)
+        )) AS country_counts
      FROM candidates`
-  ).get(...projection.flatMap(item => item.params), ...base.params) as Record<string, number> & { category_counts: string; series_counts: string };
+  ).get(...projection.flatMap(item => item.params), ...base.params) as Record<string, number> & { category_counts: string; series_counts: string; country_counts: string };
   const categoryCounts: Record<string, number> = JSON.parse(row.category_counts);
   const seriesCounts: Record<string, number> = JSON.parse(row.series_counts);
+  const countryCounts: Record<string, number> = JSON.parse(row.country_counts);
   return Object.fromEntries([
     ...metadata.categories.map(({ name }) => [catalogFacetKey({ kind: "category", value: name }),
       Object.hasOwn(categoryCounts, name) ? categoryCounts[name] : 0]),
+    ...(metadata.countries || []).map(({ name }) => [catalogFacetKey({ kind: "country", value: name }),
+      Object.hasOwn(countryCounts, name) ? countryCounts[name] : 0]),
     ...metadata.series.map(({ id }) => [catalogFacetKey({ kind: "series", value: String(id) }), seriesCounts[id] ?? 0]),
     ...options.map((rule, index) => [catalogFacetKey(rule), row["r" + index]]),
     ...["read", "media", "cover"].map(kind => [kind + ":all", row["all_" + kind]])

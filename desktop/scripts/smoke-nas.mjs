@@ -306,8 +306,21 @@ try {
   await click("登录", ".nas-connect");
   await until("Original library view did not open after NAS login", () => has(".body", "冬夜列车"));
   assert.equal(await evaluate(() => document.querySelectorAll(".nas-library, .nas-catalog").length), 0);
-  assert.equal(await evaluate(() => [...document.querySelectorAll(".topbar button")]
-    .filter((item) => item.textContent.trim() === "刷新").length), 1);
+  assert.equal(await evaluate(() => document.querySelectorAll(".topbar .nas-sync-btn").length), 1);
+  assert.equal(await evaluate(() => {
+    const svg = document.querySelector(".topbar .nas-sync-btn .nas-sync-rings");
+    const r = svg?.getBoundingClientRect();
+    return !!r && r.width >= 20 && r.height >= 20;
+  }), true);
+  if (process.env.NAS_SYNC_DEMO_PATH) {
+    const clip = await evaluate(() => {
+      const topbar = document.querySelector(".topbar");
+      const r = topbar.getBoundingClientRect();
+      return { x: Math.max(0, r.right - 260), y: r.top, width: Math.min(260, r.right), height: r.height + 6, scale: 2 };
+    });
+    const { data } = await debugCommand("Page.captureScreenshot", { format: "png", clip });
+    fs.writeFileSync(process.env.NAS_SYNC_DEMO_PATH, Buffer.from(data, "base64"));
+  }
   assert.equal(await has(".topbar", "退出 NAS"), false);
   assert.equal(await evaluate(() => document.querySelectorAll('.topbar button[aria-label="更多"]').length), 1);
   const serverVersion = JSON.parse(fs.readFileSync(new URL("../../server/package.json", import.meta.url), "utf8")).version;
@@ -530,7 +543,10 @@ try {
     await evaluate(() => window.nasApi.setUnsaved(false));
   }
   phase = "原有 NAS 功能";
-  await click("刷新", ".topbar");
+  await evaluate(() => document.querySelector(".topbar .nas-sync-btn")?.click());
+  await until("Sync popover did not open", () => has(".nas-sync-popover", "立即同步"));
+  assert.equal(await evaluate(() => document.querySelectorAll(".nas-sync-popover .nas-sync-rings").length), 0);
+  await click("立即同步", ".nas-sync-popover");
   await until("Refresh lost NAS catalog", () => has(".body", "冬夜列车"));
   await click("阅读记录", ".topbar");
   await until("Original reading statistics not shown", () => has(".rd-left", "有日期"));
@@ -604,15 +620,18 @@ try {
     return !!cell;
   }));
   await until("Reading history entry is missing", () => has(".drawer.on", "阅读历史"));
-  await click("阅读字段", ".drawer.on");
-  assert.ok(await evaluate(() => ["wish", "wishDate"].every((key) =>
-    document.querySelector(`.drawer.on [data-field-key="${key}"] .detail-grip[draggable=true]`) &&
-    document.querySelector(`.table th[data-col="${key}"]`))));
+  if (!await evaluate(() => document.querySelector('.drawer.on [data-section="history"] .catalog-section-heading')?.getAttribute("aria-expanded") === "true")) {
+    await click("阅读状态", ".drawer.on");
+  }
+  assert.ok(await evaluate(() =>
+    !document.querySelector('.drawer.on [data-field-key="wish"]') &&
+    document.querySelector('.drawer.on [data-field-key="wishDate"] .detail-grip[draggable=true]') &&
+    ["wish", "wishDate"].every((key) => document.querySelector(`.table th[data-col="${key}"]`))));
   const useDrawerField = async (field, value) => {
     const selector = `.drawer.on [data-field-key="${field}"] input`;
     await evaluate((key) => {
       if (!document.querySelector(`.drawer.on [data-field-key="${key}"]`)) {
-        document.querySelector('.drawer.on [data-section="basic"] .mini.xs')?.click();
+        document.querySelector('.drawer.on [data-section="basic"] .catalog-empty-toggle')?.click();
       }
     }, field);
     await until("Missing displayed field: " + field, () => evaluate((key) => {
@@ -654,13 +673,15 @@ try {
     return !!icon;
   }));
   await until("Reading history did not reopen after the batched edit", () => has(".drawer.on", "阅读历史"));
-  if (!await evaluate(() => document.querySelector('.reading-history .reading-disclosure')?.getAttribute("aria-expanded") === "true")) {
+  if (!await evaluate(() => document.querySelector('.drawer.on [data-section="readingAxis"] .catalog-section-heading')?.getAttribute("aria-expanded") === "true")) {
     await click("阅读历史", ".drawer.on");
   }
-  await until("Reading history axis did not display the saved date", () => has(".drawer.on .reading-mini-axis", "2026-01-02"));
+  await until("Reading history axis did not display the saved date", () => evaluate(() =>
+    document.querySelector(".drawer.on .reading-mini-axis")?.textContent?.includes("2026") &&
+    [...document.querySelectorAll(".drawer.on .reading-axis-mark")].some(el => (el.getAttribute("title") || "").includes("2026-01-02"))));
   assert.ok(await has(".reading-axis-mark", "★"));
   assert.equal(await has(".reading-history", "编辑这次阅读"), false);
-  await click("开始重读", ".reading-history");
+  await click("重读", ".reading-history");
   await until("New reread bar did not appear", () => evaluate(() => !!document.querySelector('.reading-axis-mark[data-state="reading"]')));
   const openReread = () => evaluate(() => document.querySelector('.reading-axis-mark[data-state="reading"]').click());
   await openReread();
@@ -670,7 +691,7 @@ try {
   await click("保存", editor);
   await until("The new rating did not appear on the bar", () => has('.reading-axis-mark[data-state="reading"]', "★ 7.6"));
   await openReread();
-  await click("删除这次重读", editor);
+  await click("删除该记录", editor);
   await click("确认删除", editor);
   await until("Deleting a reread did not restore the previous bar", () => evaluate(() =>
     document.querySelectorAll('.reading-axis-mark:not([data-state="wish"])').length === 1 && !document.querySelector(".reading-entry-dialog")));
@@ -846,7 +867,10 @@ try {
     const previousCommands = observed.commands;
     await launch();
     await until("Offline restart did not render the cached library", () => has(".body", "冬夜列车"));
-    assert.ok(await has(".nas-drafts", "离线缓存"));
+    assert.equal(await evaluate(() => document.querySelector(".nas-sync-btn")?.getAttribute("data-sync-state")), "offline");
+    await evaluate(() => document.querySelector(".nas-sync-btn")?.click());
+    await until("Sync popover did not show offline cache", () => has(".nas-sync-popover", "离线缓存"));
+    await evaluate(() => document.querySelector(".nas-sync-btn")?.click());
     const saved = await evaluate(async (args, id, reviewId, reviewKind) => ({
       list: await window.api.listBooks(args), book: await window.api.getBook(id),
       review: await window.api.readReview(reviewKind, reviewId),
@@ -863,7 +887,8 @@ try {
     observed.offline = false;
     const conditions = observed.conditional;
     await evaluate(() => window.nasApi.refresh());
-    await until("Cached session could not reauthenticate", async () => !await has(".nas-drafts", "离线缓存"));
+    await until("Cached session could not reauthenticate", () => evaluate(() =>
+      document.querySelector(".nas-sync-btn")?.getAttribute("data-sync-state") === "synced"));
     const recheck = new URL(cover);
     recheck.searchParams.set("retry", "1");
     assert.ok(await readCover(recheck.href));

@@ -40,56 +40,102 @@
   transform: rotate(-45deg);
 }
 .reading-disclosure[aria-expanded="true"] .reading-arrow { transform: rotate(45deg); }
-.reading-mini-axis {
-  margin: 4px 0 10px;
-  padding: 7px 24px 9px;
-  background: var(--bg3);
-  border: 1px solid var(--line);
-  border-radius: var(--r-lg);
+.reading-timeline {
+  display: grid;
+  gap: 7px;
+  margin: 2px 0 0;
+  padding: 2px 0;
 }
-.reading-axis-dates {
-  display: flex;
-  justify-content: center;
-  color: var(--fg2);
+.reading-time-row {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr);
+  gap: 8px;
+  align-items: center;
   font-size: 11px;
+  color: var(--fg2);
+}
+.reading-time-year {
   font-variant-numeric: tabular-nums;
+  line-height: 1;
 }
-.reading-axis-dates:has(time + time) { justify-content: space-between; }
-.reading-axis-track {
-  height: 25px;
+.reading-time-row .reading-axis-track {
+  height: 23px;
   position: relative;
-  background: linear-gradient(var(--line2), var(--line2)) center / 100% 1px no-repeat;
+  border-radius: 5px;
+  background: repeating-linear-gradient(
+    90deg,
+    var(--bg3) 0 calc(25% - 1px),
+    var(--line2) calc(25% - 1px) 25%
+  );
 }
-.reading-axis-mark {
+.reading-wish-tick {
   position: absolute;
-  top: 5px;
-  height: 15px;
-  min-width: 9px;
-  margin-inline-start: -4px;
-  padding: 0;
+  top: 0;
+  bottom: 0;
+  width: 1.5px;
+  background: color-mix(in srgb, var(--green) 70%, transparent);
+  pointer-events: none;
+}
+.reading-time-row .reading-axis-mark {
+  position: absolute;
+  top: 2px;
+  height: 19px;
+  min-width: 48px;
+  width: auto;
+  left: clamp(2px, calc(var(--reading-point, 0%) - 24px), calc(100% - 50px));
+  margin-inline-start: 0;
+  padding: 0 7px;
   border: 0;
-  border-radius: 8px;
-  background: var(--fg3);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--acc) 13%, var(--surface-raised));
+  color: var(--acc);
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 19px;
+  white-space: nowrap;
   cursor: pointer;
 }
-.reading-axis-mark:not(.undated)[data-state="reading"] { background: var(--acc); }
-.reading-axis-mark:not(.undated)[data-state="completed"] { background: var(--green); }
-.reading-axis-mark.undated { inset-inline: 0; margin: 0; background: var(--line2); }
-.reading-axis-mark:focus-visible { outline: 1px solid var(--fg); outline-offset: 2px; }
-.reading-axis-mark:hover .reading-axis-score { color: var(--fg); }
-.reading-axis-score {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  border-radius: 7px;
-  padding: 0 5px;
+.reading-time-row .reading-axis-mark:hover { outline: 1px solid currentColor; }
+.reading-time-row .reading-axis-mark[data-state="reading"] {
+  background: color-mix(in srgb, #2f80ed 15%, var(--surface-raised));
+  color: #2563eb;
+}
+[data-theme="dark"] .reading-time-row .reading-axis-mark[data-state="reading"] {
+  background: color-mix(in srgb, #60a5fa 20%, var(--bg3));
+  color: #93c5fd;
+}
+.reading-time-row .reading-axis-mark[data-state="wish"] {
+  background: #dfeee0;
+  color: #285640;
+}
+[data-theme="dark"] .reading-time-row .reading-axis-mark[data-state="wish"] {
+  background: color-mix(in srgb, var(--green) 24%, var(--bg3));
+  color: #9ae6b4;
+}
+.reading-time-row .reading-axis-mark.undated {
+  background: var(--line2);
   color: var(--fg2);
-  background: var(--bg2);
-  font-size: 10px;
-  line-height: 14px;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
+}
+.reading-time-row .reading-axis-score {
+  position: static;
+  transform: none;
+  background: transparent;
+  color: inherit;
+  padding: 0;
+  font: inherit;
+  line-height: inherit;
+}
+.reading-history-empty {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 0 2px;
+}
+.reading-history-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 8px;
 }
 .author-work-row { flex-wrap: nowrap; align-items: baseline; }
 .author-work-title { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 7px; min-width: 0; overflow-wrap: anywhere; }

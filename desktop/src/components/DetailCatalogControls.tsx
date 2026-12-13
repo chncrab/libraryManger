@@ -1,7 +1,8 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState, type MutableRefObject } from "react";
 import type { BookPatch, BookRow, CatNode } from "../../shared/types";
 import { categoryTagStyle } from "./CategoryTagDialog";
 import { stablePaletteIndex } from "./appearanceAlgorithms.mjs";
+import { normalizeFieldOrder } from "./useFieldOrder";
 
 const inventory = [
   ["无", "#666a70", "#ecebed", "M19 5a10 10 0 1 0 0 14A10 10 0 0 0 19 5zM5 19 19 5"],
@@ -34,7 +35,7 @@ export function InventoryRail({ book, editable, onChange }: {
 type CreatedTag = NonNullable<NonNullable<BookPatch["catalogTags"]>["create"]>[number];
 const colors = ["#96553f", "#416d84", "#547341", "#855c99", "#897038", "#936079", "#39746d", "#5e6792"];
 
-export function DetailCategories({ names, cats, created, removing, editable, canCreate, onAdd, onRemove }: {
+export function DetailCategories({ names, cats, created, removing, editable, canCreate, onAdd, onRemove, tagOrder, onMoveTag, dragKind, adding, onAddingChange }: {
   names: string[];
   cats: CatNode[];
   created: CreatedTag[];
@@ -43,10 +44,16 @@ export function DetailCategories({ names, cats, created, removing, editable, can
   canCreate: boolean;
   onAdd: (name: string, create?: CreatedTag) => void;
   onRemove: (name: string) => void;
+  tagOrder?: string[];
+  onMoveTag?: (orderedKeys: string[], from: string, to: string) => void;
+  dragKind?: MutableRefObject<"section" | "field" | "tag" | null>;
+  adding: boolean;
+  onAddingChange: (next: boolean) => void;
 }) {
-  const [adding, setAdding] = useState(false);
   const [query, setQuery] = useState("");
   const [parent, setParent] = useState<number>();
+  const dragTag = useRef<string | null>(null);
+  const [overTag, setOverTag] = useState<string | null>(null);
   const roots = useMemo(() => cats.filter(cat => cat.parentId == null &&
     (["地区", "题材", "细分题材"].includes(cat.name) || cats.some(child => child.parentId === cat.id))), [cats]);
   const parentId = parent ?? roots.find(cat => cat.name === "细分题材")?.id ?? roots.at(-1)?.id ?? null;
@@ -58,21 +65,69 @@ export function DetailCategories({ names, cats, created, removing, editable, can
   const exact = pool.find(cat => same(cat.name) === same(name));
   const byName = (tag: string) => cats.find(cat => cat.name === tag) || created.find(cat => cat.name === tag);
   const heading = (tag: string) => roots.find(cat => cat.id === byName(tag)?.parentId)?.name || "标签";
-  const ordered = [...names].sort((a, b) => roots.findIndex(c => c.name === heading(a)) - roots.findIndex(c => c.name === heading(b)));
+  const groupSorted = [...names].sort((a, b) => roots.findIndex(c => c.name === heading(a)) - roots.findIndex(c => c.name === heading(b)));
+  const ordered = tagOrder?.length ? normalizeFieldOrder(groupSorted, tagOrder) : groupSorted;
   function add(value: string, entry?: CreatedTag) {
     onAdd(value, entry);
     setQuery("");
   }
   return <div className="catalog-tag-list">
-    {ordered.map(tag => <div key={tag} className={"catalog-tag-row" + (removing.has(tag) ? " pending" : "")}>
+    {ordered.map(tag => <div key={tag} data-tag-key={tag}
+      className={"catalog-tag-row" + (removing.has(tag) ? " pending" : "") + (overTag === tag ? " detail-over" : "")}
+      onDragOver={(event) => {
+        if (!dragTag.current || dragTag.current === tag || dragKind?.current !== "tag") return;
+        event.preventDefault();
+        event.stopPropagation();
+        event.dataTransfer.dropEffect = "move";
+        setOverTag(tag);
+      }}
+      onDragLeave={(event) => {
+        if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+        setOverTag(current => current === tag ? null : current);
+      }}
+      onDrop={(event) => {
+        const source = dragTag.current;
+        if (!source || dragKind?.current !== "tag") return;
+        event.preventDefault();
+        event.stopPropagation();
+        onMoveTag?.(ordered, source, tag);
+        dragTag.current = null;
+        if (dragKind) dragKind.current = null;
+        setOverTag(null);
+      }}>
       <span className="dim">{heading(tag)}</span>
-      <span className="mp-tag catalog-tag-name" style={categoryTagStyle(byName(tag)?.color)}>{tag}</span>
-      {editable && <button type="button" className="mini xs" onClick={() => onRemove(tag)}
-        aria-label={(removing.has(tag) ? "撤回删除 " : "移除 ") + tag}>{removing.has(tag) ? "撤回删除" : "×"}</button>}
+      <span className="ctl tag-cell">
+        <span className="mp-tag catalog-tag-name" style={categoryTagStyle(byName(tag)?.color)}>{tag}</span>
+        {editable && <button type="button" className="mini xs catalog-tag-remove" onClick={() => onRemove(tag)}
+          aria-label={(removing.has(tag) ? "撤回删除 " : "移除 ") + tag}>{removing.has(tag) ? "撤回删除" : "×"}</button>}
+      </span>
+      <span className="detail-grip" draggable={!!onMoveTag} role={onMoveTag ? "button" : undefined}
+        tabIndex={onMoveTag ? 0 : undefined} aria-label={"调整标签顺序 " + tag}
+        title="拖动调整位置。Alt 加上下键排序。"
+        onKeyDown={(event) => {
+          if (!event.altKey || !onMoveTag) return;
+          const dir = event.key === "ArrowUp" ? -1 : event.key === "ArrowDown" ? 1 : 0;
+          if (!dir) return;
+          event.preventDefault();
+          const target = ordered[ordered.indexOf(tag) + dir];
+          if (target) onMoveTag(ordered, tag, target);
+        }}
+        onDragStart={(event) => {
+          dragTag.current = tag;
+          if (dragKind) dragKind.current = "tag";
+          event.stopPropagation();
+          event.dataTransfer.effectAllowed = "move";
+          event.dataTransfer.setData("text/plain", tag);
+        }}
+        onDragEnd={() => {
+          dragTag.current = null;
+          if (dragKind?.current === "tag") dragKind.current = null;
+          setOverTag(null);
+        }}
+      />
     </div>)}
     {removing.size > 0 && <small className="dim">划线的标签将在关闭侧栏时移除。</small>}
-    {editable && <button type="button" className="mini xs" aria-expanded={adding} onClick={() => setAdding(x => !x)}>
-      {adding ? "完成" : "＋ 添加分类或标签"}</button>}
+    {!ordered.length && !adding && <div className="catalog-empty-note dim">暂无分类或标签</div>}
     {adding && editable && <>
       <form className="catalog-tag-entry" onSubmit={e => {
         e.preventDefault();
@@ -88,6 +143,7 @@ export function DetailCategories({ names, cats, created, removing, editable, can
         <input value={query} onChange={e => setQuery(e.target.value)} maxLength={80} aria-label="标签名称" placeholder="选择或输入标签" />
         <button type="submit" className="mini xs" disabled={!name || (exact ? names.includes(exact.name) : !canCreate || names.includes(name))}>
           {name && !exact ? "新建并添加" : "添加"}</button>
+        <button type="button" className="mini xs" onClick={() => onAddingChange(false)}>收起</button>
       </form>
       <div className="catalog-tag-options">{options.map(cat => <button type="button" key={cat.id} className="mini xs"
         onClick={() => add(cat.name)}>{cat.name}</button>)}</div>

@@ -74,15 +74,137 @@
 .nas-account-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .nas-account-password, .nas-account-password label { display: grid; gap: 6px; }
 .nas-account-password { padding: 7px 10px; }
-.nas-drafts {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 6px 12px;
-}
 .nas-draft-dialog {
   max-height: 75vh;
   overflow: auto;
 }
 .nas-draft-dialog dd { margin: 0 0 10px; }
 .nas-draft-dialog pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 4px 0; }
+
+.nas-sync-btn,
+.topbar > .mini.nas-sync-btn,
+[data-btn-style] .topbar > .mini.nas-sync-btn {
+  --sync-green: #1fa35a;
+  --sync-blue: #3b82f6;
+  --sync-red: #e5484d;
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  min-width: 30px;
+  height: 30px;
+  padding: 0;
+  border-radius: 8px;
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+[data-theme="dark"] .nas-sync-btn,
+[data-theme="dark"] .topbar > .mini.nas-sync-btn {
+  --sync-green: #34d399;
+  --sync-blue: #60a5fa;
+  --sync-red: #f87171;
+}
+.topbar > .mini.nas-sync-btn:hover:not(:disabled),
+.topbar > .mini.nas-sync-btn[aria-expanded="true"],
+[data-btn-style] .topbar > .mini.nas-sync-btn:hover:not(:disabled),
+[data-btn-style] .topbar > .mini.nas-sync-btn[aria-expanded="true"] {
+  background: var(--bg3);
+  border-color: var(--line);
+}
+.nas-sync-rings {
+  width: 22px;
+  height: 22px;
+  display: block;
+  overflow: visible;
+}
+.nas-sync-outer,
+.nas-sync-inner {
+  transform-box: view-box;
+  transform-origin: 12px 12px;
+  transition: stroke .2s ease;
+}
+.nas-sync-halo { opacity: .14; transition: stroke .2s ease, opacity .2s ease; }
+.nas-sync-track { opacity: 0; transition: stroke .2s ease, opacity .2s ease; }
+.nas-sync-core { opacity: .15; transition: fill .2s ease; }
+[data-sync-state="synced"] .nas-sync-halo,
+[data-sync-state="synced"] .nas-sync-outer,
+[data-sync-state="synced"] .nas-sync-inner { stroke: var(--sync-green); }
+[data-sync-state="synced"] .nas-sync-core { fill: var(--sync-green); }
+[data-sync-state="syncing"] .nas-sync-halo,
+[data-sync-state="syncing"] .nas-sync-track { stroke: var(--sync-green); opacity: .22; }
+[data-sync-state="syncing"] .nas-sync-outer {
+  stroke: var(--sync-green);
+  stroke-dasharray: 38 20;
+  animation: nas-account-spin 1.05s linear infinite;
+}
+[data-sync-state="syncing"] .nas-sync-inner { stroke: var(--sync-blue); }
+[data-sync-state="syncing"] .nas-sync-core { fill: var(--sync-blue); }
+[data-sync-state="pending"] .nas-sync-halo,
+[data-sync-state="pending"] .nas-sync-outer,
+[data-sync-state="pending"] .nas-sync-inner { stroke: var(--sync-blue); }
+[data-sync-state="pending"] .nas-sync-core { fill: var(--sync-blue); }
+[data-sync-state="connecting"] .nas-sync-halo,
+[data-sync-state="connecting"] .nas-sync-outer { stroke: var(--sync-red); }
+[data-sync-state="connecting"] .nas-sync-inner { stroke: var(--sync-blue); }
+[data-sync-state="connecting"] .nas-sync-core { fill: var(--sync-blue); }
+[data-sync-state="offline"] .nas-sync-halo,
+[data-sync-state="offline"] .nas-sync-outer,
+[data-sync-state="offline"] .nas-sync-inner { stroke: var(--sync-red); }
+[data-sync-state="offline"] .nas-sync-core { fill: var(--sync-red); }
+@media (prefers-reduced-motion: reduce) {
+  [data-sync-state="syncing"] .nas-sync-outer { animation: none; stroke-dasharray: 6 4; }
+}
+[data-reduce-motion] [data-sync-state="syncing"] .nas-sync-outer { animation: none; stroke-dasharray: 6 4; }
+
+.nas-sync-popover {
+  position: fixed;
+  z-index: 96;
+  display: grid;
+  gap: 8px;
+  width: min(300px, calc(100vw - 16px));
+  padding: 10px 12px;
+  border: 1px solid var(--line2);
+  border-radius: var(--r-md);
+  background: var(--surface-raised);
+  color: var(--fg);
+  box-shadow: var(--shadow-2);
+}
+.nas-sync-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.nas-sync-head strong {
+  display: block;
+  font-size: 13px;
+}
+.nas-sync-desc {
+  margin: 2px 0 0;
+  font-size: 11.5px;
+  color: var(--fg2);
+}
+.nas-sync-meta {
+  font-size: 11.5px;
+  color: var(--fg2);
+}
+.nas-sync-error {
+  font-size: 11.5px;
+  color: #e05252;
+}
+.nas-sync-drafts {
+  display: grid;
+  gap: 2px;
+  border-top: 1px solid var(--line);
+  padding-top: 6px;
+}
+.nas-sync-drafts-title {
+  font-size: 11px;
+  color: var(--fg3);
+  margin-bottom: 2px;
+}
+.nas-sync-actions {
+  display: flex;
+  justify-content: flex-end;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}

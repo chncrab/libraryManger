@@ -141,6 +141,7 @@ export interface BookRow {
   isReading: boolean;
   rereading?: boolean;
   wishDay?: string | null;
+  wishHistoryDay?: string | null;
   /** 读完那天。空串表示没填 */
   readDate: string;
   /** 开始读那天。空串表示没填，读取的地方按当天读完处理 */
@@ -428,6 +429,7 @@ export interface Facets {
   read: FacetItem[];
   cover: FacetItem[];
   categories: FacetItem[];
+  countries?: FacetItem[];
   series: { id: number; name: string; mediaType: string; n: number }[];
   states: FacetItem[];
   ebook: FacetItem[];
@@ -616,6 +618,7 @@ export interface BookPatch {
   isRead?: boolean;
   isReading?: boolean;
   wishDay?: string | null;
+  wishHistoryDay?: string | null;
   readDate?: string;
   readStart?: string;
   rating?: number | null;

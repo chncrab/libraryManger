@@ -48,20 +48,40 @@ export default function GridView({ rows, selected, onSelect, onCtx, appearance, 
         >
           <div className="shelf-cover" title={[b.title, b.authors.join("、"), reading, ratingText(b.rating), ownership].filter(Boolean).join(" · ")}>
             <CatalogCover book={b} variant={appearance.placeholder} className="cov" />
-            {flags.state ? <span className="catalog-badge catalog-read-badge" data-reading={reading}>{reading}</span> : null}
+            {flags.state && (b.isReading || b.isRead || b.wishDay != null) ? (
+              <span
+                className="catalog-state-icon"
+                data-state={b.isReading ? "reading" : b.isRead ? "read" : "wish"}
+                title={reading}
+                aria-label={reading}
+              >
+                {b.isReading ? (
+                  <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                    <circle cx="10" cy="10" r="6.7" stroke="currentColor" strokeWidth="1.9" />
+                    <circle cx="10" cy="10" r="3.1" fill="currentColor" />
+                  </svg>
+                ) : b.isRead ? (
+                  <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                    <circle cx="10" cy="10" r="7.2" stroke="currentColor" strokeWidth="1.9" />
+                    <path d="M6.4 10.2 8.9 12.7 13.7 7.6" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                ) : (
+                  <svg viewBox="0 0 20 20" aria-hidden="true">
+                    <path fill="currentColor" d="M10 2.6l2.24 4.54 5.01.73-3.62 3.53.85 4.98L10 14.03l-4.48 2.35.85-4.98-3.62-3.53 5.01-.73L10 2.6z" />
+                  </svg>
+                )}
+              </span>
+            ) : null}
             {flags.score && ratingText(b.rating) ? <span className="catalog-badge catalog-score-badge">★ {ratingText(b.rating)}</span> : null}
             {flags.volume && b.seriesIndex != null || flags.ownership && ownership ? <span className="catalog-badge catalog-copy-badge">
               {[flags.volume && b.seriesIndex != null ? "卷 " + b.seriesIndex : "", flags.ownership ? ownership : ""].filter(Boolean).join(" · ")}
             </span> : null}
-            {flags.quick ? <div className="catalog-card-actions" onClick={(e) => e.stopPropagation()}>
-              {onReading ? <>
-                <button className="mini xs" type="button" aria-pressed={b.wishDay != null} title="想读"
-                  onClick={() => onReading(b, "wish")}>想读</button>
-                <button className="mini xs" type="button" onClick={() => onReading(b, b.isReading ? "finish" : "start")}>
-                  {b.isReading ? "读完" : b.isRead ? "重读" : "开读"}
-                </button>
-              </> : null}
-              <button className="mini xs" type="button" onClick={() => onSelect(b.id)}>详情</button>
+            {flags.quick && onReading ? <div className="catalog-card-actions" onClick={(e) => e.stopPropagation()}>
+              <button className="mini xs" type="button" aria-pressed={b.wishDay != null} title="想读"
+                onClick={() => onReading(b, "wish")}>想读</button>
+              <button className="mini xs" type="button" onClick={() => onReading(b, b.isReading ? "finish" : "start")}>
+                {b.isReading ? "读完" : b.isRead ? "重读" : "开读"}
+              </button>
             </div> : null}
           </div>
           {flags.title !== "none" ? <div className={"t" + (flags.title === "two" ? " catalog-title-two" : "")}>

@@ -44,6 +44,7 @@ export function applyFacetAction(rules: CatalogFacetRule[], rule: CatalogFacetRu
 export default function QuickSidebar({ facets, pending, rules, unit, scope, view, onChange, onManageCats }: Props) {
   const [saved, setSaved] = useState(() => loadJson<Record<string, Layout>>("facetLayouts", {}));
   const [managing, setManaging] = useState(false);
+  const [suppressedCatAction, setSuppressedCatAction] = useState(false);
   const [dragged, setDragged] = useState<Section>();
   const [menu, setMenu] = useState<{ x: number; y: number; rule: CatalogFacetRule; additive: boolean }>();
   const [allSeries, setAllSeries] = useState(false);
@@ -90,6 +91,8 @@ export default function QuickSidebar({ facets, pending, rules, unit, scope, view
     </button>;
   }
   const cats = facets?.categories || [];
+  const countries = facets?.countries || [];
+  const countryExpanded = !layout.folded.includes("cat:country");
   const catGroup = (parent: typeof cats[number]) => {
     const children = cats.filter(c => c.parentId === parent.id);
     const fold = "cat:" + parent.id;
@@ -106,9 +109,20 @@ export default function QuickSidebar({ facets, pending, rules, unit, scope, view
     reading: <>{allItem("read")}{Object.entries(READING_FACETS).map(([value, label]) => item({ kind: "read", value }, label,
       value === "read" ? "至少读完一次" : value === "reread" ? "曾读完且在读，或读完两次以上" : undefined))}</>,
     states: ["已拥有", "实体", "电子书", "私印", "预定中", "购物车", "无"].map(value => item({ kind: "state", value })),
-    categories: <>{onManageCats && <button type="button" className="mini xs" onClick={onManageCats}>管理分类</button>}
+    categories: <>
+      <div>
+        <button type="button" className="facet quick-facet quick-branch" aria-expanded={countryExpanded} onClick={() => toggleFold("cat:country")}>
+          {countryExpanded ? "⌄" : "›"} 国籍
+        </button>
+        {countryExpanded && <div className="quick-leaves">
+          {countries.length
+            ? countries.map(c => item({ kind: "country", value: c.name }))
+            : <div className="dim quick-empty-leaf">暂无国籍</div>}
+        </div>}
+      </div>
       {cats.filter(c => c.parentId == null).map(c => (["地区", "题材", "细分题材"].includes(c.name) || cats.some(x => x.parentId === c.id))
-        ? catGroup(c) : item({ kind: "category", value: c.name }))}</>,
+        ? catGroup(c) : item({ kind: "category", value: c.name }))}
+    </>,
     media: <>{allItem("media")}{(facets?.media || []).map(({ name: value }) => item({ kind: "media", value }))}</>,
     cover: <>{allItem("cover", "不限")}{["yes", "no"].map(value => item({ kind: "cover", value }))}</>,
     decades: (facets?.decades || []).map(({ name }) => item({ kind: "decade", value: String(name) })),
@@ -117,24 +131,45 @@ export default function QuickSidebar({ facets, pending, rules, unit, scope, view
         {allSeries ? "收起" : "展开全部"}</button>}</>
   };
   return <aside className="side quick-sidebar" aria-busy={pending}>
-    <div className="quick-side-top"><span className="dim">单击单选 · Ctrl 多选</span>
-      <button type="button" className="mini xs" onClick={() => setManaging(x => !x)} aria-expanded={managing}>管理分组</button></div>
-    {managing && <div className="quick-side-settings">{order.map((id, i) => <div key={id}>
-      <label><input type="checkbox" checked={!layout.hidden.includes(id)} onChange={e => persist({ ...layout,
-        hidden: e.target.checked ? layout.hidden.filter(x => x !== id) : [...layout.hidden, id] })} />{headings[id]}</label>
-      <button type="button" className="mini xs" aria-label={"上移" + headings[id]} disabled={!i} onClick={() => move(id, order[i - 1])}>↑</button>
-      <button type="button" className="mini xs" aria-label={"下移" + headings[id]} disabled={i === order.length - 1} onClick={() => move(id, order[i + 1])}>↓</button>
-    </div>)}<button type="button" className="mini xs" onClick={() => persist(defaultLayout())}>恢复默认</button></div>}
     {order.filter(id => !layout.hidden.includes(id) && !(unit === "series" && (id === "cover" || id === "series"))).map(id => {
       const expanded = !layout.folded.includes(id);
-      return <section key={id} className="quick-section" onDragOver={e => { if (dragged && dragged !== id) e.preventDefault(); }}
+      return <section key={id} className="quick-section"
+        onMouseLeave={id === "categories" ? () => setSuppressedCatAction(false) : undefined}
+        onDragOver={e => { if (dragged && dragged !== id) e.preventDefault(); }}
         onDrop={e => { e.preventDefault(); if (dragged) move(dragged, id); setDragged(undefined); }}>
-        <div className="quick-heading"><span draggable title="拖动调整分组"
-          onDragStart={e => { e.dataTransfer.setData("text/plain", id); setDragged(id); }} onDragEnd={() => setDragged(undefined)}>⠿</span>
-          <button type="button" aria-expanded={expanded} onClick={() => toggleFold(id)}>{headings[id]}<span>{expanded ? "⌄" : "›"}</span></button></div>
+        <div className={"quick-heading" + (id === "categories" && suppressedCatAction ? " ghost-suppressed" : "")}>
+          {managing ? <span className="quick-grip" draggable role="button" tabIndex={0} aria-label={"调整分组顺序 " + headings[id]} title="拖动调整分组"
+            onDragStart={e => { e.dataTransfer.setData("text/plain", id); setDragged(id); }} onDragEnd={() => setDragged(undefined)} /> : null}
+          <button type="button" className="quick-heading-btn" aria-expanded={expanded} onClick={() => toggleFold(id)}>{headings[id]}</button>
+          {id === "categories" && onManageCats ? (
+            <button
+              type="button"
+              className="quick-ghost-action"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                setSuppressedCatAction(true);
+                onManageCats();
+              }}
+            >
+              管理分类
+            </button>
+          ) : null}
+          <button type="button" className="quick-heading-chevron" tabIndex={-1} aria-hidden="true" onClick={() => toggleFold(id)}>
+            {expanded ? "⌄" : "›"}
+          </button>
+        </div>
         {expanded && render[id]}
       </section>;
     })}
+    <div className="quick-side-footer">
+      {managing && <div className="quick-side-settings">{order.map((id, i) => <div key={id}>
+        <label><input type="checkbox" checked={!layout.hidden.includes(id)} onChange={e => persist({ ...layout,
+          hidden: e.target.checked ? layout.hidden.filter(x => x !== id) : [...layout.hidden, id] })} />{headings[id]}</label>
+        <button type="button" className="mini xs" aria-label={"上移" + headings[id]} disabled={!i} onClick={() => move(id, order[i - 1])}>↑</button>
+        <button type="button" className="mini xs" aria-label={"下移" + headings[id]} disabled={i === order.length - 1} onClick={() => move(id, order[i + 1])}>↓</button>
+      </div>)}<button type="button" className="mini xs" onClick={() => persist(defaultLayout())}>恢复默认</button></div>}
+      <button type="button" className="mini xs" onClick={() => setManaging(x => !x)} aria-expanded={managing}>{managing ? "完成管理" : "管理分组"}</button>
+    </div>
     {menu && <CtxMenu x={menu.x} y={menu.y} items={facetRuleActions(rules.find(rule => catalogFacetKey(rule) === catalogFacetKey(menu.rule)))}
       onClose={() => setMenu(undefined)} onPick={action => onChange(applyFacetAction(rules, menu.rule, action, menu.additive))} />}
   </aside>;

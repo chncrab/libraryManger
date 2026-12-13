@@ -208,7 +208,8 @@ export function FieldEditor({ field, values, onCommit: commit, autoOpen, onDismi
   }
   if (field.type === "date") {
     const readingDate = field.patchKey === "readStart" || field.patchKey === "readDate" || field.patchKey === "wishDay";
-    const commitOnBlur = inCell || readingDate;
+    const liveStage = !!deferred && readingDate;
+    const commitOnBlur = (inCell || readingDate) && !liveStage;
     const send = (v: string) => {
       lastDay.current = v;
       onCommit(v ? [v] : []);
@@ -222,11 +223,18 @@ export function FieldEditor({ field, values, onCommit: commit, autoOpen, onDismi
         defaultValue={toDate(one)}
         onFocus={start}
         onChange={(e) => {
-          if (commitOnBlur) track(e.target.value !== lastDay.current);
-          else send(e.target.value);
+          const v = e.target.value;
+          if (liveStage) {
+            track(v !== one);
+            if (v !== lastDay.current && (v === "" || /^\d{4}-\d{2}-\d{2}$/.test(v))) send(v);
+          } else if (commitOnBlur) {
+            track(v !== lastDay.current);
+          } else {
+            send(v);
+          }
         }}
         onKeyDown={(e) => {
-          if (commitOnBlur && e.key === "Enter") e.currentTarget.blur();
+          if ((commitOnBlur || liveStage) && e.key === "Enter") e.currentTarget.blur();
         }}
         onBlur={(e) => {
           if (e.target.value !== lastDay.current) send(e.target.value);

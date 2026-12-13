@@ -9,7 +9,7 @@ import { copyCoverFor, renameCoverFor } from "./coverService";
 import { setCustom } from "./fieldService";
 import { rebuildFts } from "../db/fts";
 import { createCategory } from "./categoryService";
-import { saveReadingWish } from "./readingFeatures";
+import { archiveReadingWish, saveReadingWish } from "./readingFeatures";
 
 /* 索引重写搬去了 db/fts，那边开库的迁移流程也要用。
    这里再导出一次，外部一直是从 editService 拿的 */
@@ -151,6 +151,12 @@ export function updateBook(db: DB, id: string, p: BookPatch, coversDir = ""): Bo
 
   const run = db.transaction(() => {
     if (p.wishDay !== undefined) saveReadingWish(db, "local", id, p.wishDay);
+    else if (p.wishHistoryDay !== undefined) saveReadingWish(db, "local", id, p.wishHistoryDay, true);
+    else if (readingFlag === 1 || readFlag === 1 ||
+        (p.readStart !== undefined && String(p.readStart).trim() !== "") ||
+        (p.readDate !== undefined && String(p.readDate).trim() !== "")) {
+      archiveReadingWish(db, "local", id);
+    }
     if (sets.length) {
       put("updated_at", now());
       db.prepare(`UPDATE books SET ${sets.join(", ")} WHERE id = ?`).run(...vals, id);
@@ -237,6 +243,7 @@ export function setRead(db: DB, id: string, read: boolean): boolean {
               updated_at = ?
         WHERE id = ?`
     ).run(localDay(), now(), id);
+    archiveReadingWish(db, "local", id);
   } else {
     db.prepare("UPDATE books SET is_read = 0, updated_at = ? WHERE id = ?").run(now(), id);
   }
