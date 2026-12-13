@@ -21,6 +21,9 @@ interface Props {
   onChanged: () => void;
   /** 从系列弹层切过来时指定要选中的那一篇，形如 series:12 */
   focusKey?: string | null;
+  restorePosition?: {current: {id:string; position?:number} | undefined};
+  editOnOpen?: boolean;
+  saveBeforeFinish?: React.MutableRefObject<(() => Promise<boolean>) | undefined>;
   onFocusDone?: () => void;
   onSay?: (t: string) => void;
   dirInfo?: { dir: string; exist: boolean; files: number } | null;
@@ -89,6 +92,9 @@ export default function ReviewLib({
   onOpenBook,
   onChanged,
   focusKey,
+  restorePosition,
+  editOnOpen,
+  saveBeforeFinish,
   onFocusDone,
   onSay,
   dirInfo,
@@ -97,7 +103,7 @@ export default function ReviewLib({
   canManageLibrary = true,
   nas = false
 }: Props) {
-  const [selKey, setSelKey] = useState<string | null>(null);
+  const [selKey, setSelKey] = useState<string | null>(editOnOpen ? focusKey ?? null : null);
   const [sort, setSort] = useState<ReviewSort | null>(null);
   const [sortMenu, setSortMenu] = useState<{ x: number; y: number } | null>(null);
   const [grade, setGrade] = useState("all");
@@ -196,6 +202,7 @@ export default function ReviewLib({
   const activeKeyRef = useRef("");
   const readSeq = useRef(0);
   const wantEdit = useRef<string | null>(null);
+  const sourceAtEnd = useRef<string | null>(null);
   const sayRef = useRef(say);
   /** 撤销只回到「进入编辑时」或「最近一次显式保存成功」的正文 */
   const undoRef = useRef<{ key: string; md: string } | null>(null);
@@ -275,6 +282,15 @@ export default function ReviewLib({
       };
       if (external && s.version === snapRef.current?.version && s.fileName === snapRef.current.fileName) return;
       setSnap(s);
+      if (restorePosition?.current?.id === key) {
+        const top = restorePosition.current.position ?? 0;
+        restorePosition.current = undefined;
+        requestAnimationFrame(() => {
+          const area = editRootRef.current?.querySelector<HTMLElement>(".rv-src-ta, .rve, .rvm-body");
+          if (area && activeKeyRef.current===key) area.scrollTop = top;
+        });
+      }
+      if (!external) window.dispatchEvent(new CustomEvent("review-recent", {detail:{id:key,title:row.title || row.fileName}}));
       snapRef.current = s;
       if (external) setEditorEpoch((e) => e + 1);
       draftRef.current = s.md;
@@ -282,14 +298,15 @@ export default function ReviewLib({
       setStat("");
       if (wantEdit.current === key) {
         wantEdit.current = null;
+        const openSource = sourceAtEnd.current === key;
         undoRef.current = { key, md: s.md };
         setFmDraft(s.frontmatter);
         setEditing(true);
-        setEditView("rich");
+        setEditView(openSource ? "source" : "rich");
         setDraft(s.md);
         sentRef.current = null;
         setStat("");
-        setTimeout(() => richRef.current?.focus(), 60);
+        if (!openSource) setTimeout(() => richRef.current?.focus(), 60);
       }
     } catch {
       if (seq === readSeq.current) setStat("读取失败");
@@ -323,11 +340,25 @@ export default function ReviewLib({
   useEffect(() => {
     if (!focusKey) return;
     if (reviews.some((r) => keyOf(r) === focusKey)) {
+      if (editOnOpen && !readOnly) {
+        sourceAtEnd.current = focusKey;
+        wantEdit.current = focusKey;
+      }
       selectKey(focusKey);
       onFocusDone?.();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [focusKey, reviews, onFocusDone]);
+  }, [focusKey, reviews, onFocusDone, editOnOpen, readOnly]);
+
+  useEffect(() => {
+    if (!editing || editView !== "source" || sourceAtEnd.current !== curKey) return;
+    const area = editRootRef.current?.querySelector<HTMLTextAreaElement>(".rv-src-ta");
+    if (!area) return;
+    sourceAtEnd.current = null;
+    area.focus();
+    area.setSelectionRange(area.value.length, area.value.length);
+    area.scrollTop = area.scrollHeight;
+  }, [editing, editView, curKey]);
 
   const enterEdit = (r: ReviewRow, focus = true) => {
     if (explicitRef.current) return;
@@ -623,6 +654,17 @@ export default function ReviewLib({
       fileActionRef.current = false;
     }
   };
+
+  useEffect(() => {
+    if (!saveBeforeFinish) return;
+    saveBeforeFinish.current = async () => {
+      if (fileActionRef.current || explicitRef.current || busy) return false;
+      if (!editingRef.current) return true;
+      const base = snapRef.current;
+      return !!base && explicitSave(draftRef.current, "保存", frontmatterChanges(base.frontmatter, fmDraft));
+    };
+    return () => { saveBeforeFinish.current = undefined; };
+  }, [saveBeforeFinish, busy, explicitSave, fmDraft]);
 
   const openRename = (row: ReviewRow) => afterSavingEdits(async () => {
     const file = await api.readReview(row.kind, row.id);

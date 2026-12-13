@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type SetStateAction } from "react";
-import api from "./api";
+import api, { onBookWrite } from "./api";
 import BookSearchInput from "./components/BookSearchInput";
 import Sidebar, { EMPTY_FILTER, type FilterState } from "./components/Sidebar";
 import QuickSidebar, { applyFacetAction, facetRuleActions, quickFacetLabel } from "./components/QuickSidebar";
@@ -7,8 +7,11 @@ import { initialCatalogAppearance } from "./components/CatalogAppearance";
 import { catalogFacetKey, READING_FACETS, type CatalogFacetRule } from "../shared/catalogFacets";
 import { localReadingDay } from "../shared/readingFeatures";
 import "./components/catalogAppearance.css";
+import FinishDialog, { type RequestFinish } from "./components/FinishDialog";
 import GridView from "./components/GridView";
 import TableView from "./components/TableView";
+import { ActivityPanel, type Panel } from "./components/ActivityPanel";
+import { recentStore, type RecentItem } from "./recentStore";
 import DetailPanel, { type DetailReturnView } from "./components/DetailPanel";
 import useFloatingWindows from "./components/useFloatingWindows";
 import ReviewLib from "./components/ReviewLib";
@@ -203,6 +206,8 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
   const canManageLibrary = !nas || (nasWritable && nasAccount?.admin === true);
   const nasRelease = parseReleaseVersion(nasAccount?.serverVersion);
   const readingFeatures = !nas || Boolean(nasRelease && compareReleaseVersions(nasRelease, { major: 0, minor: 3, patch: 15, development: 0 }) >= 0);
+  const atomicReading = !nas || Boolean(nasRelease &&
+    compareReleaseVersions(nasRelease, { major: 0, minor: 3, patch: 17, development: 0 }) >= 0);
   const quickFacetsSupported = !nas || Boolean(nasRelease &&
     compareReleaseVersions(nasRelease, { major: 0, minor: 3, patch: 16, development: 0 }) >= 0);
   const canAddDraftCategory = canManageLibrary &&
@@ -236,6 +241,16 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
 
   /* 多选：普通点击替换，Shift 或 Ctrl 点击叠加。详情面板认最后一本 */
   const libraryScope = nasViewKey || info?.libraryRoot || "";
+  const recent = useMemo(() => recentStore(libraryScope), [libraryScope]);
+  const [activityPanel,setActivityPanel] = useState<Panel>();
+  const [undoMessage,setUndoMessage] = useState("");
+  const undoTimer = useRef<number>();
+  const restoreTop = useRef<number>();
+  function showUndo(message: string) {
+    window.clearTimeout(undoTimer.current);
+    setUndoMessage(message);
+    undoTimer.current = window.setTimeout(() => setUndoMessage(""), 4500);
+  }
   const personalViews = useRef(loadJson<Record<string, LibraryView[]>>("personalCatalogViews", {}));
   const [layoutOverrides, setLayoutOverrides] = useState(() => loadJson<Record<string, "shelf" | "table">>("catalogViewLayouts", {}));
   const [quickMenu, setQuickMenu] = useState<{ x: number; y: number; rule: CatalogFacetRule }>();
@@ -246,6 +261,11 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
     returnView?: DetailReturnView;
   }>({ picked: [], trail: [] });
   const { picked } = bookSelection;
+  const [batchMode, setBatchMode] = useState(false);
+  const [batchIds, setBatchIds] = useState<string[]>([]);
+  const [batchBusy, setBatchBusy] = useState(false);
+  const batchLibrary = useRef(libraryScope);
+  batchLibrary.current = libraryScope;
   const setPicked = useCallback((update: SetStateAction<string[]>) => {
     const next = typeof update === "function" ? update(picked) : update;
     afterDetailSave(() => setBookSelection({ picked: next, trail: [] }), !next.length);
@@ -309,6 +329,13 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
   const [ask, setAsk] = useState<{ text: string; onOk: () => void } | null>(null);
   const [toast, setToast] = useState("");
   const [reviewFocus, setReviewFocus] = useState<string | null>(null);
+  const saveReviewBeforeFinish = useRef<() => Promise<boolean>>();
+  const [reviewLaunch, setReviewLaunch] = useState(0);
+  const [editFinishedReview, setEditFinishedReview] = useState(false);
+  const [reviewRetry, setReviewRetry] = useState<{
+    scope: string; bookId: string; entryId: number; day: string; reread: boolean; reason: string;
+    candidates?: { fileName: string; version: string }[];
+  } | null>(null);
   const [dirInfo, setDirInfo] = useState<{ dir: string; exist: boolean; files: number } | null>(null);
 
   const searchRef = useRef<HTMLInputElement | null>(null);
@@ -359,6 +386,27 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
   const unit = currentView.unit;
   const layoutKey = JSON.stringify([libraryScope, viewId]);
   const layout = layoutOverrides[layoutKey] || currentView.layout;
+  const batchActive = batchMode && page === "library" && layout === "table" && unit === "book";
+  useEffect(() => {
+    setBatchMode(false);
+    setBatchIds([]);
+  }, [layoutKey, page, unit]);
+  useEffect(() => {
+    if (layout !== "table") {
+      setBatchMode(false);
+      setBatchIds([]);
+    }
+  }, [layout]);
+
+  function enterBatch() {
+    if (batchMode || batchBusy || (!canAdd && !canDelete) || unit !== "book") return;
+    afterDetailSave(() => {
+      if (layout !== "table") switchCatalogLayout("table");
+      setBookSelection({ picked: [], trail: [] });
+      setBatchIds([]);
+      setBatchMode(true);
+    }, true);
+  }
   function switchCatalogLayout(next: "shelf" | "table") {
     const values = { ...layoutOverrides, [layoutKey]: next };
     setLayoutOverrides(values);
@@ -834,7 +882,8 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
     setLoading(true);
     setBrowseError("");
     loadingRef.current = true;
-    const want = Math.max(PAGE, sameQuery ? keep.current.count : 0);
+    const want = Math.max(PAGE, sameQuery ? keep.current.count : 0,
+      restoreTop.current ? Math.min(2000, Math.ceil(restoreTop.current / 18) + PAGE) : 0);
     api
       .listBooks(buildBookQuery(0, want))
       .then((r) => {
@@ -845,7 +894,8 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
         setTotal(r.total);
         offsetRef.current = r.rows.length;
         keep.current.count = r.rows.length;
-        const top = sameQuery ? keep.current.top : 0;
+        const top = restoreTop.current ?? (sameQuery ? keep.current.top : 0);
+        restoreTop.current = undefined;
         raf = requestAnimationFrame(() => {
           if (seq !== bookSeq.current) return;
           if (scrollRef.current) scrollRef.current.scrollTop = top;
@@ -1060,18 +1110,10 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
     const fieldLabel = rules.length ? filterableFields.find(({ key }) => key === rules[0].key)?.label : undefined;
     const filters: CtxItem[] = rules.map((rule, index) => ({ key: "filter-" + index, label: "按" + fieldLabel + "筛选「" + rule.value + "」" }));
     const filterItems = filters.length ? [{ key: "s1", label: "", sep: true }, ...filters] : [];
-    /* 右键落在已多选的条目上，菜单整批生效，不再只对一本 */
-    if (picked.length > 1 && picked.includes(b.id)) {
-      const items: CtxItem[] = [
-        ...(canAdd ? [{ key: "copyMany", label: "为这 " + picked.length + " 本创建副本" }] : []),
-        ...(canDelete ? [{ key: "delMany", label: "删除这 " + picked.length + " 本", danger: true }] : [])
-      ];
-      if (items.length || filters.length) setCtx({ x: e.clientX, y: e.clientY, items: items.length ? [...items, ...filterItems] : filters, book: b, filterRules: rules });
-      return;
-    }
     const items: CtxItem[] = [
       { key: "open", label: "查看详情" },
       ...(canAdd ? [{ key: "copy", label: "创建副本" }] : []),
+      ...(cell && unit === "book" ? [{ key: "batchEdit", label: "批量编辑", disabled: batchActive || (!canDelete && !canAdd) }] : []),
       { key: "copyName", label: "复制书名和作者" },
       ...filterItems,
       ...(canDelete ? [{ key: "s2", label: "", sep: true }, { key: "del", label: "删除书籍", danger: true }] : [])
@@ -1079,9 +1121,69 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
     setCtx({ x: e.clientX, y: e.clientY, items, book: b, filterRules: rules });
   };
 
+  async function copySelectedBooks() {
+    if (!batchActive || !canAdd || !batchIds.length || batchBusy) return;
+    const ids = batchIds;
+    const scope = libraryScope;
+    setBatchBusy(true);
+    try {
+      const made = await api.copyBooks(ids);
+      if (batchLibrary.current !== scope) return;
+      bump();
+      setBatchIds([]);
+      if (made.length && activityAllowed) showUndo("已拷贝 " + made.length + " 本");
+      say("已拷贝 " + made.length + " 本" + (made.length < ids.length ? "，部分书目已不可用" : ""));
+    } catch (error) {
+      say(error instanceof Error ? error.message : "批量拷贝失败");
+    } finally {
+      setBatchBusy(false);
+    }
+  }
+
+  async function deleteSelectedBooks() {
+    if (!batchActive || !canDelete || !batchIds.length || batchBusy) return;
+    const ids = batchIds;
+    const scope = libraryScope;
+    const doDeleteMany = async () => {
+      if (batchLibrary.current !== scope) return;
+      setBatchBusy(true);
+      try {
+        const batch = "batch-" + crypto.randomUUID();
+        const failed: string[] = [];
+        for (const id of ids) {
+          if (batchLibrary.current !== scope) return;
+          try { if (!await api.deleteBook(id,batch)) failed.push(id); }
+          catch { failed.push(id); }
+        }
+        if (batchLibrary.current !== scope) return;
+        if (activityAllowed && failed.length < ids.length) showUndo("已移入回收站 " + (ids.length - failed.length) + " 本");
+        setBatchIds(failed);
+        const removed = new Set(ids.filter(id => !failed.includes(id)));
+        setNewRows(current => current ? { ...current, rows: current.rows.filter(row => !removed.has(row.id)) } : current);
+        bump();
+        if (failed.length) {
+          say("删除成功 " + (ids.length-failed.length) + " 本，失败 " + failed.length + " 本，已保留选中");
+        } else {
+          say("已删除 " + ids.length + " 本");
+        }
+      } finally {
+        setBatchBusy(false);
+      }
+    };
+    if (!confirmBookDelete) {
+      await doDeleteMany();
+      return;
+    }
+    setAsk({
+      text: "将选中的 " + ids.length + " 本书移入回收站？封面、书评和各账号阅读记录一并保留。",
+      onOk: doDeleteMany
+    });
+  }
+
   const pickCtx = async (key: string) => {
     const b = ctx?.book;
     if (!b) return;
+    if (key === "batchEdit") enterBatch();
     if (key === "open") pickBook(b.id);
     if (key === "copyName") {
       await copyText(b.title + (b.authors.length ? "\t" + b.authors.join("、") : ""));
@@ -1094,30 +1196,6 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
         say("已复制成「" + nb.title + "」");
       }
     }
-    if (key === "copyMany") {
-      const ids = picked.slice();
-      const made = await api.copyBooks(ids);
-      bump();
-      setPicked(made.map((x) => x.id));
-      say("已为 " + made.length + " 本创建副本");
-    }
-    if (key === "delMany") {
-      const ids = picked.slice();
-      const doDeleteMany = async () => {
-        for (const id of ids) await api.deleteBook(id);
-        setPicked([]);
-        bump();
-        say("已删除 " + ids.length + " 本");
-      };
-      if (!confirmBookDelete) {
-        await doDeleteMany();
-        return;
-      }
-      setAsk({
-        text: "删除选中的 " + ids.length + " 本书？书评会一起隐藏，源数据不动。",
-        onOk: doDeleteMany
-      });
-    }
     if (key.startsWith("filter-")) {
       const rule = ctx?.filterRules?.[Number(key.slice(7))];
       if (rule) setTemp({ contextFilter: rule });
@@ -1125,7 +1203,12 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
     }
     if (key === "del") {
       const doDeleteOne = async () => {
-        await api.deleteBook(b.id);
+        try {
+          if (!await api.deleteBook(b.id)) { say("书目已不在书库中"); return; }
+        } catch (error) {
+          say(error instanceof Error ? error.message : "删除失败");
+          return;
+        }
         setPicked((p) => p.filter((x) => x !== b.id));
         setNewRows((current) => current ? { ...current, rows: current.rows.filter((row) => row.id !== b.id) } : current);
         bump();
@@ -1136,7 +1219,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
         return;
       }
       setAsk({
-        text: "删除《" + b.title + "》？书评会一起隐藏，源数据不动。",
+        text: "将《" + b.title + "》移入回收站？封面、书评和各账号阅读记录一并保留。",
         onOk: doDeleteOne
       });
     }
@@ -1216,13 +1299,90 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
     } catch (error) { say(error instanceof Error ? error.message : "保存失败"); }
   };
 
+  const [finishMenu, setFinishMenu] = useState<{
+    scope: string;
+    book: BookRow;
+    anchor: DOMRect;
+    commit?: Parameters<RequestFinish>[2];
+  }>();
+  const requestFinish: RequestFinish = (book, anchor, commit) => {
+    setFinishMenu({ scope: libraryScope, book, anchor, commit });
+  };
+  async function submitFinish(day: string, rating: number | null, review: boolean) {
+    if (!finishMenu || finishMenu.scope !== libraryScope || !canRead) throw new Error("当前无法保存阅读记录");
+    const { book, commit } = finishMenu;
+    let records;
+    if (commit) {
+      records = await commit(day, rating);
+    } else {
+      const patch = { isRead: true, isReading: false, readDate: day, rating };
+      const saved = nas ? await bookDrafts.save(book, patch) : await api.updateBook(book.id, patch);
+      if (!saved) throw new Error("读毕未保存，请检查连接或书目冲突");
+      if (!nas) { updateNewRow(saved); bump(); }
+    }
+    setFinishMenu(undefined);
+    if (review) {
+      if (!records) { say("已读毕，当前服务器需要升级才能创建书评"); return; }
+      const entry = records.find(row => row.current && row.state === "completed" && row.end === day);
+      if (!entry) { say("已读毕，阅读记录发生变化，请核对后再写书评"); return; }
+      const reread = records.some(row => !row.current && row.state === "completed");
+      await writeFinishedReview(book.id, entry.id, day, reread);
+    }
+  }
+
+  async function batchEdit(items: {row?:BookRow; patch:BookPatch}[]) {
+    const group = "batch-" + crypto.randomUUID();
+    const errors: string[] = [];
+    for (const {row,patch} of items) {
+      try {
+        if (row) {
+          const saved = await api.updateBook(row.id,patch,row,group);
+          if (!saved) throw new Error("书目已不可用");
+          updateNewRow(saved);
+        } else {
+          const result = await api.createDraftBook(patch,group);
+          if (!result.ok) throw new Error(result.msg || "新增失败");
+        }
+        errors.push("");
+      } catch (e) { errors.push(e instanceof Error ? e.message : String(e)); }
+    }
+    const count = errors.filter(message => !message).length;
+    if (count) {
+      bump();
+      if (activityAllowed) showUndo("已更新 " + count + " 本");
+    }
+    return errors;
+  }
+
   const readingUpdates = useRef(new Set<string>());
-  async function changeReading(id: string, action: "wish" | "start" | "finish" | "unread" | "set-wish") {
+  async function changeReading(id: string, action: "wish" | "start" | "finish" | "unread" | "set-wish", anchor?: DOMRect) {
     if (!canRead || readingUpdates.current.has(id)) return false;
     readingUpdates.current.add(id);
     try {
       const book = (await api.getBook(id))?.book;
       if (!book) throw new Error("书目已不可用");
+      if (action === "finish") {
+        const position = anchor ?? new DOMRect(window.innerWidth / 2 - 150, window.innerHeight / 2 - 100);
+        if (!atomicReading) {
+          requestFinish(book, position);
+          return true;
+        }
+        const history = await api.readingHistory(id);
+        const current = history.find(row => row.current);
+        const versions = history.map(({ id, revision }) => ({ id, revision }));
+        requestFinish(book, position, async (day, rating) => {
+          const result = await api.applyReadingEntries(id, versions, [
+            ...(!current ? [{ kind: "start" as const, tempId: -1, day }] : []),
+            { kind: "save", targetId: current?.id ?? -1, patch: {
+              state: "completed", start: current?.start ?? "", end: day, rating, note: current?.note ?? ""
+            } }
+          ]);
+          if (!result.ok) throw new Error(result.msg);
+          bump();
+          return result.value;
+        });
+        return true;
+      }
       if (action === "start" && readingFeatures) {
         const result = await api.startReadingEntry(id, localReadingDay());
         if (!result.ok) throw new Error(result.msg);
@@ -1231,7 +1391,6 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
       }
       const patch: BookPatch = action === "wish" || action === "set-wish"
         ? { wishDay: action === "wish" && book.wishDay != null ? null : localReadingDay() }
-        : action === "finish" ? { isRead: true, isReading: false, readDate: localReadingDay() }
         : action === "start" ? { isReading: true, readStart: localReadingDay() }
         : { isRead: false, isReading: false, readDate: "", wishDay: null };
       const saved = nas ? await bookDrafts.save(book, patch) : await api.updateBook(id, patch);
@@ -1240,6 +1399,38 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
       return true;
     } catch (error) { say(error instanceof Error ? error.message : "阅读状态未保存"); return false; }
     finally { readingUpdates.current.delete(id); }
+  }
+
+  async function writeFinishedReview(bookId: string, entryId: number, day: string, reread: boolean,
+    selectedFile?: { fileName: string; version: string }) {
+    setReviewRetry(null);
+    try {
+      if (await saveReviewBeforeFinish.current?.() === false) throw new Error("当前书评尚未保存，请先处理草稿");
+      const result = await api.prepareFinishedReview(bookId, entryId, day, reread, selectedFile);
+      if (result.candidates?.length) {
+        setReviewRetry({ scope: libraryScope, bookId, entryId, day, reread,
+          reason: result.msg || "请选择书评", candidates: result.candidates });
+        return;
+      }
+      if (!result.ok || !result.id) throw new Error(result.msg || "未能打开书评");
+      const list = await api.reviews();
+      if (!list.some(row => row.kind === "book" && row.bookId === bookId && row.id === result.id)) {
+        throw new Error("未找到本次书评，请检查书评目录");
+      }
+      setReviews(list);
+      setReviewQuery("");
+      setReviewFocus("book:" + result.id);
+      window.dispatchEvent(new CustomEvent("review-recent", {
+        detail: { id: "book:" + result.id, title: result.fileName, action: reread ? "追加重读" : "编辑书评" }
+      }));
+      setEditFinishedReview(true);
+      setReviewLaunch(n => n + 1);
+      if (page === "review") setPicked([]);
+      else setPage("review");
+    } catch (error) {
+      setReviewRetry({ scope: libraryScope, bookId, entryId, day, reread,
+        reason: error instanceof Error ? error.message : "书评写入失败" });
+    }
   }
 
   /* 从系列弹层进书评库：没有总评就先建一篇空白的，再切过去 */
@@ -1381,9 +1572,129 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
     setEditor({ view: currentView });
   };
 
+  const activityAllowed = atomicReading;
+  const activityRows = useRef(rows);
+  activityRows.current = rows;
+  const reviewRows = useRef(reviews);
+  reviewRows.current = reviews;
+  useEffect(() => {
+    setActivityPanel(undefined);
+    setUndoMessage("");
+    if (!libraryScope) return;
+    const location = () => ({view:viewIdRef.current, top:scrollRef.current?.scrollTop ?? 0});
+    const opened = (event: Event) => {
+      const book = (event as CustomEvent<BookRow>).detail;
+      recent.add("browse",{kind:"book",id:book.id,title:book.title,detail:book.authors.join("、"),time:Date.now(),...location()});
+    };
+    const author = (event: Event) => {
+      const name = (event as CustomEvent<string>).detail;
+      recent.add("browse",{kind:"author",id:name,title:name,detail:"作品",time:Date.now()});
+    };
+    const review = (event: Event) => {
+      const {id,title,action,position} = (event as CustomEvent).detail;
+      const row = reviewRows.current.find(r => r.kind+":"+r.id === id);
+      recent.add(action ? "edit" : "browse",{kind:"review",id,title:title || row?.title || "书评",
+        detail:action || row?.author || "",time:Date.now(),position});
+    };
+    const offReview = api.onReviewSaveState((kind,id,result) => {
+      if (!result.ok) return;
+      const area = document.querySelector<HTMLElement>(".rv-src-ta, .rve, .rvm-body");
+      review(new CustomEvent("review-recent",{detail:{id:kind+":"+id,action:"修改书评",position:area?.scrollTop}}));
+    });
+    const off = onBookWrite((id,action,title,batch) => {
+      if (!batch && activityAllowed) showUndo(action);
+      const prior = recent.list("browse").find(x => x.kind==="book" && x.id===id);
+      const name = title || activityRows.current.find(row => row.id===id)?.title || prior?.title;
+      if (name) recent.add("edit",{kind:"book",id,title:name,detail:action,time:Date.now(),...location()});
+    });
+    window.addEventListener("book-opened",opened);
+    window.addEventListener("author-opened",author);
+    window.addEventListener("review-recent",review);
+    return () => {
+      off(); offReview();
+      window.clearTimeout(undoTimer.current);
+      window.removeEventListener("book-opened",opened);
+      window.removeEventListener("author-opened",author);
+      window.removeEventListener("review-recent",review);
+    };
+  },[recent,activityAllowed]);
+  useEffect(() => {
+    if (serPanel) recent.add("browse",{kind:"series",id:String(serPanel.id),title:serPanel.label || serPanel.name,
+      detail:serPanel.author || "", time:Date.now()});
+  },[serPanel,recent]);
+
+  async function openRecent(item: RecentItem) {
+    if (item.kind === "review") {
+      if (!reviews.some(r => r.kind+":"+r.id===item.id)) throw new Error("书评已不可用");
+      setReviewQuery("");
+      setReviewFocus(item.id);
+      setPage("review");
+      if (item.position) reviewPosition.current = item;
+    } else if (item.kind === "series") {
+      const series = (await api.seriesList()).find(row => String(row.id)===item.id);
+      if (!series) throw new Error("系列已不可用");
+      setPage("library");
+      setSerPanel(series);
+    } else if (item.kind === "author") {
+      selectView(FIXED_VIEW_ID);
+      setTemps(prev => ({...prev,[FIXED_VIEW_ID]:{...makeTemp(),contextFilter:{key:"authors",op:"eq",value:item.id}}}));
+    } else {
+      if (!await api.getBook(item.id)) throw new Error("书目已删除或不可用");
+      const view = views.find(v => v.id===item.view)?.id ?? FIXED_VIEW_ID;
+      selectView(view);
+      if (view!==viewId) restoreTop.current = item.top;
+      else {
+        keep.current.top = item.top || 0;
+        if (scrollRef.current) scrollRef.current.scrollTop = keep.current.top;
+      }
+      setPicked([item.id]);
+    }
+    setActivityPanel(undefined);
+  }
+  function refreshActivity() {
+    setNewRows(null);
+    setBookSelection({picked:[],trail:[]});
+    setUndoMessage("");
+    bump();
+    void reloadReviews();
+  }
+  const reviewPosition = useRef<RecentItem>();
+  const replaying = useRef(false);
+  async function replay(redo:boolean) {
+    if (replaying.current || hasNasDrafts()) return;
+    replaying.current = true;
+    try {
+      const action = await api.replay(redo);
+      refreshActivity();
+      say((redo ? "已重做" : "已撤销") + action);
+    } catch (error) { say(error instanceof Error ? error.message : String(error)); }
+    finally { replaying.current = false; }
+  }
+  useEffect(() => {
+    function keyboard(e: KeyboardEvent) {
+      if (!activityAllowed || !e.ctrlKey || e.altKey || e.isComposing || e.defaultPrevented || e.repeat ||
+          !["z","y"].includes(e.key.toLowerCase()) || page !== "library" || hasNasDrafts() ||
+          document.querySelector("dialog[open], .mask.on:not(.drawer-mask), .drawer.on, .series-completion") ||
+          (e.target as HTMLElement)?.closest?.("input,textarea,select,[contenteditable=true]")) return;
+      e.preventDefault();
+      void replay(e.key.toLowerCase()==="y" || e.shiftKey);
+    }
+    window.addEventListener("keydown",keyboard);
+    return () => window.removeEventListener("keydown",keyboard);
+  });
   const syncBusy = nasStatus === "syncing";
 
   const moreItems: CtxItem[] = [
+    ...(page === "library" ? [{ key: "moreOperations", label: "更多操作", children: [
+      { key: "batchEdit", label: "批量编辑", disabled: batchActive || batchBusy || unit !== "book" || (!canAdd && !canDelete) },
+      ...(quickFacetsSupported ? [
+        { key: "captureView", label: "保存为视图" },
+        { key: "switchLayout", label: layout === "shelf" ? "切换为表格" : "切换为书柜" }
+      ] : [])
+    ] }] : []),
+    {key:"recent",label:"最近访问…"},
+    ...(activityAllowed && (!nas || nasWritable) ? [{key:"history",label:"操作历史…"},
+      ...(canManageLibrary ? [{key:"trash",label:"回收站…"}] : [])] : []),
     ...(page === "library" && canAdd ? [{ key: "batchAdd", label: "批量补全系列…" }] : []),
     ...(canMaintain ? [{ key: "covers", label: "批量匹配封面…" }] : []),
     ...(canManageLibrary ? [{ key: "cats", label: "分类管理…" }, { key: "fields", label: "字段管理…" }] : []),
@@ -1435,6 +1746,13 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
   }
 
   const pickMore = async (k: string) => {
+    if (k === "batchEdit") { enterBatch(); return; }
+    if (k === "captureView") { captureView(); return; }
+    if (k === "switchLayout") { switchCatalogLayout(layout === "shelf" ? "table" : "shelf"); return; }
+    if (k==="history" || k==="recent" || k==="trash") {
+      afterDetailSave(() => setActivityPanel(k));
+      return;
+    }
     if (k === "revealLib") await api.revealLibrary();
     if (k === "revealRv") await api.openReviewDir();
     if (k === "backup") {
@@ -1748,7 +2066,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
   const toolbar = (
     <div className="toolbar">
       <span>{unit === "series" ? "共 " + shownSeries.length + " 个系列" : "共 " + shownTotal + " 本"}</span>
-      {unit === "book" && picked.length > 1 ? (
+      {batchActive ? <span aria-live="polite">已选 {batchIds.length} 本</span> : unit === "book" && picked.length > 1 ? (
         <span className="chip on" onClick={() => setPicked([])} title="取消多选">已选 {picked.length} 本 ×</span>
       ) : null}
       <div className="toolbar-conditions">
@@ -1759,15 +2077,10 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
       </div>
       {(unit === "series" ? seriesLoading : loading) ? <span>读取中…</span> : null}
       <div className="toolbar-actions">
-        {layout === "shelf" ? <select className="mini" aria-label="书柜展示预设" value={catalogAppearance.preset}
-          onChange={event => setCatalogAppearance({ ...catalogAppearance, preset: event.target.value as typeof catalogAppearance.preset })}>
-          <option value="minimal">极简</option><option value="standard">标准</option><option value="rich">丰富</option><option value="custom">自定义</option>
-        </select> : null}
-        {quickFacetsSupported && <>
-          <button type="button" className="mini" onClick={captureView}>保存为视图</button>
-          <button type="button" className="mini" onClick={() => switchCatalogLayout(layout === "shelf" ? "table" : "shelf")}>
-            {layout === "shelf" ? "表格" : "书柜"}
-          </button>
+        {batchActive && <>
+          <button type="button" className="mini danger" disabled={!canDelete || !batchIds.length || batchBusy} onClick={() => void deleteSelectedBooks()}>批量删除</button>
+          <button type="button" className="mini" disabled={!canAdd || !batchIds.length || batchBusy} onClick={() => void copySelectedBooks()}>批量拷贝</button>
+          <button type="button" className="mini" disabled={batchBusy} onClick={() => { setBatchIds([]); setBatchMode(false); }}>关闭批量选择</button>
         </>}
         <button type="button" className="mini" onClick={clearFilters} disabled={!tempDirty}>清除条件</button>
         <SortAdd sorts={currentSorts} onChange={changeSorts} sortables={availableSorts}
@@ -1785,7 +2098,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
             setAdvOpen(false);
             setColOpen(!colOpen);
           }}>
-            隐藏列
+            管理列
           </button>
         ) : null}
         {canAdd && layout === "table" ? <button className="mini" onClick={() => void beginNewBook(true)} disabled={!fields.length}>新增行</button> : null}
@@ -1893,7 +2206,10 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
             readingFeatures={readingFeatures} canRecordReading={canRead} onSaved={bump} />
         ) : page === "review" ? (
           <ReviewLib
-            key={"rl-" + viewPrefsGen}
+            restorePosition={reviewPosition}
+            key={`rl-${viewPrefsGen}-${reviewLaunch}`}
+            saveBeforeFinish={saveReviewBeforeFinish}
+            editOnOpen={editFinishedReview}
             readOnly={!canMaintain}
             canManageLibrary={canManageLibrary}
             nas={nas}
@@ -1901,7 +2217,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
             q={reviewQuery}
             onOpenBook={pickBook}
             focusKey={reviewFocus}
-            onFocusDone={() => setReviewFocus(null)}
+            onFocusDone={() => { setReviewFocus(null); setEditFinishedReview(false); }}
             onGoto={(id) => {
               setPage("library");
               setViewId(FIXED_VIEW_ID);
@@ -1933,6 +2249,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
                     {pinned.length ? (
                       <section className="new-series-books" aria-label="新增书目">
                         <TableView rows={pinned} selected={picked} fields={fields} cats={cats} hidden={hidden}
+                          viewId={layoutKey} canAdd={canAdd} onBatch={batchEdit}
                           onSelect={pickBook} onCtx={openCtx} onPatch={patchBook} canEditField={canEditField} newBookId={pinned[0]?.id}
                           nas={nas} offline={nasStatus === "offline"} />
                       </section>
@@ -1953,7 +2270,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
               {catalogStatus}
 
               {colOpen ? (
-                <ColumnPanel fields={fields} hidden={hidden} onChange={setHidden} onClose={() => setColOpen(false)} pos={panelPos} />
+                <ColumnPanel viewId={layoutKey} fields={fields} hidden={hidden} onChange={setHidden} onClose={() => setColOpen(false)} pos={panelPos} />
               ) : null}
               {advOpen ? (
                 <AdvPanel adv={temp.adv} fields={fields} categories={cats.map((c) => c.name)} onChange={setAdv} onClose={() => setAdvOpen(false)} pos={panelPos} />
@@ -1964,9 +2281,11 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
                   <>
                     {layout === "shelf" ? (
                       <GridView key={"gv-" + viewPrefsGen} rows={shownRows} selected={picked} onSelect={pickBook} onCtx={openCtx}
-                        appearance={catalogAppearance} onReading={canRead ? (book, action) => afterDetailSave(() => { void changeReading(book.id, action); }) : undefined} />
+                        appearance={catalogAppearance} onReading={canRead ? (book, action, anchor) => afterDetailSave(() => { void changeReading(book.id, action, anchor); }) : undefined} />
                     ) : (
                       <TableView
+                        viewId={layoutKey} canAdd={canAdd} onBatch={batchEdit}
+                        batchSelection={batchActive ? { ids: batchIds, setIds: setBatchIds, busy: batchBusy } : undefined}
                         key={"tv-" + viewPrefsGen}
                         rows={tableRows}
                         selected={picked}
@@ -2026,7 +2345,11 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
 
       {quickMenu && <CtxMenu x={quickMenu.x} y={quickMenu.y} items={facetRuleActions(quickMenu.rule)}
         onClose={() => setQuickMenu(undefined)} onPick={action => setTemp({ quickFacets: applyFacetAction(temp.quickFacets || [], quickMenu.rule, action) })} />}
-      <DetailPanel key={libraryScope} id={selected} fields={fields} cats={cats} flushRef={detailFlush}
+      {finishMenu?.scope === libraryScope && <FinishDialog anchor={finishMenu.anchor}
+        date={finishMenu.book.readDate || localReadingDay()} start={finishMenu.book.readStart}
+        rating={finishMenu.book.rating} canReview={canMaintain && atomicReading}
+        onSubmit={submitFinish} onCancel={() => setFinishMenu(undefined)} />}
+      <DetailPanel atomicReading={atomicReading} requestFinish={requestFinish} key={libraryScope} id={selected} fields={fields} cats={cats} flushRef={detailFlush}
         onClose={() => afterDetailSave(() => setBookSelection({ picked: [], trail: [] }), true)} onSaved={saveAndRefresh}
         appearance={catalogAppearance} scope={libraryScope} modern={quickFacetsSupported}
         onReading={changeReading} canPin={page === "library"}
@@ -2128,7 +2451,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
             say("已重置各视图缩放比例");
           }}
           onResetLayout={() => {
-            for (const k of ["bookColumnWidths", "seriesColumnWidths", "reviewAsideW"]) {
+            for (const k of ["bookColumnWidths", "seriesColumnWidths", "reviewAsideW", "sheetLayouts"]) {
               removePref(k);
             }
             setViewPrefsGen((g) => g + 1);
@@ -2163,6 +2486,24 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
         />
       ) : null}
 
+      {reviewRetry && reviewRetry.scope === libraryScope && (reviewRetry.candidates ? <>
+        <div className="mask on" onClick={() => setReviewRetry(null)} />
+        <div className="cfm" role="dialog" aria-label="选择书评">
+          <div className="cfm-t">{reviewRetry.reason}</div>
+          <div style={{ display: "grid", gap: 6, maxHeight: "50vh", overflow: "auto" }}>
+            {reviewRetry.candidates.map(file => <button className="mini" key={file.fileName}
+              onClick={() => void writeFinishedReview(reviewRetry.bookId, reviewRetry.entryId, reviewRetry.day, reviewRetry.reread, file)}>
+              {file.fileName}
+            </button>)}
+          </div>
+          <div className="cfm-b"><button className="mini" onClick={() => setReviewRetry(null)}>取消</button></div>
+        </div>
+      </> : (
+        <Confirm text={`读毕记录已保存。${reviewRetry.reason}`} okText="重试写书评"
+          onCancel={() => setReviewRetry(null)}
+          onOk={() => void writeFinishedReview(reviewRetry.bookId, reviewRetry.entryId, reviewRetry.day, reviewRetry.reread)} />
+      ))}
+
       {delView ? (
         <Confirm
           text={"删除视图「" + delView.name + "」？只删除这条视图配置，书和书评都不动。"}
@@ -2184,6 +2525,12 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
       ) : null}
 
       {toast ? <div className="toast">{toast}</div> : null}
+      {activityPanel && <ActivityPanel key={activityPanel} panel={activityPanel} store={recent}
+        reviewIds={new Set(reviews.map(r => r.kind+":"+r.id))}
+        close={() => setActivityPanel(undefined)} open={openRecent} changed={refreshActivity} />}
+      {undoMessage && !activityPanel && page==="library" && <div className="activity-undo">{undoMessage}
+        <button className="mini" onClick={() => void replay(false)}>撤销</button>
+      </div>}
     </div>
   );
 }

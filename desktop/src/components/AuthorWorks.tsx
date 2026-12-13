@@ -25,7 +25,7 @@ export default function AuthorWorks({ names, currentBook, seriesId, seriesName, 
   refresh?: number;
   onPick: (id: string, author: string) => void;
   onReady: () => void;
-  onStatus?: (id: string, action: "unread" | "set-wish" | "start" | "finish") => Promise<boolean>;
+  onStatus?: (id: string, action: "unread" | "set-wish" | "start" | "finish", anchor?: DOMRect) => Promise<boolean>;
   embedded?: boolean;
   open?: boolean;
   onSummary?: (hint: string) => void;
@@ -39,6 +39,9 @@ export default function AuthorWorks({ names, currentBook, seriesId, seriesName, 
   const authors = [...new Set(names)];
   const author = chosen && authors.includes(chosen) ? chosen : authors[0];
   const works = data?.author === author ? data?.works : undefined;
+  useEffect(() => {
+    if (open && works && author) window.dispatchEvent(new CustomEvent("author-opened", { detail: author }));
+  }, [open, !!works, author]);
   const message = error?.author === author ? error?.message : undefined;
   const ordered = [...(works?.books || [])].sort((a, b) => (a.publication || "9999").localeCompare(b.publication || "9999") ||
     a.title.localeCompare(b.title, "zh-CN"));
@@ -102,7 +105,7 @@ export default function AuthorWorks({ names, currentBook, seriesId, seriesName, 
     {menu && onStatus ? createPortal(<CtxMenu {...menu}
       ignoreOutside={(target) => target instanceof Element && target.closest("[data-author-status]")?.getAttribute("data-author-status") === menu.id}
       items={[{ key: "unread", label: "未读" }, { key: "set-wish", label: "想读" }, { key: "start", label: "在读" }, { key: "finish", label: "已读" }]}
-      onClose={() => setMenu(undefined)} onPick={key => { void onStatus(menu.id, key as "unread" | "set-wish" | "start" | "finish"); }} />,
+      onClose={() => setMenu(undefined)} onPick={key => { void onStatus(menu.id, key as "unread" | "set-wish" | "start" | "finish", new DOMRect(menu.x, menu.y, 108, 0)); }} />,
     menu.host) : null}
   </>;
   if (embedded) return body;

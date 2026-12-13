@@ -1,28 +1,17 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import api from "../api";
 import { setNasDraftDirty } from "../nas/drafts";
 import { isReadingDay, localReadingDay } from "../../shared/readingFeatures";
 import type { ReadingAttempt, ReadingAttemptInput } from "../../shared/readingFeatures";
 import "./readingFeatures.css";
 
-function dateOnTrack(day: string): number {
-  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(day);
-  if (!match) return 2;
-  const year = Number(match[1]);
-  const time = Date.UTC(year, Number(match[2]) - 1, Number(match[3]));
-  const start = Date.UTC(year, 0, 1);
-  const end = Date.UTC(year + 1, 0, 1);
-  return Number.isFinite(time) && end > start
-    ? Math.min(98, Math.max(2, ((time - start) * 100) / (end - start)))
-    : 2;
+function historyDate(row: ReadingAttempt): string {
+  if (row.start && row.end && row.start !== row.end) return `${row.start} 至 ${row.end}`;
+  if (row.start && row.state === "reading" && !row.end) return `${row.start} 至今`;
+  return row.end || row.start || "日期未填";
 }
 
-function yearLabel(day: string): string {
-  const m = /^(\d{4})/.exec(day);
-  return m ? m[1] : "未填";
-}
-
-export default function ReadingHistory({ bookId, editable, nas, refresh, open, onToggle, onSaved, beforeWrite, wishDay, onWishChange, embedded, onSummary, stagedRows, onLoadedRows, onStagedStart, onStagedSave, onStagedDelete }: {
+export default function ReadingHistory({ bookId, editable, nas, refresh, open, onToggle, onSaved, beforeWrite, embedded, onSummary, stagedRows, onLoadedRows, onStagedStart, onStagedSave, onStagedDelete }: {
   bookId: string;
   editable: boolean;
   nas: boolean;
@@ -31,8 +20,6 @@ export default function ReadingHistory({ bookId, editable, nas, refresh, open, o
   onToggle: () => void;
   onSaved: () => void;
   beforeWrite: () => boolean | Promise<boolean>;
-  wishDay?: string | null;
-  onWishChange?: (day: string | null) => void;
   embedded?: boolean;
   onSummary?: (hint: string) => void;
   stagedRows?: ReadingAttempt[];
@@ -44,14 +31,14 @@ export default function ReadingHistory({ bookId, editable, nas, refresh, open, o
   const [rows, setRows] = useState<ReadingAttempt[]>();
   const [editing, setEditing] = useState<ReadingAttempt>();
   const [draft, setDraft] = useState<ReadingAttemptInput>();
-  const [editingWish, setEditingWish] = useState<string | null>(null);
-  const [wishDraft, setWishDraft] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const dialog = useRef<HTMLDialogElement>(null);
   const draftKey = useRef({});
-  const activeRows = stagedRows ?? rows;
+  // 单独给未读书评分时，摘要触发器也会生成一行，不计为一次阅读。
+  const activeRows = (stagedRows ?? rows)?.filter(row =>
+    row.state !== "unmarked" || row.start || row.end || row.note);
 
   useEffect(() => {
     if (!open && !embedded) return;
@@ -66,18 +53,15 @@ export default function ReadingHistory({ bookId, editable, nas, refresh, open, o
     return () => { current = false; };
   }, [open, embedded, bookId, refresh]);
 
-  const hasWish = !!(wishDay && isReadingDay(wishDay));
   useEffect(() => {
-    if (!onSummary) return;
-    const hint = activeRows?.length ? `${activeRows.length} 次阅读` : hasWish ? "想读" : "";
-    onSummary(hint);
-  }, [activeRows, hasWish, onSummary]);
+    onSummary?.(activeRows?.length ? `${activeRows.length} 次阅读` : "");
+  }, [activeRows?.length, onSummary]);
 
   useLayoutEffect(() => {
     const node = dialog.current;
     node?.showModal();
     return () => { if (node?.open) node.close(); };
-  }, [editing, editingWish]);
+  }, [editing]);
 
   useEffect(() => {
     if (!nas || stagedRows) return;
@@ -91,25 +75,13 @@ export default function ReadingHistory({ bookId, editable, nas, refresh, open, o
   function closeEditor() {
     setEditing(undefined);
     setDraft(undefined);
-    setEditingWish(null);
-    setWishDraft("");
     setConfirmDelete(false);
     setMessage("");
   }
 
   function edit(row: ReadingAttempt) {
-    setEditingWish(null);
     setEditing(row);
     setDraft({ state: row.state, start: row.start, end: row.end, rating: row.rating, note: row.note, revision: row.revision });
-    setConfirmDelete(false);
-    setMessage("");
-  }
-
-  function editWish(day: string) {
-    setEditing(undefined);
-    setDraft(undefined);
-    setEditingWish(day);
-    setWishDraft(day);
     setConfirmDelete(false);
     setMessage("");
   }
@@ -132,12 +104,6 @@ export default function ReadingHistory({ bookId, editable, nas, refresh, open, o
   function save(event: FormEvent) {
     event.preventDefault();
     if (!editable || busy || confirmDelete) return;
-    if (editingWish !== null) {
-      if (!isReadingDay(wishDraft)) { setMessage("请输入有效的想读日期"); return; }
-      onWishChange?.(wishDraft);
-      closeEditor();
-      return;
-    }
     if (!draft || !editing) return;
     const state = draft.end && draft.end !== editing.end
       ? "completed"
@@ -166,14 +132,8 @@ export default function ReadingHistory({ bookId, editable, nas, refresh, open, o
 
   const active = activeRows?.some((row) => row.current && row.state === "reading");
   const reread = activeRows?.some((row) => row.state === "completed" || (row.state !== "reading" && !!row.end));
-  const wish: ReadingAttempt | undefined = wishDay && isReadingDay(wishDay) ?
-    { id: 0, bookId, current: false, revision: 0, state: "unmarked", start: wishDay, end: wishDay, rating: null, note: "" } : undefined;
-  const timeline = [...(activeRows || []), ...(wish ? [wish] : [])].sort((a, b) => {
-    const da = a.end || a.start || "9999";
-    const db = b.end || b.start || "9999";
-    return da.localeCompare(db) || a.id - b.id;
-  });
-  const canDelete = editable && (!!editing || editingWish !== null);
+  const history = [...(activeRows || [])].sort((a, b) =>
+    Number(b.current) - Number(a.current) || (b.end || b.start).localeCompare(a.end || a.start) || b.id - a.id);
 
   const startButton = activeRows && editable && !active ? (
     <button
@@ -193,49 +153,20 @@ export default function ReadingHistory({ bookId, editable, nas, refresh, open, o
     <>
       {open ? (
         <>
-          {timeline.length ? (
+          {history.length ? (
             <>
-              <div className="reading-mini-axis reading-timeline" aria-label="阅读历史时间轴">
-                {timeline.map((row) => {
-                  const isWish = row.id === 0;
-                  const anchorDay = row.end || row.start || "";
-                  const hasDate = isReadingDay(anchorDay);
-                  const anchorPos = hasDate ? dateOnTrack(anchorDay) : 2;
-                  const sameYear = hasDate && isReadingDay(row.start) && isReadingDay(row.end) && row.start.slice(0, 4) === row.end.slice(0, 4);
-                  const point = sameYear ? (dateOnTrack(row.start) + Math.max(dateOnTrack(row.start), anchorPos)) / 2 : anchorPos;
-                  const when = row.start && row.end && row.start !== row.end
-                    ? `${row.start} 至 ${row.end}`
-                    : hasDate
-                      ? row.state === "reading" && !row.end
-                        ? `${anchorDay} 至今`
-                        : anchorDay
-                      : "日期未填";
-                  const score = row.rating == null ? "" : "★ " + row.rating.toFixed(1);
-                  const ongoing = row.state === "reading" && row.current && !row.end;
-                  const badgeText = isWish
-                    ? "想读"
-                    : score || (!hasDate ? "未填日期" : row.state === "reading" ? "在读" : row.state === "completed" ? "已读" : "未读完");
-                  const label = [editable ? "编辑阅读记录" : "查看阅读记录", when, score].filter(Boolean).join(" · ");
-
+              <div className="reading-history-list" aria-label="阅读历史">
+                {history.map(row => {
+                  const when = historyDate(row);
+                  const status = row.state === "completed" ? "已读" : row.state === "reading" ? "在读" : "未读完";
+                  const score = row.state === "completed" && row.rating != null ? "★ " + row.rating.toFixed(1) : "";
                   return (
-                    <div className="reading-time-row" key={row.id}>
-                      <span className="reading-time-year">{yearLabel(anchorDay)}</span>
-                      <div className="reading-axis-track">
-                        {isWish ? <span className="reading-wish-tick" style={{ left: `${point}%` }} aria-hidden="true" /> : null}
-                        <button
-                          type="button"
-                          className={"reading-axis-mark" + (hasDate ? "" : " undated") + (ongoing ? " ongoing" : "")}
-                          data-state={isWish ? "wish" : row.state}
-                          aria-label={isWish ? "编辑想读时间 " + wishDay : label}
-                          title={isWish ? `想读 · ${wishDay}` : [when, score].filter(Boolean).join(" · ")}
-                          disabled={busy}
-                          onClick={() => (isWish ? editWish(wishDay || "") : edit(row))}
-                          style={{ "--reading-point": `${point}%` } as CSSProperties}
-                        >
-                          <span className="reading-axis-score">{badgeText}</span>
-                        </button>
-                      </div>
-                    </div>
+                    <button type="button" className="reading-history-row" key={row.id} data-state={row.state}
+                      title={editable ? "编辑阅读记录" : "查看阅读记录"} disabled={busy} onClick={() => edit(row)}>
+                      <span>{when}</span>
+                      <span className="reading-history-score">{score}</span>
+                      <span className="dim">{status}</span>
+                    </button>
                   );
                 })}
               </div>
@@ -247,10 +178,10 @@ export default function ReadingHistory({ bookId, editable, nas, refresh, open, o
               {startButton}
             </div>
           ) : null}
-          {!draft && editingWish === null && message ? <p role="status">{message}</p> : !activeRows ? <p className="dim">正在读取阅读历史…</p> : null}
+          {!draft && message ? <p role="status">{message}</p> : !activeRows ? <p className="dim">正在读取阅读历史…</p> : null}
         </>
       ) : null}
-      {(draft && editing) || editingWish !== null ? (
+      {draft && editing ? (
         <dialog
           ref={dialog}
           className="reading-dialog reading-entry-dialog"
@@ -259,30 +190,22 @@ export default function ReadingHistory({ bookId, editable, nas, refresh, open, o
         >
           <header className="reading-feature-head">
             <h3 id="reading-entry-title">
-              {editingWish !== null ? (editable ? "编辑想读记录" : "想读记录") : (editable ? "编辑阅读记录" : "阅读记录")}
+              {editable ? "编辑阅读记录" : "阅读记录"}
             </h3>
             <button type="button" className="xbtn" aria-label="关闭" disabled={busy} onClick={closeEditor}>×</button>
           </header>
           <form onSubmit={save} className="reading-dialog-body reading-form">
-            {editingWish !== null ? (
-              <fieldset disabled={busy || !editable || confirmDelete}>
-                <label>想读日期<input type="date" value={isReadingDay(wishDraft) ? wishDraft : ""}
-                  onChange={(event) => setWishDraft(event.target.value)} /></label>
-              </fieldset>
-            ) : draft ? (
-              <fieldset disabled={busy || !editable || confirmDelete}>
-                <label>开始日期<input type="date" value={isReadingDay(draft.start) ? draft.start : ""}
-                  onChange={(event) => setDraft({ ...draft, start: event.target.value })} /></label>
-                <label>结束日期<input type="date" value={isReadingDay(draft.end) ? draft.end : ""}
-                  onChange={(event) => setDraft({ ...draft, end: event.target.value })} /></label>
-                <label>评分<input type="number" min="0.1" max="10" step="0.1" value={draft.rating ?? ""}
-                  onChange={(event) => setDraft({ ...draft, rating: event.target.value ? Number(event.target.value) : null })} /></label>
-              </fieldset>
-            ) : null}
+            <fieldset disabled={busy || !editable || confirmDelete}>
+              <label>开始日期<input type="date" value={isReadingDay(draft.start) ? draft.start : ""}
+                onChange={(event) => setDraft({ ...draft, start: event.target.value })} /></label>
+              <label>结束日期<input type="date" value={isReadingDay(draft.end) ? draft.end : ""}
+                onChange={(event) => setDraft({ ...draft, end: event.target.value })} /></label>
+              <label>评分<input type="number" min="0.1" max="10" step="0.1" value={draft.rating ?? ""}
+                onChange={(event) => setDraft({ ...draft, rating: event.target.value ? Number(event.target.value) : null })} /></label>
+            </fieldset>
             {message ? <p role="status">{message}</p> : null}
             {confirmDelete ? (
-              <p>{editingWish !== null ? "删除该想读记录？"
-                : activeRows && activeRows.length <= 1 ? "删除该阅读记录？删除后当前阅读状态与评分将清空。"
+              <p>{activeRows && activeRows.length <= 1 ? "删除该阅读记录？删除后当前阅读状态与评分将清空。"
                 : editing && !activeRows?.some((row) => row.id < editing.id) ? "删除这条阅读记录？其他阅读记录会保留。"
                 : "删除这次重读记录？其他阅读记录会保留。"}</p>
             ) : null}
@@ -290,11 +213,6 @@ export default function ReadingHistory({ bookId, editable, nas, refresh, open, o
               {confirmDelete ? (
                 <>
                   <button type="button" className="mini danger" disabled={busy} onClick={() => {
-                    if (editingWish !== null) {
-                      onWishChange?.(null);
-                      closeEditor();
-                      return;
-                    }
                     if (!editing) return;
                     if (onStagedDelete) {
                       onStagedDelete(editing);
@@ -307,7 +225,7 @@ export default function ReadingHistory({ bookId, editable, nas, refresh, open, o
                 </>
               ) : (
                 <>
-                  {canDelete ? <button type="button" className="mini danger" disabled={busy} onClick={() => setConfirmDelete(true)}>删除该记录</button> : null}
+                  {editable ? <button type="button" className="mini danger" disabled={busy} onClick={() => setConfirmDelete(true)}>删除该记录</button> : null}
                   <button type="button" className="mini" disabled={busy} onClick={closeEditor}>{editable ? "取消" : "关闭"}</button>
                   {editable ? <button type="submit" className="mini primary" disabled={busy}>保存</button> : null}
                 </>

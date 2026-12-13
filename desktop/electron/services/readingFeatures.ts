@@ -1,5 +1,5 @@
 import type { DB } from "../db";
-import type { AuthorBook, AuthorWish, AuthorWorks, ReadingAttempt, ReadingAttemptInput, ReadingState, SeriesOrder } from "../../shared/readingFeatures";
+import type { AuthorBook, AuthorWish, AuthorWorks, ReadingAttempt, ReadingAttemptInput, ReadingState, ReadingVersion, StagedReadingOp, SeriesOrder } from "../../shared/readingFeatures";
 import { hasCopy, isReadingDay, localReadingDay } from "../../shared/readingFeatures";
 import type { InsightBook, InsightReading } from "../../shared/readingInsights";
 
@@ -15,16 +15,6 @@ export function readingWishDay(db: DB, book: string, account = LOCAL_READING): s
   return day ?? null;
 }
 
-export function readingWishHistoryDay(db: DB, book: string, account = LOCAL_READING): string | null {
-  const day = db.prepare("SELECT day FROM reading_wishes WHERE account_id=? AND book_id=?")
-    .pluck().get(account, book) as string | undefined;
-  return day ?? null;
-}
-
-export function archiveReadingWish(db: DB, account: string, book: string): void {
-  db.prepare("UPDATE reading_wishes SET archived=1 WHERE account_id=? AND book_id=? AND archived=0").run(account, book);
-}
-
 function present({ isRead, isReading, current, ...row }: EntryRow): ReadingAttempt {
   return { ...row, current: !!current, state: isRead ? "completed" : isReading ? "reading" : "unmarked" };
 }
@@ -34,19 +24,14 @@ function visibleBook(db: DB, id: unknown): id is string {
     !!db.prepare("SELECT 1 FROM books WHERE id = ? AND deleted_at IS NULL").get(id);
 }
 
-export function saveReadingWish(db: DB, account: string, book: string, day: string | null, keepArchived = false) {
+export function saveReadingWish(db: DB, account: string, book: string, day: string | null) {
   if (!visibleBook(db, book)) throw new Error("这本书已不在书库中");
   if (day === null) {
     db.prepare("DELETE FROM reading_wishes WHERE account_id=? AND book_id=?").run(account, book);
   } else {
     if (typeof day !== "string" || !isReadingDay(day)) throw new Error("请输入有效的想读日期");
-    if (keepArchived) {
-      db.prepare(`INSERT INTO reading_wishes (account_id, book_id, day, archived) VALUES (?,?,?,1)
-        ON CONFLICT(account_id, book_id) DO UPDATE SET day=excluded.day`).run(account, book, day);
-    } else {
-      db.prepare(`INSERT INTO reading_wishes (account_id, book_id, day, archived) VALUES (?,?,?,0)
-        ON CONFLICT(account_id, book_id) DO UPDATE SET day=excluded.day, archived=0`).run(account, book, day);
-    }
+    db.prepare(`INSERT INTO reading_wishes (account_id, book_id, day) VALUES (?,?,?)
+      ON CONFLICT(account_id, book_id) DO UPDATE SET day=excluded.day, archived=0`).run(account, book, day);
   }
   return day;
 }
@@ -61,7 +46,6 @@ function writeSummary(db: DB, account: string, book: string, fields: Pick<Readin
       is_read=excluded.is_read, is_reading=excluded.is_reading, read_start=excluded.read_start,
       read_date=excluded.read_date, rating=excluded.rating`).run(account, book, ...values);
   }
-  if (fields.state === "reading" || fields.state === "completed") archiveReadingWish(db, account, book);
 }
 
 function history(db: DB, account: string, book: string): ReadingAttempt[] {
@@ -78,8 +62,10 @@ function startReading(db: DB, account: string, book: string, day?: string): Read
     if (current?.state === "reading") return history(db, account, book);
     const start = day ?? localReadingDay();
     if (!isReadingDay(start)) throw new Error("开始日期无效");
-    if (current) db.prepare("UPDATE reading_entries SET is_current=0, revision=revision+1 WHERE id=?").run(current.id);
-    writeSummary(db, account, book, { state: "reading", start, end: "", rating: null });
+    const scoreOnly = current?.state === "unmarked" && !current.start && !current.end && !current.note;
+    if (current && !scoreOnly) db.prepare("UPDATE reading_entries SET is_current=0, revision=revision+1 WHERE id=?").run(current.id);
+    saveReadingWish(db, account, book, null);
+    writeSummary(db, account, book, { state: "reading", start, end: "", rating: scoreOnly ? current.rating : null });
     return history(db, account, book);
   })();
 }
@@ -107,14 +93,48 @@ function saveReading(db: DB, account: string, book: string, id: number, patch: R
       throw new Error("在读的记录请清空读完日期");
     }
     if (row.current) {
+      if (patch.state !== stateOf(row) && patch.state !== "unmarked") saveReadingWish(db, account, book, null);
       writeSummary(db, account, book, patch);
       db.prepare("UPDATE reading_entries SET note=?, revision=revision+1 WHERE id=? AND note IS NOT ?").run(patch.note, id, patch.note);
     } else {
       db.prepare(`UPDATE reading_entries SET is_read=?, is_reading=?, read_start=?, read_date=?, rating=?, note=?, revision=revision+1 WHERE id=?`)
         .run(Number(patch.state === "completed"), Number(patch.state === "reading"), patch.start, patch.end, patch.rating, patch.note, id);
-      if (patch.state === "reading" || patch.state === "completed") archiveReadingWish(db, account, book);
     }
     return history(db, account, book);
+  })();
+}
+
+// 一个侧栏可以连续开读、改分、读毕和删记录。全组校验原版本后在同一事务内执行。
+function applyEntries(db: DB, account: string, book: string, versions: ReadingVersion[], ops: StagedReadingOp[]) {
+  return db.transaction(() => {
+    if (!Array.isArray(versions) || !Array.isArray(ops) || !ops.length || ops.length > 500) {
+      throw new Error("请检查阅读记录数量");
+    }
+    let rows = history(db, account, book);
+    if (rows.length !== versions.length || rows.some((row, index) =>
+      versions[index]?.id !== row.id || versions[index].revision !== row.revision)) {
+      throw new Error("该书阅读记录已在其他设备更改，请核对后再保存");
+    }
+    const created = new Map<number, number>();
+    for (const op of ops) {
+      if (op.kind === "start") {
+        if (!Number.isSafeInteger(op.tempId) || created.has(op.tempId) || rows.some(row => row.id === op.tempId)) {
+          throw new Error("本次阅读标识无效");
+        }
+        rows = startReading(db, account, book, op.day);
+        const current = rows.find(row => row.current);
+        if (!current) throw new Error("未能开始阅读");
+        created.set(op.tempId, current.id);
+      } else {
+        const id = created.get(op.targetId) ?? op.targetId;
+        const target = rows.find(row => row.id === id);
+        if (!target) throw new Error("阅读记录已被修改");
+        if (op.kind === "save") rows = saveReading(db, account, book, id, { ...op.patch, revision: target.revision });
+        else if (op.kind === "delete") rows = deleteReread(db, account, book, id, target.revision);
+        else throw new Error("未知阅读操作");
+      }
+    }
+    return rows;
   })();
 }
 
@@ -277,11 +297,13 @@ export function readingFeatureCommands(D: () => DB, account = LOCAL_READING) {
   }
   return {
     "read:history": (book: string) => history(D(), account, book),
+    "read:applyEntries": (book: string, versions: ReadingVersion[], ops: StagedReadingOp[]) =>
+      action(() => applyEntries(D(), account, book, versions, ops)),
     "read:startEntry": (book: string, day?: string) => action(() => startReading(D(), account, book, day)),
     "read:saveEntry": (book: string, id: number, patch: ReadingAttemptInput) => action(() => saveReading(D(), account, book, id, patch)),
     "read:deleteReread": (book: string, id: number, revision: number) => action(() => deleteReread(D(), account, book, id, revision)),
     "read:saveWish": (book: string, day: string | null, keepArchived?: boolean) =>
-      action(() => saveReadingWish(D(), account, book, day, keepArchived === true)),
+      action(() => keepArchived ? readingWishDay(D(), book, account) : saveReadingWish(D(), account, book, day)),
     "read:recommendations": () => recommendationBooks(D(), account),
     "read:annual": () => annualData(D(), account),
     "authors:works": (author: string) => authorWorks(D(), account, author),

@@ -460,5 +460,8 @@ export const MIGRATIONS: Migration[] = [
     DROP VIEW IF EXISTS visible_reading_wishes;
     CREATE VIEW visible_reading_wishes AS
       SELECT book_id, day, archived FROM reading_wishes WHERE account_id='local';
+  ` },
+  { version: 22, name: "active_wishes_only", sql: `
+    DELETE FROM reading_wishes WHERE archived<>0;
   ` }
 ];

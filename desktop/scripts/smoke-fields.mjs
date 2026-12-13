@@ -275,7 +275,7 @@ await js("document.querySelector('.dh .xbtn').click()");
 await wait(400);
 
 /* ---- 隐藏列能隐能显 ---- */
-await js(`[...document.querySelectorAll('.toolbar .mini')].find(e => e.textContent.includes('隐藏列')).click()`);
+await js(`[...document.querySelectorAll('.toolbar .mini')].find(e => e.textContent.includes('管理列')).click()`);
 await wait(400);
 const colRow = await js(
   `[...document.querySelectorAll('.tpanel .tp-row')].map(e => e.textContent.trim()).join('|').includes(${JSON.stringify(LABEL)})`

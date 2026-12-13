@@ -8,10 +8,9 @@ const require = createRequire(import.meta.url);
 const Database = require("better-sqlite3");
 const { MIGRATIONS } = require("../dist-electron/electron/db/schema.js");
 const { openLibraryDb } = require("../dist-electron/electron/db/index.js");
-const { readingFeatureCommands, readingWishDay, readingWishHistoryDay } = require("../dist-electron/electron/services/readingFeatures.js");
+const { readingFeatureCommands, readingWishDay } = require("../dist-electron/electron/services/readingFeatures.js");
 const { readTimeline, readStats } = require("../dist-electron/electron/services/readService.js");
 const { drawNextRecommendation, recommendBooks, summariseYear } = require("../dist-electron/shared/readingInsights.js");
-const { historyAxis } = require("../dist-electron/shared/readingFeatures.js");
 const { listBooks, facets, getBook } = require("../dist-electron/electron/services/bookService.js");
 const { updateBook } = require("../dist-electron/electron/services/editService.js");
 const { setCoverFromFile } = require("../dist-electron/electron/services/coverService.js");
@@ -35,8 +34,16 @@ try {
              ('standalone','单册',NULL,NULL,'2019-01-01','2019-01-01','','',0,NULL,'');
     INSERT INTO book_states VALUES ('one','实体书'),('three','实体书'),('standalone','电子书');
     INSERT INTO book_authors (book_id,author_id) VALUES ('one',1),('three',1),('standalone',1);`);
+  for (const migration of MIGRATIONS.filter(item => item.version > 14 && item.version <= 21)) {
+    db.exec(migration.sql);
+    db.prepare("INSERT INTO schema_migrations VALUES (?, ?, '')").run(migration.version, migration.name);
+  }
+  db.exec(`INSERT INTO reading_wishes(account_id, book_id, day, archived) VALUES
+    ('local','one','2025-12-15',1), ('reader2','one','2025-12-16',0)`);
   db.close();
   db = openLibraryDb(file);
+  assert.deepEqual(db.prepare("SELECT account_id,day FROM reading_wishes WHERE book_id='one'").all(),
+    [{ account_id: "reader2", day: "2025-12-16" }]);
   let commands = readingFeatureCommands(() => db);
   const order = commands["series:readingOrder"](1);
   assert.deepEqual(order.readBookIds, ["one"]);
@@ -66,14 +73,6 @@ try {
   const secondRound = drawNextRecommendation(ids, round.selectedId, round.seen, () => 0.9);
   assert.deepEqual(secondRound, { selectedId: "d", seen: ["d"] });
   assert.equal(drawNextRecommendation(["c", "d"], secondRound.selectedId, secondRound.seen).selectedId, "c");
-  const axis = historyAxis([
-    first,
-    { ...first, id: -1, state: "reading", start: "2026-01-06", end: "" },
-    { ...first, id: -2, start: "2026-02-30", end: "" }
-  ], "2026-01-07");
-  assert.deepEqual([axis.first, axis.last], ["2025-12-30", "2026-01-07"]);
-  assert.deepEqual(axis.marks.map(({ left, width }) => [left, width]), [[0, 37.5], [87.5, 12.5]]);
-  assert.equal(historyAxis([{ ...first, start: "", end: "2026-01-02" }], "2026-01-07").marks[0].left, 50);
   const before = recommendBooks(commands["read:recommendations"](), "series");
   assert.equal(before.blocked[0].slot, 2);
   assert.equal(before.choices.length, 0);
@@ -97,6 +96,16 @@ try {
   assert.equal(updated[0].rating, 9.5);
   assert.equal(updated[0].note, "重读随记");
   assert.equal(updated[1].rating, 8.5);
+  updateBook(db, "one", { wishDay: "2026-02-04" });
+  updateBook(db, "one", { rating: null });
+  assert.deepEqual(commands["read:history"]("one").map(row => row.rating), [null, 8.5]);
+  updateBook(db, "one", { rating: 9.5 });
+  const old = commands["read:history"]("one")[1];
+  assert.ok(commands["read:saveEntry"]("one", old.id, { ...old, rating: 8.3 }).ok);
+  assert.equal(getBook(db, "one").rating, 9.5);
+  assert.equal(readingWishDay(db, "one"), "2026-02-04");
+  updateBook(db, "one", { wishDay: null });
+  assert.ok(commands["read:saveEntry"]("one", old.id, { ...old, revision: old.revision + 1 }).ok);
   const annual = commands["read:annual"]();
   const summary = summariseYear(annual.books, annual.readings, 2026);
   assert.deepEqual([summary.bookCount, summary.times, summary.rereads], [1, 2, 1]);
@@ -167,18 +176,40 @@ try {
   assert.deepEqual(idsOf([{ kind: "state", value: "无" }, { kind: "state", value: "电子书" }, { kind: "state", value: "私印" }]), ["three"]);
   assert.ok(commands["read:saveWish"]("standalone", "2026-01-15").ok);
   assert.equal(readingWishDay(db, "standalone"), "2026-01-15");
+  const draft = [
+    {kind: "start", tempId: -1, day: "2026-02-10"},
+    {kind: "save", targetId: -1, patch: {state: "completed", start: "2026-02-10", end: "2026-02-09", rating: 8, note: ""}}
+  ];
+  assert.equal(commands["read:applyEntries"]("standalone", [], draft).ok, false);
+  assert.equal(readingWishDay(db, "standalone"), "2026-01-15");
+  assert.deepEqual(commands["read:history"]("standalone"), []);
+  draft[1].patch.end = "2026-02-11";
+  const created = commands["read:applyEntries"]("standalone", [], draft);
+  assert.equal(created.ok, true);
+  assert.equal(created.value[0].rating, 8);
+  assert.equal(readingWishDay(db, "standalone"), null);
+  assert.equal(commands["read:applyEntries"]("standalone", [], draft).ok, false);
+  assert.ok(commands["read:deleteReread"]("standalone", created.value[0].id, created.value[0].revision).ok);
+  assert.ok(commands["read:saveWish"]("standalone", "2026-01-15").ok);
   const soleRow = commands["read:startEntry"]("standalone", "2026-02-10").value[0];
   assert.equal(readingWishDay(db, "standalone"), null);
-  assert.equal(readingWishHistoryDay(db, "standalone"), "2026-01-15");
+  assert.equal(db.prepare("SELECT 1 FROM reading_wishes WHERE book_id='standalone'").get(), undefined);
   assert.equal(getBook(db, "standalone").wishDay, null);
-  assert.equal(getBook(db, "standalone").wishHistoryDay, "2026-01-15");
+  assert.equal(updateBook(db, "standalone", { wishHistoryDay: "2026-01-15" }).wishDay, null);
   const afterSoleDelete = commands["read:deleteReread"]("standalone", soleRow.id, soleRow.revision);
   assert.deepEqual(afterSoleDelete, { ok: true, value: [] });
   assert.deepEqual(db.prepare("SELECT is_read, is_reading, read_start, read_date, rating FROM books WHERE id='standalone'").get(),
     { is_read: 0, is_reading: 0, read_start: "", read_date: "", rating: null });
   assert.ok(commands["read:saveWish"]("standalone", null).ok);
-  assert.equal(readingWishHistoryDay(db, "standalone"), null);
+  assert.equal(readingWishDay(db, "standalone"), null);
 
+  updateBook(db, "standalone", { rating: 7.5 });
+  const scored = commands["read:history"]("standalone");
+  assert.equal(scored[0].state, "unmarked");
+  const opened = commands["read:startEntry"]("standalone", "2026-02-12");
+  assert.equal(opened.value.length, 1);
+  assert.equal(opened.value[0].rating, 7.5);
+  assert.equal(opened.value[0].id, scored[0].id);
   updateBook(db, "one", { country: "日本" });
   updateBook(db, "three", { country: "中国" });
   updateBook(db, "standalone", { country: "美国" });

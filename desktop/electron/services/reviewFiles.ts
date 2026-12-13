@@ -203,6 +203,7 @@ export function reconcileReviewFiles(
   db: DB,
   dir: string,
   rename = true,
+  candidates?: { bookId: string; names: string[] },
 ): ReviewIoSummary {
   const summary: ReviewIoSummary = {
     added: 0,
@@ -226,7 +227,10 @@ export function reconcileReviewFiles(
     .sort();
 
   const files: FileRec[] = [];
+  const reserved = new Set(all(db, `SELECT r.file_name FROM reviews r JOIN books b ON b.id=r.book_id
+    WHERE b.deleted_at IS NOT NULL AND r.deleted_at IS NULL`).map(row => row.file_name));
   for (const name of names) {
+    if (reserved.has(name)) continue;
     const path = join(dir, name);
     const fst = lstatSync(path);
     if (!fst.isFile()) continue;
@@ -252,6 +256,7 @@ export function reconcileReviewFiles(
     });
   }
 
+  const possible = candidates && files.filter(file => file.match.bookId === candidates.bookId);
   resolveDuplicates(files, summary.msgs);
 
   if (rename) {
@@ -283,7 +288,7 @@ export function reconcileReviewFiles(
     const reviewFiles = files.filter((f) => f.match.kind !== "orphan");
     const orphanFiles = files.filter((f) => f.match.kind === "orphan");
 
-    const reviews = all(db, "SELECT * FROM reviews WHERE deleted_at IS NULL");
+    const reviews = all(db, "SELECT * FROM reviews WHERE deleted_at IS NULL").filter(row => !reserved.has(row.file_name));
     const usedR = new Set<number>();
     const wantedR = reviewFiles.map((f) => {
       const row = findReview(reviews, f, usedR);
@@ -405,6 +410,9 @@ export function reconcileReviewFiles(
     }
   });
 
+  if (candidates && possible && possible.length > 1 && possible.every(file => file.match.kind === "orphan")) {
+    candidates.names.push(...possible.map(file => file.actual));
+  }
   return summary;
 }
 

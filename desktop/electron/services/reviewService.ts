@@ -39,7 +39,7 @@ function shape(db: DB, rows: any[], kind: ReviewRow["kind"]): ReviewRow[] {
 export function listReviews(db: DB): ReviewRow[] {
   const bookReviews = shape(
     db,
-    db.prepare(`${BASE} WHERE r.deleted_at IS NULL AND r.book_id IS NOT NULL ORDER BY happenedAt DESC`).all(),
+    db.prepare(`${BASE} WHERE r.deleted_at IS NULL AND r.book_id IS NOT NULL AND b.deleted_at IS NULL ORDER BY happenedAt DESC`).all(),
     "book"
   );
 
@@ -280,8 +280,11 @@ export function reviewFileName(db: DB, r: { kind: string; id: number }): string 
     const head = au ? au + "-" : "";
     return sanitizeFile(head + seriesTitle(row.seriesName) + "系列.md");
   }
-  const author = row.author ? row.author + "-" : "";
-  return sanitizeFile(author + "《" + (row.title || "未命名") + "》书评.md");
+  return bookReviewFileName(row.author, row.title);
+}
+
+export function bookReviewFileName(author: string, title: string): string {
+  return sanitizeFile((author ? author + "-" : "") + "《" + (title || "未命名") + "》书评.md");
 }
 
 export function sanitizeFile(name: string): string {

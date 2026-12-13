@@ -20,7 +20,7 @@ interface GridProps {
   onSelect: (id: string, multi?: boolean) => void;
   onCtx: (e: React.MouseEvent, b: BookRow) => void;
   appearance: CatalogAppearance;
-  onReading?: (book: BookRow, action: "wish" | "start" | "finish") => void;
+  onReading?: (book: BookRow, action: "wish" | "start" | "finish", anchor?: DOMRect) => void;
 }
 
 export default function GridView({ rows, selected, onSelect, onCtx, appearance, onReading }: GridProps) {
@@ -79,8 +79,8 @@ export default function GridView({ rows, selected, onSelect, onCtx, appearance, 
             {flags.quick && onReading ? <div className="catalog-card-actions" onClick={(e) => e.stopPropagation()}>
               <button className="mini xs" type="button" aria-pressed={b.wishDay != null} title="想读"
                 onClick={() => onReading(b, "wish")}>想读</button>
-              <button className="mini xs" type="button" onClick={() => onReading(b, b.isReading ? "finish" : "start")}>
-                {b.isReading ? "读完" : b.isRead ? "重读" : "开读"}
+              <button className="mini xs" type="button" onClick={event => onReading(b, b.isReading ? "finish" : "start", event.currentTarget.getBoundingClientRect())}>
+                {b.isReading ? "读毕" : b.isRead ? "重读" : "开读"}
               </button>
             </div> : null}
           </div>

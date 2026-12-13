@@ -72,7 +72,6 @@ SELECT b.id, b.title, b.subtitle, b.original_title, b.original_subtitle, b.media
        b.series_id, b.series_index, b.series_original_override, b.country, b.is_mystery, b.publish_date, b.publish_year,
        b.is_read, b.is_reading, b.read_start, b.read_date, b.rating, b.ebook_state, b.note, b.cover_file, b.cover_revision,
        CASE WHEN w.archived = 0 THEN w.day ELSE NULL END AS wish_day,
-       w.day AS wish_history_day,
        (${rereadWhere("b")} AND b.is_reading = 1) AS rereading,
        s.name AS series_name, s.zh_name AS series_zh,
        (SELECT group_concat(name, '、') FROM (
@@ -113,7 +112,6 @@ function toRow(r: any): BookRow {
     isReading: !!r.is_reading,
     rereading: !!r.rereading,
     wishDay: r.wish_day ?? null,
-    wishHistoryDay: r.wish_history_day ?? null,
     readDate: r.read_date,
     readStart: r.read_start,
     rating: r.rating,

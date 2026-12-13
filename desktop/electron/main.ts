@@ -13,6 +13,7 @@ import { openDb, closeDb } from "./db";
 import type { DB } from "./db";
 import { counts } from "./services/reviewService";
 import { libraryCommands } from "./services/libraryCommands";
+import { recordActivity } from "./services/activity";
 import { prepareReviewIndex } from "./services/reviewStartup";
 import { importFileReviews, exportFileReviews, listReviewMarkdown } from "./services/reviewFileTools";
 import { setCoverFromFile } from "./services/coverService";
@@ -1164,7 +1165,7 @@ function registerIpc(): void {
     notify: (channel, ...args) => win?.webContents.send(channel, ...args)
   });
   for (const [channel, run] of Object.entries(commands)) {
-    handle(channel, (_event, ...args) => Reflect.apply(run, undefined, args));
+    handle(channel, (_event, ...args) => recordActivity(D, "local", channel, args, () => Reflect.apply(run, undefined, args)));
   }
 
   /**

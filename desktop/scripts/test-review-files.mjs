@@ -11,6 +11,8 @@ const { openDb, closeDb } = require("../dist-electron/electron/db/index.js");
 const { listReviews } = require("../dist-electron/electron/services/reviewService.js");
 const { reconcileReviewFiles } = require("../dist-electron/electron/services/reviewFiles.js");
 const { ReviewRuntime } = require("../dist-electron/electron/services/reviewRuntime.js");
+const { prepareFinishedReview } = require("../dist-electron/electron/services/finishedReview.js");
+const { setSetting } = require("../dist-electron/electron/services/settingsService.js");
 const {
   createFileReview,
   moveFileReview,
@@ -55,6 +57,59 @@ async function withLibrary(run) {
 }
 
 const front = (k, v, md) => `---\n${k}: ${v}\n---\n\n${md}`;
+
+test("读毕书评按阅读账号绑定，同日重读分段，重复提交只写一次", () =>
+  withLibrary(({ db, dir, recovery }) => {
+    const day = "2026-05-02";
+    const add = db.prepare(`INSERT INTO reading_entries
+      (account_id, book_id, is_current, is_read, is_reading, read_start, read_date, rating)
+      VALUES ('u1', ?, 0, 1, 0, '', ?, 8.5)`);
+    const id = add.run("book-c", day).lastInsertRowid;
+    const finish = (entry, again) => prepareFinishedReview(db, dir, recovery, "u1", "book-c", entry, day, again);
+    assert.equal(prepareFinishedReview(db, dir, recovery, "u2", "book-c", id, day, false).ok, false);
+    const first = finish(id, false);
+    assert.ok(first.ok, first.msg);
+    assert.equal(first.fileName, "甲-《同名》书评.md");
+    reconcileReviewFiles(db, dir);
+    const initial = readIndexedReview(db, dir, "book", first.id);
+    assert.equal(initial.bookId, "book-c");
+    assert.equal(initial.md, "");
+    assert.match(initial.raw, /评分: 8\.5/);
+    assert.match(initial.raw, /阅读时间: 2026-05-02/);
+    fs.appendFileSync(path.join(dir, first.fileName), "首读感想\r\n");
+    const second = add.run("book-c", day).lastInsertRowid;
+    const third = add.run("book-c", day).lastInsertRowid;
+    assert.ok(finish(second, true).ok);
+    assert.ok(finish(second, true).ok);
+    assert.ok(finish(third, true).ok);
+    assert.ok(finish(second, true).ok);
+    assert.equal(readIndexedReview(db, dir, "book", first.id).md,
+      "首读感想\r\n\r\n---\r\n\r\n2026-05-02 重读\r\n\r\n---\r\n\r\n2026-05-02 重读\r\n\r\n");
+    setSetting(db, "review_front", "0");
+    const fourth = add.run("book-b", day).lastInsertRowid;
+    const bare = prepareFinishedReview(db, dir, recovery, "u1", "book-b", fourth, day, true);
+    assert.ok(bare.ok, bare.msg);
+    assert.equal(readIndexedReview(db, dir, "book", bare.id).raw, "\n---\n\n2026-05-02 重读\n\n");
+  }));
+
+test("多篇同书候选需要明确选定，保留另一篇原文", () =>
+  withLibrary(({ db, dir, recovery }) => {
+    const day = "2026-02-10";
+    const entry = db.prepare(`INSERT INTO reading_entries
+      (account_id, book_id, is_current, is_read, is_reading, read_start, read_date)
+      VALUES ('u1', 'book-a', 1, 1, 0, '', ?)`).run(day).lastInsertRowid;
+    for (const name of ["第一篇", "第二篇"]) {
+      fs.writeFileSync(path.join(dir, name + ".md"), front("书籍", "月光", name));
+    }
+    const finish = file => prepareFinishedReview(db, dir, recovery, "u1", "book-a", entry, day, true, file);
+    const choices = finish();
+    assert.equal(choices.candidates.length, 2);
+    const chosen = choices.candidates.find(row => row.fileName.includes("第一篇"));
+    const result = finish(chosen);
+    assert.ok(result.ok, result.msg);
+    assert.match(readIndexedReview(db, dir, "book", result.id).md, /^第一篇\n\n---/);
+    assert.equal(fs.readFileSync(path.join(dir, "未匹配-第二篇.md"), "utf8"), front("书籍", "月光", "第二篇"));
+  }));
 
 test("未匹配书评与目标书评的编号相同时仍拒绝重复关联", () =>
   withLibrary(({ db, dir, recovery }) => {

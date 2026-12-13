@@ -15,6 +15,7 @@ export const desktopPreferenceFormats = {
 export const viewPreferenceFormats = {
   ...desktopPreferenceFormats,
   bookColumnWidths: "numberMap",
+  sheetLayouts: "jsonObject",
   seriesColumnWidths: "numberMap",
   tableZoomSize: "number",
   "shelfZoom.book": "number",

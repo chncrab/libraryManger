@@ -193,7 +193,6 @@
 .catalog-detail[data-cover-tint=full] { --cover-strength: 17%; --cover-controls: 25%; --cover-lines: 34%; }
 .catalog-detail:is([data-cover-tint=soft],[data-cover-tint=full]) :is(.dh,.catalog-detail-footer) { background: var(--bg3); }
 .catalog-detail:is([data-cover-tint=soft],[data-cover-tint=full]) .db { scrollbar-color: var(--line2) var(--surface-raised); }
-.catalog-detail .catalog-section-body .reading-time-row:has(.catalog-wish-date) { margin-bottom: 29px; }
 .catalog-wish-date { position: absolute; top: 100%; left: 0; z-index: 3; height: 26px; color: var(--fg); background: var(--bg3); border: 1px solid var(--line2); }
 .catalog-detail .detail-fields { padding: 0; min-width: 0; }
 .catalog-detail .catalog-section .kv > div { padding-block: 3px; }

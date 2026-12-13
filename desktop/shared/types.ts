@@ -7,7 +7,7 @@ import type { NewBookInput, NewBookOptions, NewBookResult } from "./bookCreation
 import type { SkinInstallResult, SkinListResult } from "./skins";
 import type { ViewPreferenceKey, ViewPreferences } from "./viewPreferences";
 import type { UpdateInstallResult, UpdateStatus } from "./updates";
-import type { ReadingAttempt, ReadingAttemptInput, ReadingFeatureResult, SeriesOrder, AuthorWorks } from "./readingFeatures";
+import type { ReadingAttempt, ReadingAttemptInput, ReadingVersion, StagedReadingOp, ReadingFeatureResult, SeriesOrder, AuthorWorks } from "./readingFeatures";
 import type { InsightBook, InsightReading } from "./readingInsights";
 
 export type MediaType = "小说" | "漫画";
@@ -141,7 +141,6 @@ export interface BookRow {
   isReading: boolean;
   rereading?: boolean;
   wishDay?: string | null;
-  wishHistoryDay?: string | null;
   /** 读完那天。空串表示没填 */
   readDate: string;
   /** 开始读那天。空串表示没填，读取的地方按当天读完处理 */
@@ -543,6 +542,7 @@ export interface ReviewPatch {
 
 export interface RvResult {
   ok: boolean;
+  candidates?: { fileName: string; version: string }[];
   id?: number;
   msg?: string;
   version?: string;
@@ -618,6 +618,7 @@ export interface BookPatch {
   isRead?: boolean;
   isReading?: boolean;
   wishDay?: string | null;
+  /** 兼容旧客户端输入，保存时忽略。 */
   wishHistoryDay?: string | null;
   readDate?: string;
   readStart?: string;
@@ -797,6 +798,7 @@ export interface BooklibApi {
   /** 时间线顶栏那几个数 */
   readStats(media?: string, history?: boolean): Promise<ReadStats>;
   readingHistory(id: string): Promise<ReadingAttempt[]>;
+  applyReadingEntries(id: string, versions: ReadingVersion[], ops: StagedReadingOp[]): Promise<ReadingFeatureResult<ReadingAttempt[]>>;
   startReadingEntry(id: string, day: string): Promise<ReadingFeatureResult<ReadingAttempt[]>>;
   saveReadingWish(id: string, day: string | null): Promise<ReadingFeatureResult<string | null>>;
   saveReadingEntry(id: string, entry: number, patch: ReadingAttemptInput): Promise<ReadingFeatureResult<ReadingAttempt[]>>;
@@ -814,14 +816,18 @@ export interface BooklibApi {
   reviewFileName(kind: string, id: number): Promise<string>;
   setRead(id: string, read: boolean): Promise<boolean>;
   setRating(id: string, rating: number | null): Promise<boolean>;
-  updateBook(id: string, patch: BookPatch, expected?: BookRow): Promise<BookRow | null>;
-  deleteBook(id: string): Promise<boolean>;
+  updateBook(id: string, patch: BookPatch, expected?: BookRow, batch?: string): Promise<BookRow | null>;
+  deleteBook(id: string, batch?: string): Promise<boolean>;
+  activity(): Promise<{seq:number; action:string; time:number; undone:boolean; books:{id:string;title:string}[]}[]>;
+  replay(redo: boolean, seq?: number): Promise<string>;
+  trash(): Promise<{id:string; title:string; time:string; cover:number; review:number; duplicate:number}[]>;
+  purge(id: string, time: string): Promise<boolean>;
   restoreBook(id: string): Promise<boolean>;
   copyBook(id: string): Promise<BookRow | null>;
   copyBooks(ids: string[]): Promise<BookRow[]>;
   newBookOptions(): Promise<NewBookOptions>;
   createBooks(input: NewBookInput): Promise<NewBookResult>;
-  createDraftBook(input: import("./bookCreation").DraftBookInput): Promise<{ ok: boolean; book?: BookRow; msg?: string }>;
+  createDraftBook(input: import("./bookCreation").DraftBookInput, batch?: string): Promise<{ ok: boolean; book?: BookRow; msg?: string }>;
   categoryTree(): Promise<CatNode[]>;
   saveCategoryDraft(input: import("./categoryDraft").CategoryDraftInput): Promise<import("./categoryDraft").CategoryDraftResult>;
   createCategory(name: string, parentId: number | null, color?: string): Promise<CatResult>;
@@ -832,6 +838,8 @@ export interface BooklibApi {
   removeCategory(id: number): Promise<CatResult>;
   moveCategory(id: number, dir: -1 | 1): Promise<CatResult>;
   createReview(p: ReviewInput): Promise<RvResult>;
+  prepareFinishedReview(bookId: string, entryId: number, day: string, reread: boolean,
+    selected?: { fileName: string; version: string }): Promise<RvResult>;
   updateReview(kind: string, id: number, p: ReviewPatch): Promise<RvResult>;
   deleteReview(kind: string, id: number): Promise<RvResult>;
   associateOrphan(orphanId: number, bookId: string): Promise<RvResult>;

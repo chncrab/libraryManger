@@ -1,15 +1,21 @@
-import { cloneElement, useEffect, useRef, useState, type ReactElement } from "react";
+import { cloneElement, useEffect, useRef, useState, type ReactElement, type SetStateAction } from "react";
 import type { BookPatch, BookRow, FieldDef } from "../../shared/types";
 import { gradeIcon } from "./GridView";
-import { FieldCell } from "./FieldRenderer";
+import { FieldCell, valuesOf } from "./FieldRenderer";
 import type { PickItem } from "./Pickers";
-import { colsFromFields, type ColDef } from "../columns";
-import ColumnResizeHandle, { useColumnWidths } from "./ColumnResizeHandle";
-import { useFieldOrder } from "./useFieldOrder";
+import type { ColDef } from "../columns";
+import ColumnResizeHandle from "./ColumnResizeHandle";
+import { useSheet } from "./useSheet";
+import { fitColumn, useFrozenColumns, useSheetLayout } from "./sheetLayout";
+import type { BatchItem } from "./SheetPaste";
 import type { BookFilterCell } from "../contextBookFilter";
 import "./fieldOrder.css";
 
 interface Props {
+  viewId: string | number;
+  canAdd?: boolean;
+  batchSelection?: { ids: string[]; setIds: (update: SetStateAction<string[]>) => void; busy: boolean };
+  onBatch: (items: BatchItem[]) => Promise<string[]>;
   rows: BookRow[];
   selected: string[];
   /** 字段定义，表格列、单元格控件都从这里取 */
@@ -29,21 +35,37 @@ interface Props {
 }
 
 /* 每一格按字段类型出控件，与详情页共用同一套，不再逐列手写 */
-export default function TableView({ rows, selected, fields, cats, hidden, onSelect, onCtx, onPatch, newBookId, canEditField, nas, offline }: Props) {
-  const { widthFor, resize } = useColumnWidths("bookColumnWidths");
-  /* 顺序存全部可用列（含隐藏列），显示时最后再按 hidden 过滤 */
-  const allCols = colsFromFields(fields, []);
-  const { order, move } = useFieldOrder("bookFieldOrder", allCols.map((c) => c.key));
-  const byKey = new Map(allCols.map((c) => [c.key, c]));
-  const cols = order
-    .map((key) => byKey.get(key))
-    .filter((c): c is ColDef => !!c)
-    .filter((c) => !hidden.includes(c.key))
-    .map((col) => ({ ...col, width: widthFor(col.key, col.width || 100) }));
+export default function TableView({ rows, selected, fields, cats, hidden, onSelect, onCtx, onPatch, newBookId, canEditField, nas, offline,
+  viewId, canAdd, batchSelection, onBatch }: Props) {
+  const { columns, layout, resize, move } = useSheetLayout(viewId, fields.filter(f => f.inTable && !f.deletedAt), hidden);
+  const cols = columns.map(({ field, width }) => ({ ...field, width }));
   const fieldByKey = new Map(fields.map((f) => [f.key, f]));
   /* 全表只维护一个活动格：书号 + 字段键 */
   const [active, setActive] = useState<string | null>(null);
-  const tableRef = useRef<HTMLTableElement | null>(null);
+  const anchor = useRef<string>();
+  const selectionWidth = batchSelection ? 48 : 0;
+  useEffect(() => { anchor.current = undefined; }, [!!batchSelection, viewId]);
+  function selectRow(e: React.MouseEvent<HTMLInputElement>, book: BookRow, index: number) {
+    if (!batchSelection || batchSelection.busy) return;
+    const checked = e.currentTarget.checked;
+    const from = rows.findIndex(row => row.id === anchor.current);
+    const range = e.shiftKey && from >= 0
+      ? rows.slice(Math.min(from, index), Math.max(from, index) + 1).map(row => row.id)
+      : [book.id];
+    anchor.current = book.id;
+    batchSelection.setIds(ids => checked ? [...new Set([...ids, ...range])] : ids.filter(id => !range.includes(id)));
+  }
+  const { table: tableRef, handlers, dialog } = useSheet({
+    ids: rows.map(row => row.id), fields: cols, canAdd: !!canAdd, disabled: offline,
+    categories: cats?.map(c => c.name) || [], filteredSelection: batchSelection?.ids,
+    editable: f => !offline && f.type !== "image" && f.builtin !== 3 && (!canEditField || canEditField(f)),
+    text: ({ row, col }) => valuesOf(cols[col], rows[row]).join("、"),
+    target: i => ({ id: rows[i]?.id, title: rows[i]?.title || "", book: rows[i] }),
+    edit: (id, key) => setActive(id + "|" + key),
+    stop: () => setActive(null),
+    submit: items => onBatch(items.map(({ target, patch }) => ({ row: target.book, patch })))
+  });
+  const frozen = useFrozenColumns(tableRef, columns, layout.frozen, selectionWidth);
   const [dragging, setDragging] = useState<string | null>(null);
   const [over, setOver] = useState<string | null>(null);
   const noDrag = useRef(false);
@@ -107,19 +129,25 @@ export default function TableView({ rows, selected, fields, cats, hidden, onSele
   };
 
   return (
+    <>
     <table
+      {...handlers}
       className="table resizable-table"
       ref={tableRef}
-      style={{ width: cols.reduce((total, c) => total + c.width, 0) }}
-      onKeyDown={(e) => { if (e.key === "Escape") setActive(null); }}
+      style={{ width: cols.reduce((total, c) => total + c.width, selectionWidth) }}
     >
-      <colgroup>{cols.map((c) => <col key={c.key} style={{ width: c.width }} />)}</colgroup>
+      <colgroup>{batchSelection && <col style={{ width: selectionWidth }} />}{cols.map((c) => <col key={c.key} style={{ width: c.width }} />)}</colgroup>
       <thead>
         <tr>
+          {batchSelection && <th className="sheet-gutter" scope="col">选择</th>}
           {cols.map((c) => (
             <th
               key={c.key}
               data-col={c.key}
+              style={frozen(c.key)}
+              onDoubleClick={e => {
+                if ((e.target as Element).closest(".col-resize")) resize(c.key, fitColumn(e.currentTarget.closest("table")!, e.currentTarget.cellIndex), true);
+              }}
               title={c.key === "grade" ? "点图标进详情" : undefined}
               draggable
               className={[
@@ -167,11 +195,11 @@ export default function TableView({ rows, selected, fields, cats, hidden, onSele
         </tr>
       </thead>
       <tbody>
-        {rows.map((b) => (
+        {rows.map((b, index) => (
           <tr
             key={b.id}
             data-book-id={b.id}
-            className={selected.includes(b.id) ? "on" : ""}
+            className={(batchSelection?.ids ?? selected).includes(b.id) ? "on" : ""}
             onContextMenu={(e) => {
               const target = e.target instanceof Element ? e.target : null;
               const cell = target?.closest<HTMLElement>("td[data-field-cell][data-col]");
@@ -179,14 +207,20 @@ export default function TableView({ rows, selected, fields, cats, hidden, onSele
               onCtx(e, b, { field: cell?.dataset.col, value: tag?.dataset.filterValue });
             }}
           >
-            {cols.map((c) => {
+            {batchSelection && <td className="sheet-gutter">
+              <input type="checkbox" aria-label={"选择 " + b.title} checked={batchSelection.ids.includes(b.id)}
+                disabled={batchSelection.busy} onChange={() => {}} onClick={e => selectRow(e, b, index)} />
+            </td>}
+            {cols.map((c, col) => {
               /* 每格补上列名，测试与脚本按列名取格子，不靠第几个孩子 */
               const el = cell(c, b) as ReactElement;
-              return cloneElement(el, { key: c.key, "data-col": c.key });
+              return cloneElement(el, { key: c.key, "data-col": c.key, "data-sheet": col, tabIndex: -1, style: frozen(c.key) });
             })}
           </tr>
         ))}
       </tbody>
     </table>
+    {dialog}
+    </>
   );
 }

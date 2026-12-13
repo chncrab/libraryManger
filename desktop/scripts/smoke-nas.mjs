@@ -482,6 +482,7 @@ try {
     phase = "同账号跨设备更新与丢失保存响应";
     // CDP can drive a background window, but Chromium only delivers normal form blur
     // events when the document has focus.
+    await debugCommand("Page.bringToFront", {});
     await debugCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
     assert.ok(await evaluate(() => document.hasFocus()), "The rating editor test needs document focus");
     const login = await fetch(backend.origin + "/api/v1/session", { method: "POST", headers: { "content-type": "application/json" },
@@ -501,8 +502,14 @@ try {
       "content-type": "application/json", authorization: "Bearer " + login.token
     }, body: JSON.stringify({ name: "books:update", args: ["demo-winter", { rating: 8.7 }], key: randomUUID() }) });
     assert.equal(write.status, 200);
-    await until("Same-account write did not trigger automatic refresh",
-      () => evaluate((count) => window.__pollTest.refreshes > count, before), 75_000);
+    const pollsAfterWrite = observed.events;
+    try {
+      await until("Same-account write did not trigger automatic refresh",
+        () => evaluate((count) => window.__pollTest.refreshes > count, before), 75_000);
+    } catch (error) {
+      const state = await evaluate(() => window.__pollTest);
+      throw new Error(`After write: ${observed.events - pollsAfterWrite} polls, status ${state.status}, refreshes ${before} → ${state.refreshes}`, { cause: error });
+    }
     assert.equal(await evaluate((selector) => document.querySelector(selector)?.value, ratingCell + " input"), "8.8");
     assert.ok(await evaluate((selector) => {
       const input = document.querySelector(selector);
@@ -676,25 +683,37 @@ try {
   if (!await evaluate(() => document.querySelector('.drawer.on [data-section="readingAxis"] .catalog-section-heading')?.getAttribute("aria-expanded") === "true")) {
     await click("阅读历史", ".drawer.on");
   }
-  await until("Reading history axis did not display the saved date", () => evaluate(() =>
-    document.querySelector(".drawer.on .reading-mini-axis")?.textContent?.includes("2026") &&
-    [...document.querySelectorAll(".drawer.on .reading-axis-mark")].some(el => (el.getAttribute("title") || "").includes("2026-01-02"))));
-  assert.ok(await has(".reading-axis-mark", "★"));
+  await until("Reading history did not display the saved date", () => has(".reading-history-row", "2026-01-02"));
+  assert.ok(await has(".reading-history-row", "★"));
   assert.equal(await has(".reading-history", "编辑这次阅读"), false);
   await click("重读", ".reading-history");
-  await until("New reread bar did not appear", () => evaluate(() => !!document.querySelector('.reading-axis-mark[data-state="reading"]')));
-  const openReread = () => evaluate(() => document.querySelector('.reading-axis-mark[data-state="reading"]').click());
-  await openReread();
+  const currentRow = '.reading-history-row[data-state="reading"]';
+  await until("New reread row did not appear", () => has(currentRow, "在读"));
+  await evaluate(selector => document.querySelector(selector).click(), currentRow);
   const editor = ".reading-entry-dialog[open]";
-  await until("Clicking a history bar did not open an editor", () => has(editor, "结束日期"));
+  await until("Clicking a history row did not open an editor", () => has(editor, "结束日期"));
   assert.ok(await filled(editor + ' input[type="number"]', "7.6"));
   await click("保存", editor);
-  await until("The new rating did not appear on the bar", () => has('.reading-axis-mark[data-state="reading"]', "★ 7.6"));
-  await openReread();
+  await until("Reading history did not stage the new rating", () => has(".drawer.on .catalog-summary", "★ 7.6"));
+  assert.equal(await has(currentRow, "★"), false);
+  await click("读毕", ".catalog-actions");
+  const finish = ".finish-reading-dialog[open]";
+  await until("Completion menu did not open", () => has(finish, "确认及评价"));
+  assert.equal(await evaluate(() => document.querySelector('.finish-reading-dialog input[type="number"]').value), "7.6");
+  await click("取消", finish);
+  await until("Cancellation did not preserve the active reread", () => has(currentRow, "在读"));
+  await click("读毕", ".catalog-actions");
+  await until("Completion menu did not reopen", () => has(finish, "当前评分"));
+  assert.ok(await filled(finish + ' input[type="number"]', "8.1"));
+  await click("确认", finish);
+  await until("Confirming did not persist the reread score", () => evaluate(async () =>
+    !document.querySelector(".finish-reading-dialog") && (await window.api.readingHistory("demo-winter"))[0]?.rating === 8.1));
+  await until("Completed reread rating missing", () => has('.reading-history-row[data-state="completed"]', "★ 8.1"));
+  await evaluate(() => document.querySelector(".reading-history-row").click());
   await click("删除该记录", editor);
   await click("确认删除", editor);
-  await until("Deleting a reread did not restore the previous bar", () => evaluate(() =>
-    document.querySelectorAll('.reading-axis-mark:not([data-state="wish"])').length === 1 && !document.querySelector(".reading-entry-dialog")));
+  await until("Deleting a reread did not restore the previous row", () => evaluate(() =>
+    document.querySelectorAll(".reading-history-row").length === 1 && !document.querySelector(".reading-entry-dialog")));
   if (process.env.READING_HISTORY_DEMO_PATH) {
     const clip = await evaluate(async () => {
       const section = document.querySelector(".drawer.on .reading-history");
@@ -736,6 +755,26 @@ try {
   await until("Closing the drawer did not commit the staged tag deletion", () => evaluate(async () =>
     !(await window.api.getBook("demo-winter")).book.categories.includes("演示旅行")));
   assert.equal(await evaluate(async () => (await window.api.facets()).categories.some(item => item.name === "演示旅行")), false);
+  phase = "读毕并评价 · 重读追加与定位";
+  await evaluate(() => document.querySelector('tr[data-book-id="demo-winter"] .iconcell').click());
+  await until("Expected an existing completed book", () => evaluate(() => {
+    const action = document.querySelector(".drawer.on .catalog-read-cta");
+    return action && action.textContent.trim() === "重读" && !action.disabled;
+  }));
+  await click("重读", ".drawer.on .catalog-actions");
+  await until("A reread did not open", () => has(".drawer.on .catalog-actions", "读毕"));
+  await click("读毕", ".drawer.on .catalog-actions");
+  await until("Finish menu is missing", () => has(finish, "确认及评价"));
+  const completedDay = await evaluate(() => document.querySelector('.finish-reading-dialog input[type="date"]').value);
+  await click("确认及评价", finish);
+  await until("Review editor did not open at the end of the original review", () => evaluate(day => {
+    const area = document.querySelector(".rv-src-ta");
+    return area && document.activeElement === area && !area.readOnly &&
+      area.value.includes("合成书评") && area.value.endsWith("---\n\n" + day + " 重读\n\n") &&
+      area.selectionStart === area.value.length;
+  }, completedDay));
+  await click("书库", ".topbar");
+  await until("Could not return to the library after reviewing", () => has(".topbar .seg .on", "书库"));
   phase = "系列侧栏与批量补全表格";
   assert.ok(await evaluate(() => {
     const tab = [...document.querySelectorAll(".viewtabs .vt-tab")].find((node) => node.querySelector(".vt-name")?.textContent.trim() === "系列小说");

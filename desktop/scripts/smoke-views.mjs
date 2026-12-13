@@ -534,6 +534,121 @@ fs.watchFile(closeRequest, { interval: 100, persistent: false }, (stat) => {
     check("「全部」表格含所有媒介", allTitles.includes("银河英雄传说 1 黎明篇") && allTitles.includes("苍蓝钢铁 1"));
     check("「全部」工具栏计数一致", (await totalText()).includes("共 11 本"), await totalText());
 
+    await run(() => document.querySelector('.table td[data-col="title"]').click());
+    await until("点击可编辑书名", () => query('.active-cell[data-col="title"] input'));
+    await run(() => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true })));
+    await until("Tab 进入下一可编辑列", () => query('.active-cell[data-col="subtitle"] input'));
+    await run(() => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+    await until("Esc 取消单元格编辑", async () => !(await query(".table .active-cell")));
+    const pasteSheet = (key, text) => run((field, tsv) => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/plain", tsv);
+      document.querySelector('.table td[data-col="' + field + '"]').dispatchEvent(
+        new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+    }, key, text);
+    await pasteSheet("publishDate", "2026-02-30\r\n2026-02-28");
+    await until("粘贴预览标出错误日期", () => query('.sheet-preview [aria-invalid="true"]'));
+    await run(() => document.querySelector(".sheet-preview footer button").click());
+    await pasteSheet("title", Array.from({ length: 50 }, (_, i) =>
+      "测试标题" + i + '\t"带有""引号""\n换行"\t').join("\r\n"));
+    await until("五十行 Excel 预览保留空白、引号与单元格内换行", () => run(() => {
+      const rows = document.querySelectorAll(".sheet-preview tbody tr");
+      if (rows.length !== 50) return false;
+      const values = [...rows[49].querySelectorAll("textarea")].map(el => el.value);
+      return values.length === 3 && values[1] === '带有"引号"\n换行' && values[2] === "";
+    }));
+    await run(() => document.querySelector(".sheet-preview footer button").click());
+    await pasteSheet("originalSubtitle", "草稿甲\r\n草稿乙");
+    await until("批量预览两行", async () => (await count(".sheet-preview tbody tr")) === 2);
+    await run(() => document.querySelector(".sheet-preview .primary").click());
+    await until("合并两行修改", () => run(() => document.querySelector(".sheet-preview footer button")?.textContent === "完成"));
+    await run(() => document.querySelector(".sheet-preview footer button").click());
+    await until("仅修改目标字段", () => run(() => [...document.querySelectorAll('.table td[data-col="originalSubtitle"]')]
+      .filter(el => /^草稿[甲乙]$/.test(el.textContent)).length === 2));
+    const openActivity = async label => {
+      await run(() => document.querySelector(".nas-more-trigger").click());
+      await until("打开更多菜单", () => query(".nas-account-panel"));
+      await run(name => [...document.querySelectorAll(".nas-account-panel button")]
+        .find(button => button.textContent.startsWith(name)).click(), label);
+      await until(label, () => query(".activity-panel"));
+    };
+    await openActivity("操作历史");
+    await until("两条变更合为同一批次", () => run(() => document.querySelector(".activity-panel main")?.textContent.includes("批量编辑 · 2 本")));
+    const replayBatch = async (action, expected) => {
+      await run(name => [...document.querySelectorAll(".activity-panel main button")].find(button => button.textContent === name).click(), action);
+      await until(action + "整批", () => run(n => [...document.querySelectorAll('.table td[data-col="originalSubtitle"]')]
+        .filter(el => /^草稿[甲乙]$/.test(el.textContent)).length === n &&
+        !!document.querySelector(".activity-panel main button:enabled"), expected));
+    };
+    await replayBatch("撤销", 0);
+    await replayBatch("重做", 2);
+    await run(() => document.querySelector(".activity-panel header button").click());
+    await openActivity("最近访问");
+    await run(() => document.querySelector(".activity-panel nav button:nth-child(2)").click());
+    await until("批量保存进入最近修改", async () => (await count(".activity-panel .activity-link")) === 2);
+    await run(() => document.querySelector(".activity-panel header button").click());
+
+    const moreOperation = async label => {
+      await run(() => document.querySelector(".nas-more-trigger").click());
+      await until("打开更多操作入口", () => run(() => {
+        const button = [...document.querySelectorAll(".nas-account-panel button")].find(item => item.textContent.includes("更多操作"));
+        button?.click();
+        return !!button;
+      }));
+      await until(label, () => run(name => {
+        const button = [...document.querySelectorAll(".nas-account-panel button")].find(item => item.textContent.trim() === name);
+        button?.click();
+        return !!button;
+      }, label));
+    };
+    const selectBook = title => run(name => {
+      const option = [...document.querySelectorAll(".table .sheet-gutter input")]
+        .find(item => item.getAttribute("aria-label") === "选择 " + name);
+      option?.click();
+      return !!option;
+    }, title);
+    const toolbarAction = label => run(name => {
+      const button = [...document.querySelectorAll(".toolbar-actions button")].find(item => item.textContent.trim() === name);
+      button?.click();
+    }, label);
+    check("普通表格隐藏选择列", !(await query(".table th.sheet-gutter")));
+    await moreOperation("批量编辑");
+    await until("开启后显示选择列和三项操作", () => run(() =>
+      !!document.querySelector(".table th.sheet-gutter") &&
+      ["批量拷贝", "批量删除", "关闭批量选择"].every(label => document.querySelector(".toolbar-actions").textContent.includes(label))));
+    const original = "银河英雄传说 1 黎明篇";
+    for (const number of [1, 2]) {
+      check("勾选源书 " + number, await selectBook(original));
+      check("勾选时详情侧栏不打开", !(await query(".drawer.on")));
+      check("选择列只有复选框", !(await query(".table .sheet-gutter button")));
+      await toolbarAction("批量拷贝");
+      await until("拷贝生成副本 " + number, () => run(title =>
+        [...document.querySelectorAll(".table tbody td.title")].some(item => item.textContent.trim() === title),
+      original + "副本" + number));
+    }
+    for (const number of [1, 2]) check("勾选副本 " + number, await selectBook(original + "副本" + number));
+    await toolbarAction("批量删除");
+    await until("批量删除确认", () => query(".cfm"));
+    await run(() => document.querySelector(".cfm .danger").click());
+    await until("移除两个副本", async () => (await count(BOOK_ROWS)) === 11);
+    await toolbarAction("关闭批量选择");
+    await until("关闭后隐藏选择和工具栏控件", async () =>
+      !(await query(".table th.sheet-gutter")) && !(await totalText()).includes("批量拷贝"));
+    await run(() => document.querySelector(".table tbody td.title").dispatchEvent(
+      new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 200, clientY: 160 })));
+    await until("右键批量编辑入口", () => run(() => {
+      const item = [...document.querySelectorAll(".ctx .ctx-i")].find(node => node.textContent.trim() === "批量编辑");
+      item?.click();
+      return !!item;
+    }));
+    await until("右键开启选择列", () => query(".table th.sheet-gutter"));
+    await toolbarAction("关闭批量选择");
+    await moreOperation("切换为书柜");
+    await until("通过菜单切换到书柜", () => query(".catalog-shelf .card"));
+    check("书柜展示预设已移出工具栏", !(await query(".toolbar select[aria-label='书柜展示预设']")));
+    await moreOperation("切换为表格");
+    await until("通过菜单切回表格", async () => (await count(BOOK_ROWS)) === 11);
+
     const statesCell = '.active-cell[data-col="states"]';
     await run(() => {
       const row = [...document.querySelectorAll(".table tbody tr")].find((tr) => tr.querySelector("td.title")?.textContent.includes("银河英雄传说 1"));

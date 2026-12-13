@@ -3,7 +3,8 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import type { DB } from "../db";
 import type { ReviewRow, ReviewInput, ReviewPatch, RvResult, ReviewFileContent } from "../../shared/types";
-import { listReviews, sanitizeFile, seriesReviewStem } from "./reviewService";
+import { bookReviewFileName, listReviews, sanitizeFile, seriesReviewStem } from "./reviewService";
+import { getSetting } from "./settingsService";
 import { seriesAuthor, seriesLabel } from "./seriesService";
 import {
   splitReviewFile,
@@ -338,7 +339,7 @@ export function readIndexedReview(
   }
 }
 
-export function createFileReview(db: DB, dir: string, p: ReviewInput): RvResult {
+export function createFileReview(db: DB, dir: string, p: ReviewInput, finished?: { rating: number | null }): RvResult {
   const d = dbAny(db);
   const hasBook = p.bookId !== undefined && p.bookId !== null && p.bookId !== "";
   const hasSeries = p.seriesId !== undefined && p.seriesId !== null;
@@ -380,13 +381,12 @@ export function createFileReview(db: DB, dir: string, p: ReviewInput): RvResult 
     const info = ownBookInfo(db, bookId);
     if (info.title) fields["书籍"] = info.title;
     if (info.author) fields["作者"] = info.author;
-    if (b.read_date) {
+    if (!finished && b.read_date) {
       const dd = String(b.read_date).slice(0, 10);
       if (/^\d{4}-\d{2}-\d{2}$/.test(dd)) fields["阅读时间"] = dd;
     }
-    if (b.rating !== null && b.rating !== undefined && Number(b.rating) > 0) {
-      fields["评分"] = String(b.rating);
-    }
+    const rating = finished ? finished.rating : b.rating;
+    if (Number(rating) > 0) fields["评分"] = String(rating);
   } else {
     title = p.name || "未命名";
   }
@@ -405,16 +405,27 @@ export function createFileReview(db: DB, dir: string, p: ReviewInput): RvResult 
     }
   }
 
-  const raw = buildFront(fields) + "\n" + (p.md || "");
+  const writeFront = !finished || getSetting(db, "review_front", "1") !== "0";
+  if (finished && bookId && matchReviewFile(db, "", fields).bookId !== bookId) {
+    fields["书籍ID"] = bookId;
+  }
+  const raw = (writeFront ? buildFront(fields) + "\n" : "") + (p.md || "");
   const safeTitle = sanitizeFile(title) || "未命名";
   let base = kind === "draft" ? `草稿-${safeTitle}` : safeTitle;
+  if (finished && bookId) {
+    base = bookReviewFileName(fields["作者"]?.split("、")[0], title).slice(0, -3);
+    if (!writeFront && matchReviewFile(db, base + ".md", {}).bookId !== bookId) {
+      return { ok: false, msg: "仅凭文件名无法唯一识别此书，请开启书评首部或先手动绑定书评" };
+    }
+  }
   if (kind === "series") {
     base = seriesReviewStem(fields["作者"] || "", title);
   }
 
   let created = "";
   for (let n = 0; n < 1000 && !created; n++) {
-    const name = ensureMd(n === 0 ? base : `${base}-${n + 1}`);
+    const suffix = finished ? "-重名" : "-";
+    const name = ensureMd(n === 0 ? base : `${base}${suffix}${n + 1}`);
     try {
       atomicWrite(dir, name, raw, null);
       created = name;
@@ -627,7 +638,8 @@ export function moveFileReview(
   recoveryDir: string,
   kind: string,
   id: number,
-  target: { bookId?: string; seriesId?: number }
+  target: { bookId?: string; seriesId?: number },
+  selectedVersion?: string
 ): RvResult {
   const row = getIndexedReview(db, kind, id);
   if (!row) return { ok: false, msg: "索引缺失" };
@@ -663,9 +675,12 @@ export function moveFileReview(
   } catch {
     return recovery(recoveryDir, row.fileName, "磁盘文件缺失");
   }
+  if (selectedVersion && selectedVersion !== disk.version) return { ok: false, msg: "候选书评已变更，请重新选择" };
   const sp = splitReviewFile(disk.raw);
   const set: FrontPatch = {};
   const clear: string[] = [];
+  if (selectedVersion && bookId) set["书籍ID"] = bookId;
+  else clear.push("书籍ID");
   if (bookId) {
     const info = ownBookInfo(db, bookId);
     if (info.title) set["书籍"] = info.title;

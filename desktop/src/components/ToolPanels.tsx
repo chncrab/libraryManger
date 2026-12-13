@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { EMPTY_ADV, type AdvFilter, type FieldDef } from "../../shared/types";
 import { FILTER_OPS, filterOpsFor, isActiveBookRule, ruleHasValue, type BookFilterGroup, type BookFilterRule, type FilterOp } from "../../shared/filterRules";
 import { DEFAULT_HIDDEN } from "../columns";
+import { seriesSheet, useSheetLayout } from "./sheetLayout";
+import "./sheet.css";
 
 /** 工具栏下方浮出的面板，列设置与高级筛选共用外壳 */
 export function ToolPanel({
@@ -41,40 +43,61 @@ export function ToolPanel({
 
 /** 列设置读字段表，字段管理里加的字段这里立刻就有 */
 export function ColumnPanel({
+  viewId = "all",
   fields,
   hidden,
   onChange,
   onClose,
   pos
 }: {
+  viewId?: string | number;
   fields: FieldDef[];
   hidden: string[];
   onChange: (h: string[]) => void;
   onClose: () => void;
   pos?: { x: number; y: number } | null;
 }) {
-  const toggle = (key: string) => {
-    onChange(hidden.includes(key) ? hidden.filter((k) => k !== key) : [...hidden, key]);
+  const list = fields.filter(f => !f.deletedAt && (viewId === seriesSheet || f.inTable));
+  const { sorted, excluded, layout, resize, move, update } = useSheetLayout(viewId, list, hidden);
+  const show = (value: string[]) => {
+    update({ hidden: value });
+    onChange(value);
   };
-  const list = fields.filter((f) => !f.deletedAt);
   return (
-    <ToolPanel title="隐藏列" onClose={onClose} width={230} pos={pos}>
-      {list.map((c) => (
+    <ToolPanel title="管理列" onClose={onClose} width={350} pos={pos}>
+      <div className="dim">勾选显示 · 列宽（像素） · 冻结 · 顺序</div>
+      {sorted.map((c, index) => (
         <div
           key={c.key}
-          className={"tp-row" + (c.inTable ? "" : " off") + (hidden.includes(c.key) ? " hide" : "")}
-          onClick={() => c.inTable && toggle(c.key)}
+          className={"tp-row sheet-config" + (excluded.includes(c.key) ? " hide" : "")}
+          onClick={() => show(excluded.includes(c.key) ? excluded.filter(k => k !== c.key) : [...excluded, c.key])}
         >
-          <span className="tp-tick">{c.inTable && !hidden.includes(c.key) ? "✓" : ""}</span>
+          <span className="tp-tick">{!excluded.includes(c.key) ? "✓" : ""}</span>
           <span>{c.label}</span>
-          {c.inTable ? null : <span className="dim">不出列</span>}
+          <span className="sheet-options" onClick={event => event.stopPropagation()}>
+            <input key={layout.widths[c.key] || c.width} type="number" min={36} max={1200} aria-label={c.label + "列宽"}
+              defaultValue={layout.widths[c.key] || c.width || 120}
+              onBlur={e => {
+                const value = Math.max(36, Math.min(1200, Math.round(Number(e.target.value))));
+                e.target.value = String(value);
+                resize(c.key, value, true);
+              }} onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); }} />
+            <button className="mini xs" aria-pressed={layout.frozen.includes(c.key)}
+              onClick={() => update({ frozen: layout.frozen.includes(c.key)
+                ? layout.frozen.filter(k => k !== c.key) : [...layout.frozen, c.key] })}>冻结</button>
+            <button className="mini xs" disabled={!index} onClick={() => move(c.key, sorted[index - 1].key)}>↑</button>
+            <button className="mini xs" disabled={index === sorted.length - 1} onClick={() => move(c.key, sorted[index + 1].key)}>↓</button>
+          </span>
         </div>
       ))}
       <div className="tp-foot">
-        <button className="mini xs" onClick={() => onChange([])}>
+        <button className="mini xs" onClick={() => show([])}>
           全部显示
         </button>
-        <button className="mini xs" onClick={() => onChange(DEFAULT_HIDDEN)}>
+        <button className="mini xs" onClick={() => {
+          update({ order: [], widths: {}, frozen: [], hidden: DEFAULT_HIDDEN });
+          onChange(DEFAULT_HIDDEN);
+        }}>
           恢复默认
         </button>
       </div>

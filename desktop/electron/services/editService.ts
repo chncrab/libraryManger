@@ -9,7 +9,7 @@ import { copyCoverFor, renameCoverFor } from "./coverService";
 import { setCustom } from "./fieldService";
 import { rebuildFts } from "../db/fts";
 import { createCategory } from "./categoryService";
-import { archiveReadingWish, saveReadingWish } from "./readingFeatures";
+import { saveReadingWish } from "./readingFeatures";
 
 /* 索引重写搬去了 db/fts，那边开库的迁移流程也要用。
    这里再导出一次，外部一直是从 editService 拿的 */
@@ -150,13 +150,9 @@ export function updateBook(db: DB, id: string, p: BookPatch, coversDir = ""): Bo
   if (p.coverFile !== undefined) put("cover_file", String(p.coverFile));
 
   const run = db.transaction(() => {
-    if (p.wishDay !== undefined) saveReadingWish(db, "local", id, p.wishDay);
-    else if (p.wishHistoryDay !== undefined) saveReadingWish(db, "local", id, p.wishHistoryDay, true);
-    else if (readingFlag === 1 || readFlag === 1 ||
-        (p.readStart !== undefined && String(p.readStart).trim() !== "") ||
-        (p.readDate !== undefined && String(p.readDate).trim() !== "")) {
-      archiveReadingWish(db, "local", id);
-    }
+    if (readingFlag === 1 || readFlag === 1 || p.readStart?.trim() || p.readDate?.trim()) {
+      saveReadingWish(db, "local", id, null);
+    } else if (p.wishDay !== undefined) saveReadingWish(db, "local", id, p.wishDay);
     if (sets.length) {
       put("updated_at", now());
       db.prepare(`UPDATE books SET ${sets.join(", ")} WHERE id = ?`).run(...vals, id);
@@ -235,19 +231,17 @@ export function updateBook(db: DB, id: string, p: BookPatch, coversDir = ""): Bo
 
 /** 只标已读或改评分时走这条，省掉全量重写。日期补缺的规矩与 updateBook 一致 */
 export function setRead(db: DB, id: string, read: boolean): boolean {
-  if (read) {
-    db.prepare(
-      `UPDATE books
-          SET is_read = 1, is_reading = 0,
-              read_date = CASE WHEN TRIM(COALESCE(read_date, '')) = '' THEN ? ELSE read_date END,
-              updated_at = ?
-        WHERE id = ?`
-    ).run(localDay(), now(), id);
-    archiveReadingWish(db, "local", id);
-  } else {
-    db.prepare("UPDATE books SET is_read = 0, updated_at = ? WHERE id = ?").run(now(), id);
-  }
-  return true;
+  return db.transaction(() => {
+    if (read) {
+      saveReadingWish(db, "local", id, null);
+      db.prepare(`UPDATE books SET is_read=1, is_reading=0,
+        read_date=CASE WHEN TRIM(COALESCE(read_date,''))='' THEN ? ELSE read_date END,
+        updated_at=? WHERE id=?`).run(localDay(), now(), id);
+    } else {
+      db.prepare("UPDATE books SET is_read=0, updated_at=? WHERE id=?").run(now(), id);
+    }
+    return true;
+  })();
 }
 
 export function setRating(db: DB, id: string, rating: number | null): boolean {
@@ -278,8 +272,15 @@ function nextCopyTitle(db: DB, base: string): string {
   return stem + "（" + n + "）";
 }
 
+function nextBatchCopyTitle(title: string, exists: (candidate: string) => boolean): string {
+  let number = 1;
+  while (exists(`${title}副本${number}`)) number += 1;
+  return `${title}副本${number}`;
+}
+
 /** 复制条目：整套关联一起复制。给了封面目录就连图片复制一份，改副本的封面不动原书 */
-export function copyBook(db: DB, id: string, coversDir = ""): BookRow | null {
+export function copyBook(db: DB, id: string, coversDir = "",
+  nameCopy: (db: DB, title: string) => string = nextCopyTitle): BookRow | null {
   const src = db.prepare("SELECT * FROM books WHERE id = ? AND deleted_at IS NULL").get(id) as any;
   if (!src) return null;
   const nid = "local-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
@@ -290,7 +291,7 @@ export function copyBook(db: DB, id: string, coversDir = ""): BookRow | null {
          rating, ebook_state, note, cover_file, source, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
-      nid, nextCopyTitle(db, src.title), src.subtitle, src.original_title, src.original_subtitle, src.media_type,
+      nid, nameCopy(db, src.title), src.subtitle, src.original_title, src.original_subtitle, src.media_type,
       src.series_id, src.series_index, src.series_original_override, src.country, src.is_mystery, src.publish_date, src.publish_year,
       src.is_read, src.is_reading, src.read_start, src.read_date, src.rating, src.ebook_state, src.note, src.cover_file,
       "local", now(), now()
@@ -311,9 +312,10 @@ export function copyBook(db: DB, id: string, coversDir = ""): BookRow | null {
 /** 批量复制：一次事务里连着建，中途出错整批回滚，不留半套副本 */
 export function copyBooks(db: DB, ids: string[], coversDir = ""): BookRow[] {
   const out: BookRow[] = [];
+  const hasTitle = db.prepare("SELECT 1 FROM books WHERE title=? AND deleted_at IS NULL LIMIT 1");
   const run = db.transaction(() => {
-    for (const id of ids) {
-      const b = copyBook(db, id, coversDir);
+    for (const id of new Set(ids)) {
+      const b = copyBook(db, id, coversDir, (_, title) => nextBatchCopyTitle(title, candidate => !!hasTitle.get(candidate)));
       if (b) out.push(b);
     }
   });
