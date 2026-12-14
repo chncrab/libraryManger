@@ -1130,6 +1130,16 @@ fs.watchFile(closeRequest, { interval: 100, persistent: false }, (stat) => {
     await closeSettings();
     await run(() => document.querySelector('tr[data-book-id="n1"] .iconcell').click());
     await until("书目侧栏载入", () => query(".drawer.on .catalog-summary"));
+    await until("读毕用绿底白勾，重读按钮用蓝色", () => run(() => {
+      const drawer = document.querySelector(".drawer.on");
+      const badge = drawer.querySelector('.dcwrap .catalog-state-icon[data-state="read"]');
+      const action = drawer.querySelector(".catalog-read-cta");
+      return !!badge?.querySelector("path") && !badge.querySelector("circle") &&
+        getComputedStyle(badge).color === "rgb(255, 255, 255)" &&
+        getComputedStyle(badge).backgroundColor === "rgb(65, 150, 64)" &&
+        getComputedStyle(action).backgroundColor === "rgb(50, 101, 170)" &&
+        ![...drawer.querySelectorAll(".catalog-summary-info p")].some(row => row.textContent.includes("已读"));
+    }));
     const coverSample = await run(async () => {
       const image = document.querySelector(".drawer.on img.dc");
       if (!image) return { file: (await window.api.getBook("n1")).book.cover, details: document.querySelector(".drawer.on .dcwrap")?.innerText };
@@ -1142,6 +1152,34 @@ fs.watchFile(closeRequest, { interval: 100, persistent: false }, (stat) => {
       catch (error) { return { error: error.name }; }
     });
     assert.deepEqual(coverSample, [62, 113, 173, 255]);
+    const detailGeometry = await run(async () => {
+      const root = document.documentElement;
+      const key = "--catalog-detail-width";
+      const previous = root.style.getPropertyValue(key);
+      const sample = async width => {
+        root.style.setProperty(key, width + "px");
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const summary = document.querySelector(".catalog-detail .catalog-summary");
+        const heading = summary.querySelector("h3");
+        const cover = document.querySelector(".catalog-detail img.dc");
+        const coverBox = cover.getBoundingClientRect();
+        const actions = summary.querySelector(".catalog-actions").getBoundingClientRect();
+        const style = getComputedStyle(heading);
+        return {
+          size: parseFloat(style.fontSize),
+          lines: Math.round(heading.getBoundingClientRect().height / parseFloat(style.lineHeight)),
+          cover: coverBox.width,
+          border: parseFloat(getComputedStyle(cover).borderWidth),
+          bottomGap: Math.abs(actions.bottom - coverBox.bottom)
+        };
+      };
+      try { return [await sample(360), await sample(580)]; }
+      finally { root.style.setProperty(key, previous); }
+    });
+    const [narrow, wide] = detailGeometry;
+    check("详情封面加宽且无外框", narrow.cover > 125 && narrow.border === 0, JSON.stringify(narrow));
+    check("阅读按钮底边和封面对齐", narrow.bottomGap < 1 && wide.bottomGap < 1);
+    check("加宽侧栏后标题自动放大并保持单行", wide.size > narrow.size && wide.lines === 1, JSON.stringify(wide));
     await until("真实封面取色覆盖侧栏", () => run(() => {
       const drawer = document.querySelector('.drawer.catalog-detail.on[data-cover-tint="full"]');
       if (!drawer?.querySelector("img.dc")?.naturalWidth) return false;
@@ -1161,6 +1199,60 @@ fs.watchFile(closeRequest, { interval: 100, persistent: false }, (stat) => {
       const title = document.querySelector(".drawer.on .catalog-summary h3");
       return title && !title.textContent.includes("银河英雄传说 1 黎明篇");
     }));
+    await run(() => document.querySelector('tr[data-book-id="n2"] .iconcell').click());
+    await until("未读书不加封面角标，阅读用橙色", () => run(() => {
+      const drawer = document.querySelector(".drawer.on");
+      const action = drawer?.querySelector(".catalog-read-cta");
+      return drawer?.querySelector(".catalog-summary h3")?.textContent.includes("银河英雄传说 2 野望篇") &&
+        action?.textContent.trim() === "阅读" &&
+        getComputedStyle(action).backgroundColor === "rgb(224, 90, 51)" &&
+        !drawer.querySelector(".dcwrap .catalog-state-icon") &&
+        ![...drawer.querySelectorAll(".catalog-summary-info p")].some(row => row.textContent.includes("未读"));
+    }));
+    await run(() => document.querySelector(".drawer.on .catalog-wish-cta").click());
+    await until("想读选中后显示待读和琥珀底白星", () => run(() => {
+      const badge = document.querySelector('.drawer.on .dcwrap .catalog-state-icon[data-state="wish"]');
+      return document.querySelector('.drawer.on .catalog-wish-cta[aria-pressed="true"]')?.textContent === "待读" &&
+        !!badge?.querySelector("path") && getComputedStyle(badge).color === "rgb(255, 255, 255)" &&
+        getComputedStyle(badge).backgroundColor === "rgb(168, 106, 18)";
+    }));
+    const wishPalette = await run(() => {
+      const button = document.querySelector('.drawer.on .catalog-wish-cta[aria-pressed="true"]');
+      const root = document.documentElement;
+      const original = root.getAttribute("data-theme");
+      const transition = button.style.transition;
+      try {
+        button.style.transition = "none";
+        root.setAttribute("data-theme", "light");
+        const light = getComputedStyle(button).backgroundColor;
+        root.setAttribute("data-theme", "dark");
+        const dark = getComputedStyle(button).backgroundColor;
+        return { light, dark };
+      } finally {
+        if (original == null) root.removeAttribute("data-theme");
+        else root.setAttribute("data-theme", original);
+        button.style.transition = transition;
+      }
+    });
+    check("待读按钮适配浅色和深色", ["rgb(250, 231, 182)", "rgb(245, 221, 161)"].includes(wishPalette.light) &&
+      ["rgb(75, 55, 27)", "rgb(92, 69, 32)"].includes(wishPalette.dark), JSON.stringify(wishPalette));
+    await run(() => document.querySelector(".drawer.on .catalog-wish-cta").click());
+    await until("取消待读后恢复想读", () => run(() =>
+      document.querySelector('.drawer.on .catalog-wish-cta[aria-pressed="false"]')?.textContent === "想读" &&
+      !document.querySelector(".drawer.on .dcwrap .catalog-state-icon")));
+    await until("可以开始阅读", () => run(() => {
+      const button = document.querySelector(".drawer.on .catalog-read-cta");
+      if (!button || button.disabled) return false;
+      button.click();
+      return true;
+    }));
+    await until("在读用蓝底白色同心圆", () => run(() => {
+      const badge = document.querySelector('.drawer.on .dcwrap .catalog-state-icon[data-state="reading"]');
+      return badge?.querySelectorAll("circle").length === 2 &&
+        getComputedStyle(badge).color === "rgb(255, 255, 255)" &&
+        getComputedStyle(badge).backgroundColor === "rgb(52, 116, 199)";
+    }));
+    await run(() => document.querySelector(".drawer.on .catalog-abandon-btn").click());
     await run(() => document.querySelector('tr[data-book-id="n1"] .iconcell').click());
     await until("切回带真实封面的书目", () => run(() => document.querySelector(".drawer.on .catalog-summary h3")?.textContent.includes("银河英雄传说 1 黎明篇")));
     await run(() => document.querySelector('.drawer.on [data-section="basic"] .catalog-empty-toggle').click());

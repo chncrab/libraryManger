@@ -10,6 +10,7 @@ import CategoryTagDialog from "./CategoryTagDialog";
 import CtxMenu from "./CtxMenu";
 import { normalizeFieldOrder } from "./useFieldOrder";
 import { CatalogCover, useCoverTint, type CatalogAppearance } from "./CatalogAppearance";
+import { CoverReadingBadge } from "./CoverReadingBadge";
 import { DetailCategories, InventoryRail } from "./DetailCatalogControls";
 import { loadJson, saveJson } from "../store";
 import type { RequestFinish } from "./FinishDialog";
@@ -237,6 +238,49 @@ interface DetailLayout {
 
 const editableFieldGroups = ["publication", "basic", "history"];
 const defaultSectionOrder = ["basic", "publication", "tags", "history", "readingAxis", "authorWorks", "review"];
+
+function fitTitleFont(width: number, min: number, max: number, measure: (fontSize: number) => number): number {
+  if (!Number.isFinite(width) || width <= 0 || measure(max) <= width) return max;
+  if (measure(min) > width) return min;
+  let low = min;
+  let high = max;
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (measure(middle) <= width) low = middle;
+    else high = middle - 1;
+  }
+  return low;
+}
+
+function DetailTitle({ title }: { title: string }) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  const [size, setSize] = useState(28);
+  useLayoutEffect(() => {
+    const element = heading.current;
+    const context = document.createElement("canvas").getContext("2d");
+    if (!element || !context) return;
+    let active = true;
+    const fit = () => {
+      if (!active) return;
+      const { fontWeight, fontFamily } = getComputedStyle(element);
+      setSize(fitTitleFont(element.clientWidth, 16, 28, (pixels) => {
+        context.font = `${fontWeight} ${pixels}px ${fontFamily}`;
+        return context.measureText(title).width;
+      }));
+    };
+    fit();
+    const resize = new ResizeObserver(fit);
+    resize.observe(element);
+    void document.fonts.ready.then(fit);
+    document.fonts.addEventListener("loadingdone", fit);
+    return () => {
+      active = false;
+      resize.disconnect();
+      document.fonts.removeEventListener("loadingdone", fit);
+    };
+  }, [title]);
+  return <h3 ref={heading} style={{ fontSize: size }}>{title}</h3>;
+}
 
 function Body({
   data,
@@ -925,7 +969,6 @@ function Body({
 
   const returnHere = (author = returnView?.author || b.authors[0] || ""): DetailReturnView =>
     ({ author, historyOpen, scrollTop: scrollBody.current?.scrollTop ?? 0 });
-  const reading = b.isReading ? b.rereading ? "重读中" : "在读" : b.isRead ? "已读" : b.wishDay != null ? "想读" : "未读";
   const removing = pendingTags.get(b.id)?.names ?? new Set<string>();
   const fieldGroup = (group: string) => {
     const list = order.filter((key) => sectionOf(key) === group && (key !== "series-original" || b.seriesId));
@@ -1239,16 +1282,22 @@ function Body({
             setCoverMenu({ x: event.clientX, y: event.clientY });
           }}>
             <CatalogCover book={b} variant={appearance.placeholder} className="dc" onZoom={b.cover ? () => setCoverOpen(true) : undefined} onTone={coverTone.onTone} />
+            <CoverReadingBadge book={b} />
           </div>
           <div className="catalog-summary">
-            <h3>{gradeIcon(b.reviewGrade)} {b.title}</h3>
-            <p>{b.authors.join("、")}</p>
-            <p>{[b.country, b.publishYear, b.seriesIndex != null ? "卷 " + b.seriesIndex : ""].filter(Boolean).join(" · ")}</p>
-            <p>{reading}{b.rating != null && b.rating > 0 ? " · ★ " + b.rating.toFixed(1) : ""}</p>
+            <div className="catalog-summary-info">
+              <DetailTitle title={[gradeIcon(b.reviewGrade), b.title].filter(Boolean).join(" ")} />
+              {b.authors.length ? <p>{b.authors.join("、")}</p> : null}
+              {b.country || b.publishYear || b.seriesIndex != null ?
+                <p>{[b.country, b.publishYear, b.seriesIndex != null ? "卷 " + b.seriesIndex : ""].filter(Boolean).join(" · ")}</p> : null}
+              {b.rating != null && b.rating > 0 ? <p>★ {b.rating.toFixed(1)}</p> : null}
+            </div>
             {canRecordReading ? <div className="catalog-actions">
-              {readingFeatures ? <button type="button" className="mini" aria-pressed={b.wishDay != null} disabled={busy}
-                onClick={() => stage({ wishDay: b.wishDay != null ? null : localReadingDay() })}>{b.wishDay != null ? "已标想读" : "想读"}</button> : null}
-              <button type="button" className="mini catalog-read-cta" disabled={busy || (readingFeatures && !serverHistory)}
+              {readingFeatures ? <button type="button" className="mini catalog-wish-cta" aria-pressed={b.wishDay != null} disabled={busy}
+                title={b.wishDay != null ? "移出待读清单" : "加入待读清单"}
+                onClick={() => stage({ wishDay: b.wishDay != null ? null : localReadingDay() })}>{b.wishDay != null ? "待读" : "想读"}</button> : null}
+              <button type="button" className="mini catalog-read-cta" data-action={!b.isReading && b.isRead ? "reread" : undefined}
+                disabled={busy || (readingFeatures && !serverHistory)}
                 onClick={event => {
                   if (b.isReading) requestFinish(b, event.currentTarget.getBoundingClientRect(), finishReading);
                   else stageStartReading(localReadingDay());

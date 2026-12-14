@@ -599,7 +599,7 @@ try {
   await until("Want-to-read was not saved by the recommendations dialog", () => has(".reading-suggestion", "已标想读"));
   await click("查看详情", ".reading-dialog");
   await until("Suggested book details did not open", () => has(".drawer.on .catalog-summary h3", suggestion));
-  assert.ok(await has(".drawer.on .catalog-actions", "已标想读"));
+  assert.ok(await has(".drawer.on .catalog-actions", "待读"));
   await click("关闭", ".drawer.on");
   await until("Recommendations did not reopen at the same suggestion", () => has(".reading-dialog[open] .reading-suggestion h4", suggestion));
   assert.ok(await has(".reading-suggestion", "已标想读"));
