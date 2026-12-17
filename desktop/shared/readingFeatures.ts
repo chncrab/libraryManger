@@ -14,6 +14,13 @@ export interface ReadingAttempt {
 
 export type ReadingAttemptInput = Pick<ReadingAttempt, "state" | "start" | "end" | "rating" | "note" | "revision">;
 
+export type StagedReadingOp =
+  | { kind: "start"; tempId: number; day: string }
+  | { kind: "save"; targetId: number; patch: Omit<ReadingAttemptInput, "revision"> }
+  | { kind: "delete"; targetId: number };
+
+export type ReadingVersion = Pick<ReadingAttempt, "id" | "revision">;
+
 export interface AuthorBook {
   seriesId?: number | null;
   reading?: boolean;
@@ -61,24 +68,4 @@ export function isReadingDay(value: string): boolean {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const date = new Date(value + "T00:00:00Z");
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
-}
-
-export function historyAxis(rows: readonly ReadingAttempt[], today: string) {
-  const spans = rows.flatMap((row) => {
-    const start = isReadingDay(row.start) ? row.start : "";
-    const end = isReadingDay(row.end) ? row.end : "";
-    if (!start && !end) return [];
-    const from = start || end;
-    const to = end || (row.state === "reading" && today > from && isReadingDay(today) ? today : from);
-    return [{ row, from: from < to ? from : to, to: from < to ? to : from }];
-  });
-  if (!spans.length) return null;
-  const first = spans.reduce((min, span) => span.from < min ? span.from : min, spans[0].from);
-  const last = spans.reduce((max, span) => span.to > max ? span.to : max, spans[0].to);
-  const startMs = Date.parse(first);
-  const rangeMs = Date.parse(last) - startMs;
-  const percent = (day: string) => rangeMs ? (Date.parse(day) - startMs) * 100 / rangeMs : 50;
-  return { first, last, marks: spans.map(({ row, from, to }) => ({
-    row, from, to, left: percent(from), width: percent(to) - percent(from)
-  })) };
 }

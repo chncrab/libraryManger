@@ -1,0 +1,61 @@
+.sheet-manage { position: fixed; inset: 0; z-index: 105; }
+.sheet-options { margin-left: auto; display: flex; gap: 4px; }
+.sheet-options input { width: 57px; background: var(--bg2); border: 1px solid var(--line); color: var(--fg); border-radius: 4px; }
+.sheet-options button[aria-pressed=true] { background: var(--acc-soft); color: var(--acc); }
+.table .sheet-gutter, .series-completion-table .sheet-gutter {
+  position: sticky;
+  left: 0;
+  padding-inline: 3px;
+  text-align: center;
+  z-index: 1;
+}
+.table .sheet-gutter input { vertical-align: middle; accent-color: var(--acc); }
+:is(.table,.series-completion-table) td:is(.sheet-gutter,[style*="sticky"]) {
+  background: var(--bg);
+  z-index: 1;
+  border-right: 1px solid var(--line);
+}
+:is(.table,.series-completion-table) th:is(.sheet-gutter,[style*="sticky"]) { z-index: 4; }
+:is(.table,.series-completion-table) td[data-sheet] { outline: none; }
+:is(.table,.series-completion-table) td[data-selected] { box-shadow: inset 0 0 0 1px var(--acc); }
+.sheet-mask {
+  position: fixed;
+  inset: 0;
+  background: #0005;
+  z-index: 110;
+  display: grid;
+  place-items: center;
+}
+.sheet-preview {
+  display: flex;
+  flex-direction: column;
+  width: min(880px, 90vw);
+  max-height: 82vh;
+  background: var(--bg2);
+  color: var(--fg);
+  font-size: 13px;
+  padding: 18px;
+  border-radius: 12px;
+  gap: 12px;
+  box-shadow: 0 12px 42px #0003;
+}
+.sheet-preview :is(header,footer) { display: flex; gap: 12px; align-items: center; }
+.sheet-preview header strong { font-size: 15px; margin-right: auto; }
+.sheet-preview footer span { margin-right: auto; }
+.sheet-data { overflow: auto; }
+.sheet-data table { width: 100%; border-spacing: 0; }
+.sheet-data :is(td,th) { padding: 4px 8px; text-align: left; white-space: nowrap; border-bottom: 1px solid var(--line); }
+.sheet-data th { position: sticky; top: 0; background: var(--bg3); }
+.sheet-data textarea {
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 5px;
+  resize: vertical;
+  min-width: 120px;
+  width: 100%;
+}
+.sheet-data textarea[aria-invalid=true] { border-color: #d87a53; }
+.sheet-data small { display: block; color: var(--fg3); }
+.sheet-preview [role=alert] { color: #d26c47; }

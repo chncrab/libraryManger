@@ -5,7 +5,11 @@ import { isSameSeriesVolume, type NewBookInput, type NewBookOptions, type NewBoo
 import { BOOK_AI_GROUPS, type BookAiCandidate, type BookAiSource } from "../../shared/bookAi";
 import type { BookRow, CatNode, FieldDef } from "../../shared/types";
 import { draftValuesOf, FieldEditor, patchOf } from "./FieldRenderer";
-import ColumnResizeHandle, { useColumnWidths } from "./ColumnResizeHandle";
+import ColumnResizeHandle from "./ColumnResizeHandle";
+import { ColumnPanel } from "./ToolPanels";
+import { fitColumn, seriesSheet, useFrozenColumns, useSheetLayout } from "./sheetLayout";
+import { useSheet } from "./useSheet";
+import BookAiDialog from "./BookAiDialog";
 import BookAiOutput, { useBookAiOutput } from "./BookAiOutput";
 
 type Row = { id: string; include: boolean; volume: SeriesVolume; sources?: BookAiSource[]; inferredVolume?: boolean };
@@ -37,15 +41,36 @@ export default function SeriesCompletionDialog({ initialSeriesId, fields, cats, 
   const [error, setError] = useState("");
   const job = useRef<string>();
   const stream = useBookAiOutput();
-  const { widthFor, resize } = useColumnWidths("seriesCompletionColumnWidths");
+  const [inspectAi, setInspectAi] = useState(false);
+  const [manage, setManage] = useState(false);
   const choice = series?.find(({ id }) => id === selected);
   const shown = series?.filter(({ name }) => name.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase())) ?? [];
   const checked = rows.filter((row) => row.include && hasDraft(row));
   const visible = fields.filter((field) => !field.deletedAt && !inheritedFields.has(field.patchKey) && !inheritedLabels.test(field.label));
-  const columns = [...visible.filter(({ key }) => key === "index"), ...visible.filter(({ key }) => key === "title"),
-    ...visible.filter(({ key }) => key !== "index" && key !== "title")].map((field) => ({
-    field, width: widthFor(field.key, field.width || 140)
-  }));
+  const available = [...visible.filter(({ key }) => key === "index"), ...visible.filter(({ key }) => key === "title"),
+    ...visible.filter(({ key }) => key !== "index" && key !== "title")];
+  const { columns, layout, resize, move } = useSheetLayout(seriesSheet, available, []);
+  const sheet = useSheet({
+    existingTitles: members?.map(book => book.title),
+    ids: rows.map(row => row.id), fields: columns.map(c => c.field), canAdd: true, limit: 100,
+    disabled: busy || saving, categories: cats.map(c => c.name),
+    editable: f => f.builtin !== 3 && f.type !== "image" && canEditField(f),
+    target: i => ({ id: rows[i]?.id, title: rows[i]?.volume.title || "" }),
+    text: ({ row, col }) => draftValuesOf(columns[col].field, rows[row].volume).join("、"),
+    submit: async items => {
+      for (const { target, patch } of items) {
+        let id = target.id;
+        if (!id) {
+          const row = newRow();
+          updateRows(previous => [...previous, row]);
+          id = row.id;
+        }
+        patchVolume(id, patch);
+      }
+      return items.map(() => "");
+    }
+  });
+  const frozen = useFrozenColumns(sheet.table, columns, layout.frozen, 44, !!selected);
 
   function updateRows(update: (previous: Row[]) => Row[]) {
     liveRows.current = update(liveRows.current);
@@ -193,7 +218,7 @@ export default function SeriesCompletionDialog({ initialSeriesId, fields, cats, 
     <div className="mask on" onClick={() => { if (!saving) onClose(); }} />
     <section ref={panel} className="cadmin vp series-completion" role="dialog" aria-modal="true" aria-label="批量补全系列"
       onKeyDown={(event) => {
-        if (event.key === "Escape" && !event.nativeEvent.isComposing && !saving) {
+        if (event.key === "Escape" && !event.nativeEvent.isComposing && !saving && !inspectAi) {
           event.stopPropagation();
           onClose();
         }
@@ -218,27 +243,36 @@ export default function SeriesCompletionDialog({ initialSeriesId, fields, cats, 
         <div className="settings-actions series-completion-toolbar">
           <button className="mini primary" type="button" disabled={!choice || !members || busy || saving} onClick={() => void fill()}>AI 补全</button>
           {busy ? <button className="mini" type="button" onClick={() => { cancelJob(); setBusy(false); setNotice("已取消查询"); }}>取消查询</button> : null}
+          <button className="mini" type="button" disabled={!busy && !stream.meta && !stream.output} onClick={() => setInspectAi(true)}>查看输入与 Skill</button>
           <button className="mini" type="button" disabled={!members || saving || rows.length >= 100}
             onClick={() => updateRows((items) => [...items, newRow()])}>新增行</button>
+          <button className="mini" type="button" onClick={() => setManage(true)}>管理列</button>
         </div>
         {notice ? <p role="status">{notice}</p> : null}
         <BookAiOutput output={stream.output} />
         {selected ? <fieldset className="detail-fields" disabled={saving}><div className="series-completion-grid">
-          <table className="series-completion-table" style={{ width: 188 + columns.reduce((total, column) => total + column.width, 0) }}>
+          <table {...sheet.handlers} ref={sheet.table} className="series-completion-table" style={{ width: 188 + columns.reduce((total, column) => total + column.width, 0) }}>
             <colgroup><col style={{ width: 44 }} />
               {columns.map(({ field, width }) => <col key={field.key} style={{ width }} />)}
               <col style={{ width: 70 }} /><col style={{ width: 74 }} />
             </colgroup>
-            <thead><tr><th>添加</th>
-              {columns.map(({ field, width }) => <th key={field.key}>{field.label}
+            <thead><tr><th className="sheet-gutter">添加</th>
+              {columns.map(({ field, width }) => <th key={field.key} style={frozen(field.key)}
+                draggable onDragStart={event => event.dataTransfer.setData("text/field", field.key)}
+                onDragOver={event => event.preventDefault()}
+                onDrop={event => { event.preventDefault(); move(event.dataTransfer.getData("text/field"), field.key); }}
+                onDoubleClick={event => {
+                  if ((event.target as Element).closest(".col-resize")) resize(field.key, fitColumn(sheet.table.current!, event.currentTarget.cellIndex), true);
+                }}>{field.label}
                 <ColumnResizeHandle label={field.label} width={width} onResize={(next, persist) => resize(field.key, next, persist)} />
               </th>)}
               <th>来源</th><th>操作</th>
             </tr></thead>
             <tbody>{rows.map((row) => <tr key={row.id}>
-              <td><input type="checkbox" aria-label="添加此卷" checked={row.include}
+              <td className="sheet-gutter"><input type="checkbox" aria-label="添加此卷" checked={row.include}
                 onChange={(event) => patchRow(row.id, (current) => ({ ...current, include: event.target.checked }))} /></td>
-              {columns.map(({ field }) => <td key={field.key} className="ctl">{cell(row, field)}</td>)}
+              {columns.map(({ field }, col) => <td key={field.key} className="ctl" data-sheet={col} tabIndex={-1}
+                style={frozen(field.key)}>{cell(row, field)}</td>)}
               <td>{[...new Set(row.sources?.map(({ url }) => url))].map((url, index) =>
                 <a key={url} href={url} target="_blank" rel="noreferrer">资料 {index + 1}</a>)}</td>
               <td><button className="mini" type="button" onClick={() => updateRows((items) =>
@@ -254,5 +288,23 @@ export default function SeriesCompletionDialog({ initialSeriesId, fields, cats, 
           onClick={() => void save()}>{saving ? "正在添加…" : "确定添加 " + checked.length + " 卷"}</button>
       </footer>
     </section>
+    {sheet.dialog}
+    {manage && <div className="sheet-manage"><ColumnPanel fields={available} hidden={[]} viewId={seriesSheet}
+      onChange={() => {}} onClose={() => setManage(false)} pos={{ x: Math.max(8, innerWidth / 2 - 175), y: 86 }} /></div>}
+    <BookAiDialog
+      open={inspectAi}
+      onClose={() => setInspectAi(false)}
+      title={choice?.name || ""}
+      author={members?.[0]?.authors.join("、") || ""}
+      categoriesCount={knownCategories.length}
+      seriesSummary={choice ? `${choice.name}（已入库 ${members?.length ?? 0} 卷）` : undefined}
+      running={busy}
+      message={error || notice}
+      meta={stream.meta}
+      tools={stream.tools}
+      output={stream.output}
+      round={stream.round}
+      onCancel={() => { cancelJob(); setBusy(false); setNotice("已取消查询"); }}
+    />
   </>, document.body);
 }

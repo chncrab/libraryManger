@@ -1,7 +1,8 @@
 import {
   BOOK_AI_GROUPS, BOOK_AI_TEXT_FIELDS,
-  type BookAiCandidate, type BookAiCategory, type BookAiSource
+  type BookAiCandidate, type BookAiCategory, type BookAiEdition, type BookAiSource
 } from "../../shared/bookAi";
+import { normalizeIsbn } from "../../shared/isbnCore";
 import { normalizePublicationDate } from "../../shared/publicationDate";
 
 export function object(value: unknown): Record<string, unknown> | undefined {
@@ -31,7 +32,9 @@ export function bookAiCategories(value: unknown): BookAiCategory[] {
   });
 }
 
-const SOURCE_FIELDS = new Set<string>(["title", "authors", ...BOOK_AI_TEXT_FIELDS, "seriesIndex", "categories"]);
+const SOURCE_FIELDS = new Set<string>([
+  "title", "authors", ...BOOK_AI_TEXT_FIELDS, "seriesIndex", "firstEditionIsbn", "edition", "categories"
+]);
 
 export class BookAiFormatError extends Error {}
 
@@ -63,8 +66,36 @@ export function parseBookAiReply(content: string, links: ReadonlySet<string>, se
     const candidate: BookAiCandidate = { title, authors, categories: [], sources, note: smallText(entry.note, 500) || undefined };
     for (const field of BOOK_AI_TEXT_FIELDS) {
       const value = smallText(entry[field]);
-      const normalized = field === "publishDate" ? normalizePublicationDate(value) : value;
-      if (known.has(field) && normalized) candidate[field] = normalized;
+      if (!known.has(field) || !value) continue;
+      if (field === "publishDate") {
+        const normalized = normalizePublicationDate(value);
+        if (normalized) candidate.publishDate = normalized;
+      } else if (field === "mediaType") {
+        if (value === "小说" || value === "漫画") candidate.mediaType = value;
+      } else {
+        candidate[field] = value;
+      }
+    }
+    if (known.has("firstEditionIsbn")) {
+      const normalized = normalizeIsbn(smallText(entry.firstEditionIsbn, 60));
+      if (normalized) candidate.firstEditionIsbn = normalized;
+    }
+    const rawEdition = object(entry.edition);
+    if (known.has("edition") && rawEdition) {
+      const name = smallText(rawEdition.name, 120);
+      const publisher = smallText(rawEdition.publisher, 200);
+      const boxSet = smallText(rawEdition.boxSet, 200);
+      const rawDate = smallText(rawEdition.publishDate, 40);
+      const publishDate = normalizePublicationDate(rawDate) || rawDate;
+      const isbn = normalizeIsbn(smallText(rawEdition.isbn, 60)) || undefined;
+      const edition: BookAiEdition = {
+        ...(name ? { name } : {}),
+        ...(publishDate ? { publishDate } : {}),
+        ...(publisher ? { publisher } : {}),
+        ...(isbn ? { isbn } : {}),
+        ...(boxSet ? { boxSet } : {})
+      };
+      if (Object.keys(edition).length) candidate.edition = edition;
     }
     if ((series || candidate.seriesName || candidate.seriesOriginal) && known.has("seriesIndex") &&
         typeof entry.seriesIndex === "number" && Number.isFinite(entry.seriesIndex) &&

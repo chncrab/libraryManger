@@ -8,12 +8,14 @@ import { listBooks, getBook, facets, seriesAvg, suggestBookField, bookCountries 
 import { updateBook, deleteBook, restoreBook, copyBook, copyBooks, setRead, setRating, newBookOptions, createBooks, createDraftBook } from "./editService";
 import { categoryTree, createCategory, renameCategory, setCategoryColor, setCategoryParent, removeCategory, moveCategory, saveCategoryDraft } from "./categoryService";
 import { listReviews, counts } from "./reviewService";
+import { prepareFinishedReview } from "./finishedReview";
 import { listSeries, renameSeries, seriesBooks } from "./seriesService";
 import { readReviewFile, reviewFileVersion, reconcileReviewFiles } from "./reviewFiles";
 import { getIndexedReview, readIndexedReview, createFileReview, updateFileReview, moveFileReview, deleteFileReview, refreshLinkedReviewFront } from "./reviewFileEdits";
 import { bulkEditReviewFiles } from "./reviewFileTools";
 import { readTimeline, readStats } from "./readService";
 import { readingFeatureCommands } from "./readingFeatures";
+import { activityCommands } from "./activity";
 import { listFields, createField, updateField, changeFieldType, removeField, restoreField, moveField, addFieldOption, renameFieldOption, removeFieldOption } from "./fieldService";
 import { resetCover } from "./coverService";
 import { getSetting, setSetting } from "./settingsService";
@@ -21,8 +23,10 @@ import { readViews, saveViews, updateViewCategories } from "./viewService";
 import { attachedReview, searchReviewText } from "./libraryReads";
 import type { ReviewRuntime } from "./reviewRuntime";
 import { survey, type LibraryPaths } from "./libraryService";
+import { isbnMatches, legacyIsbns } from "./isbnStorage";
 
-export function libraryCommands({ D, paths, reviewRuntime, flushReviews, notify, readingAccount }: {
+export function libraryCommands({ D, paths, reviewRuntime, flushReviews, notify, readingAccount, activityGrants }: {
+  activityGrants?: Parameters<typeof activityCommands>[3];
   D: () => DB;
   paths: () => LibraryPaths | null;
   reviewRuntime: ReviewRuntime;
@@ -38,16 +42,20 @@ export function libraryCommands({ D, paths, reviewRuntime, flushReviews, notify,
   const mdLenCache = new Map<string, number>();
   const mdLenKey = (dir: string, name: string, version: string) => dir + "\u0000" + name + "\u0000" + version;
 
-  return {
+  const commands = {
     ...readingFeatureCommands(D, readingAccount),
     "books:list": (q: BookQuery) => listBooks(D(), q || {}),
+    "books:isbnMatches": (isbns: string[], id: string) => isbnMatches(D(), isbns, id),
+    "books:legacyIsbns": (id: string) => typeof id === "string" ? legacyIsbns(D(), id) : [],
     "books:fieldSuggestions": (q: BookQuery, field: string, prefix: string, seriesMode: boolean) => suggestBookField(D(), q || {}, field, prefix, seriesMode === true),
     "books:get": (id: string) => {
-      const book = getBook(D(), id);
+      const db = D();
+      if (!db.prepare("SELECT 1 FROM books WHERE id=? AND deleted_at IS NULL").get(id)) return null;
+      const book = getBook(db, id);
       if (!book) return null;
       let review = null;
       try {
-        review = attachedReview(D(), reviewDir(), { bookId: id });
+        review = attachedReview(db, reviewDir(), { bookId: id });
       } catch (e) {
         console.error("[review] 读书评失败", e);
         review = null;
@@ -216,6 +224,21 @@ export function libraryCommands({ D, paths, reviewRuntime, flushReviews, notify,
     "fields:addOption": (fieldId: number, name: string) => addFieldOption(D(), fieldId, name),
     "fields:renameOption": (id: number, name: string) => renameFieldOption(D(), id, name),
     "fields:removeOption": (id: number) => removeFieldOption(D(), id),
+    "reviews:finish": async (bookId: string, entryId: number, day: string,
+      options: { reread: boolean; selected?: { fileName: string; version: string } }) => {
+      if (!options || typeof options.reread !== "boolean") return { ok: false, msg: "书评选项无效" };
+      const db = D();
+      const flushed = await flushReviews("finish");
+      if (!flushed.ok || db !== D()) return { ok: false, msg: flushed.msg || "请先确认当前书库及书评保存状态" };
+      try {
+        const result = prepareFinishedReview(db, reviewDir(), reviewRecoveryDir(), readingAccount ?? "local",
+          bookId, entryId, day, options.reread, options.selected);
+        if (result.ok) announceReviewsChanged();
+        return result;
+      } catch (error) {
+        return err(error);
+      }
+    },
     "reviews:create": (p: ReviewInput) => {
       try {
         const r = createFileReview(D(), reviewDir(), p || {});
@@ -411,6 +434,7 @@ export function libraryCommands({ D, paths, reviewRuntime, flushReviews, notify,
       };
     }
   };
+  return { ...commands, ...activityCommands(D, readingAccount ?? "local", commands["books:update"], activityGrants) };
 }
 
 export type LibraryCommands = ReturnType<typeof libraryCommands>;

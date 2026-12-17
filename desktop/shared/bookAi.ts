@@ -1,19 +1,62 @@
 import type { SeriesVolume } from "./bookCreation";
 
-export const BOOK_AI_GROUPS = ["地区", "题材", "细分题材"] as const;
+export const BOOK_AI_GROUPS = ["地区", "题材", "细分题材", "标签"] as const;
 export type BookAiGroup = typeof BOOK_AI_GROUPS[number];
 export type BookAiCategory = { group: BookAiGroup; name: string };
 export type BookAiSource = { field: string; url: string; note?: string };
-export type BookAiOutputEvent = { type: "start" } | { type: "text" | "final"; text: string };
+export type BookAiTraceTool = { name: string; description: string };
+export type BookAiMetaEvent = {
+  type: "meta";
+  model: string;
+  baseUrl: string;
+  query: string;
+  prompt: string;
+  systemMessage: string;
+  userMessage: string;
+  tools: BookAiTraceTool[];
+};
+export type BookAiToolEvent = {
+  type: "tool";
+  phase: "call" | "result" | "fallback";
+  name: string;
+  args?: string;
+  summary?: string;
+  urls?: string[];
+  error?: string;
+};
+export type BookAiOutputEvent =
+  | { type: "start" }
+  | { type: "text" | "final"; text: string }
+  | BookAiMetaEvent
+  | BookAiToolEvent;
 
 export const BOOK_AI_TEXT_FIELDS = [
-  "originalTitle", "subtitle", "originalSubtitle", "seriesName", "seriesOriginal", "country", "publishDate"
+  "originalTitle",
+  "subtitle",
+  "originalSubtitle",
+  "mediaType",
+  "seriesName",
+  "seriesOriginal",
+  "country",
+  "publishDate",
+  "firstEditionPublisher"
 ] as const;
+
+export type BookAiEdition = {
+  name?: string;
+  publishDate?: string;
+  publisher?: string;
+  isbn?: string;
+  boxSet?: string;
+};
+
 export type BookAiCandidate = Partial<Record<typeof BOOK_AI_TEXT_FIELDS[number], string>> & {
   title: string;
   authors: string[];
   seriesIndex?: number;
   inferredVolume?: boolean;
+  firstEditionIsbn?: string;
+  edition?: BookAiEdition;
   categories: BookAiCategory[];
   sources: BookAiSource[];
   note?: string;
@@ -31,10 +74,18 @@ export type BookAiSettings = {
 };
 export type BookAiPublicSettings = BookAiSettings & { hasKey: boolean };
 export type BookAiResult<T> = { ok: true; value: T } | { ok: false; message: string };
+export type BookAiToolsOverride = {
+  wiki?: boolean;
+  doubanIsbn?: boolean;
+  customTools?: string[];
+};
 export type BookAiRequest = {
   id: string;
   title: string;
   author: string;
+  firstEditionIsbn?: string;
+  editionIsbn?: string;
+  toolsOverride?: BookAiToolsOverride;
   categories: BookAiCategory[];
   series?: { originalName: string; members: SeriesVolume[] };
 };
@@ -49,12 +100,23 @@ export interface BookAiApi {
 
 export const BOOK_AI_PUBLICATION_DATE_RULE = "如果只查到年月，出版日填当月 1 日。如果只查到年份，出版日填当年 1 月 1 日。";
 
-export const DEFAULT_BOOK_AI_PROMPT = `你是藏书库的书目编目助手。根据书名和可选作者确认作品和卷册。作者未提供时从来源补全。同名作品或卷册不明确时列出候选并说明区别。
+export const DEFAULT_BOOK_AI_PROMPT = `你是藏书库的书目编目助手。根据用户提供的书名、可选作者、可选原版/初版 ISBN 与可选藏书 ISBN，核验作品归属、初版书目资料、当前藏本版本信息与分类标签。同名作品或卷册不明确时列出候选并说明区别。
 
-查证作者、原作名、国籍、最早出版日期及分类。副标题、原作副标题、系列名、系列原名和卷号均为可选，逐项确认有依据才补充。原作名和原作副标题保留原文，国籍按作者公开可核验的国籍填写，地区分类按作品归属选择。
+【检索策略】
+1. 若输入提供了「藏书 ISBN」（editionIsbn）且工具列表包含 douban_isbn_lookup，优先调用 douban_isbn_lookup 通过豆瓣 ISBN 直达页面（https://book.douban.com/isbn/{isbn}/）抓取该藏本的中文/译本详情，获取书名、副标题、原作名、作者、译者、藏本出版社/出品方、藏本出版日期、丛书/套装（boxSet）、装帧及豆瓣标签等信息。
+2. 原作与初版核验：日本作品优先检索日文维基百科（wiki_search / wiki_read）与日本初版书目，中文作品优先检索中文资料与初版信息，其他外语作品优先检索英文维基百科与原出版方。若输入提供了「原版 ISBN」（firstEditionIsbn），结合该号码检索并核对初版出版社、初版 ISBN 与原语种最早首次出版日期。区分连载、译本/再版与原版单行本，严禁将藏本（译本或再版）的出版日期与出版社混写入初版字段。
 
-日本作品优先查日文维基百科和日本出版社，中文作品优先查中文网页和出版社，其他外语作品优先查英文维基百科和原出版方。填写当前作品或当前卷原语种最早可核实的出版日期。区分连载与单行本，按当前条目形式选择首次出版。${BOOK_AI_PUBLICATION_DATE_RULE}译本和再版日期仅供对照。
+【字段填写规范】
+- 基本信息：title（书名）、subtitle（副标题）、originalTitle（原作名，保留原文）、originalSubtitle（原作副标题，保留原文）、authors（作者姓名数组，作者未提供时从可靠来源补全）、mediaType（媒介，仅填「小说」或「漫画」）。
+- 出版与系列：seriesName（系列名）、seriesOriginal（系列原名）、seriesIndex（卷号，优先使用明确编号；仅在完整核实同一正传各卷出版顺序时从第 1 卷顺推并标记 inferredVolume=true，不确定留空）、country（作者公开可核验的真实国籍）、publishDate（原语种最早可核实的首发/初版出版日期，${BOOK_AI_PUBLICATION_DATE_RULE}）、firstEditionPublisher（初版出版社）、firstEditionIsbn（原版/初版 ISBN，规范为 10 或 13 位纯号码）。
+- 库存藏本（edition 对象）：仅在能核实具体藏本（例如查得藏书 ISBN 对应版本）时填写：publisher（藏本出版社）、publishDate（藏本出版日期，同样遵守年月补 1 日规则）、isbn（藏书 ISBN）、boxSet（丛书/套装名，如有）及可选 name（如「简体版」「台版」「精装版」等简短版本标识）。
 
-卷号优先使用明确记载。没有明确编号且能核实同一套正传各卷原版出版顺序时，按出版时间从第 1 卷顺推，注明为推定。资料不全或无法确认位置时留空。
+【分类与标签（categories）】
+优先从用户传入的 knownCategories 中匹配已有名称与对应分组：
+- 「地区」（必选 0～1 个，例如：日本、中国、欧美）
+- 「题材」（0～2 个，例如：推理、悬疑、科幻、奇幻、轻小说、网络文学、恋爱、爱情、历史、经典、武侠、私小说、童话）
+- 「标签」或「细分题材」（按 knownCategories 中实际存在的分组名填写 0～2 个，例如：校园、体育、喜剧、励志、职场、家庭、青春、恐怖、摇滚、科普、画集、官能）
+可结合作品主题与豆瓣标签准确挑选；仅当库内确无合适标签时给出少量新建议供用户勾选确认，无法确认地区时可留空。
 
-选 1 个地区、0～2 个体裁、0～2 个标签，优先复用现有分类。没有合适的分类时可给出新建议供确认，无法确认地区可留空。事实字段附可核验的来源链接，区分记载和推定。缺少资料或来源冲突时留空，列出待核对事项。`;
+【来源与待核对】
+所有事实字段均须在 sources 中附本次检索工具实际返回的可核验 HTTPS 链接，区分直接记载与推定。缺少资料或来源冲突的字段留空，并在 note 中注明译者、版本差异或待核对事项。`;

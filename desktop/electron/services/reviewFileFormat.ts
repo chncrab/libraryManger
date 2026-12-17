@@ -223,6 +223,10 @@ function headerMatch(db: DB, fields: Record<string, string>): ReviewMatch | null
   let series: Row | null = null;
 
   if (bookVal) {
+    if (fields["书籍ID"] && !seriesVal) {
+      const [bound] = allRows(db, "SELECT id,title FROM books WHERE id=? AND deleted_at IS NULL", fields["书籍ID"]);
+      if (bound && S(bound.title) === bookVal) return mkBook(bound, 3);
+    }
     /* 显式作者优先；没有时退回旧格式「作者-《题名》」里推断的作者 */
     const author = explicitAuthor || S(splitLegacyReviewLabel(bookVal)?.author);
     for (const title of titleCandidates(bookVal)) {

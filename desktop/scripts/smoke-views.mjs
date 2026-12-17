@@ -534,6 +534,121 @@ fs.watchFile(closeRequest, { interval: 100, persistent: false }, (stat) => {
     check("「全部」表格含所有媒介", allTitles.includes("银河英雄传说 1 黎明篇") && allTitles.includes("苍蓝钢铁 1"));
     check("「全部」工具栏计数一致", (await totalText()).includes("共 11 本"), await totalText());
 
+    await run(() => document.querySelector('.table td[data-col="title"]').click());
+    await until("点击可编辑书名", () => query('.active-cell[data-col="title"] input'));
+    await run(() => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true })));
+    await until("Tab 进入下一可编辑列", () => query('.active-cell[data-col="subtitle"] input'));
+    await run(() => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+    await until("Esc 取消单元格编辑", async () => !(await query(".table .active-cell")));
+    const pasteSheet = (key, text) => run((field, tsv) => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/plain", tsv);
+      document.querySelector('.table td[data-col="' + field + '"]').dispatchEvent(
+        new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+    }, key, text);
+    await pasteSheet("publishDate", "2026-02-30\r\n2026-02-28");
+    await until("粘贴预览标出错误日期", () => query('.sheet-preview [aria-invalid="true"]'));
+    await run(() => document.querySelector(".sheet-preview footer button").click());
+    await pasteSheet("title", Array.from({ length: 50 }, (_, i) =>
+      "测试标题" + i + '\t"带有""引号""\n换行"\t').join("\r\n"));
+    await until("五十行 Excel 预览保留空白、引号与单元格内换行", () => run(() => {
+      const rows = document.querySelectorAll(".sheet-preview tbody tr");
+      if (rows.length !== 50) return false;
+      const values = [...rows[49].querySelectorAll("textarea")].map(el => el.value);
+      return values.length === 3 && values[1] === '带有"引号"\n换行' && values[2] === "";
+    }));
+    await run(() => document.querySelector(".sheet-preview footer button").click());
+    await pasteSheet("originalSubtitle", "草稿甲\r\n草稿乙");
+    await until("批量预览两行", async () => (await count(".sheet-preview tbody tr")) === 2);
+    await run(() => document.querySelector(".sheet-preview .primary").click());
+    await until("合并两行修改", () => run(() => document.querySelector(".sheet-preview footer button")?.textContent === "完成"));
+    await run(() => document.querySelector(".sheet-preview footer button").click());
+    await until("仅修改目标字段", () => run(() => [...document.querySelectorAll('.table td[data-col="originalSubtitle"]')]
+      .filter(el => /^草稿[甲乙]$/.test(el.textContent)).length === 2));
+    const openActivity = async label => {
+      await run(() => document.querySelector(".nas-more-trigger").click());
+      await until("打开更多菜单", () => query(".nas-account-panel"));
+      await run(name => [...document.querySelectorAll(".nas-account-panel button")]
+        .find(button => button.textContent.startsWith(name)).click(), label);
+      await until(label, () => query(".activity-panel"));
+    };
+    await openActivity("操作历史");
+    await until("两条变更合为同一批次", () => run(() => document.querySelector(".activity-panel main")?.textContent.includes("批量编辑 · 2 本")));
+    const replayBatch = async (action, expected) => {
+      await run(name => [...document.querySelectorAll(".activity-panel main button")].find(button => button.textContent === name).click(), action);
+      await until(action + "整批", () => run(n => [...document.querySelectorAll('.table td[data-col="originalSubtitle"]')]
+        .filter(el => /^草稿[甲乙]$/.test(el.textContent)).length === n &&
+        !!document.querySelector(".activity-panel main button:enabled"), expected));
+    };
+    await replayBatch("撤销", 0);
+    await replayBatch("重做", 2);
+    await run(() => document.querySelector(".activity-panel header button").click());
+    await openActivity("最近访问");
+    await run(() => document.querySelector(".activity-panel nav button:nth-child(2)").click());
+    await until("批量保存进入最近修改", async () => (await count(".activity-panel .activity-link")) === 2);
+    await run(() => document.querySelector(".activity-panel header button").click());
+
+    const moreOperation = async label => {
+      await run(() => document.querySelector(".nas-more-trigger").click());
+      await until("打开更多操作入口", () => run(() => {
+        const button = [...document.querySelectorAll(".nas-account-panel button")].find(item => item.textContent.includes("更多操作"));
+        button?.click();
+        return !!button;
+      }));
+      await until(label, () => run(name => {
+        const button = [...document.querySelectorAll(".nas-account-panel button")].find(item => item.textContent.trim() === name);
+        button?.click();
+        return !!button;
+      }, label));
+    };
+    const selectBook = title => run(name => {
+      const option = [...document.querySelectorAll(".table .sheet-gutter input")]
+        .find(item => item.getAttribute("aria-label") === "选择 " + name);
+      option?.click();
+      return !!option;
+    }, title);
+    const toolbarAction = label => run(name => {
+      const button = [...document.querySelectorAll(".toolbar-actions button")].find(item => item.textContent.trim() === name);
+      button?.click();
+    }, label);
+    check("普通表格隐藏选择列", !(await query(".table th.sheet-gutter")));
+    await moreOperation("批量编辑");
+    await until("开启后显示选择列和三项操作", () => run(() =>
+      !!document.querySelector(".table th.sheet-gutter") &&
+      ["批量拷贝", "批量删除", "关闭批量选择"].every(label => document.querySelector(".toolbar-actions").textContent.includes(label))));
+    const original = "银河英雄传说 1 黎明篇";
+    for (const number of [1, 2]) {
+      check("勾选源书 " + number, await selectBook(original));
+      check("勾选时详情侧栏不打开", !(await query(".drawer.on")));
+      check("选择列只有复选框", !(await query(".table .sheet-gutter button")));
+      await toolbarAction("批量拷贝");
+      await until("拷贝生成副本 " + number, () => run(title =>
+        [...document.querySelectorAll(".table tbody td.title")].some(item => item.textContent.trim() === title),
+      original + "副本" + number));
+    }
+    for (const number of [1, 2]) check("勾选副本 " + number, await selectBook(original + "副本" + number));
+    await toolbarAction("批量删除");
+    await until("批量删除确认", () => query(".cfm"));
+    await run(() => document.querySelector(".cfm .danger").click());
+    await until("移除两个副本", async () => (await count(BOOK_ROWS)) === 11);
+    await toolbarAction("关闭批量选择");
+    await until("关闭后隐藏选择和工具栏控件", async () =>
+      !(await query(".table th.sheet-gutter")) && !(await totalText()).includes("批量拷贝"));
+    await run(() => document.querySelector(".table tbody td.title").dispatchEvent(
+      new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 200, clientY: 160 })));
+    await until("右键批量编辑入口", () => run(() => {
+      const item = [...document.querySelectorAll(".ctx .ctx-i")].find(node => node.textContent.trim() === "批量编辑");
+      item?.click();
+      return !!item;
+    }));
+    await until("右键开启选择列", () => query(".table th.sheet-gutter"));
+    await toolbarAction("关闭批量选择");
+    await moreOperation("切换为书柜");
+    await until("通过菜单切换到书柜", () => query(".catalog-shelf .card"));
+    check("书柜展示预设已移出工具栏", !(await query(".toolbar select[aria-label='书柜展示预设']")));
+    await moreOperation("切换为表格");
+    await until("通过菜单切回表格", async () => (await count(BOOK_ROWS)) === 11);
+
     const statesCell = '.active-cell[data-col="states"]';
     await run(() => {
       const row = [...document.querySelectorAll(".table tbody tr")].find((tr) => tr.querySelector("td.title")?.textContent.includes("银河英雄传说 1"));
@@ -939,7 +1054,67 @@ fs.watchFile(closeRequest, { interval: 100, persistent: false }, (stat) => {
     await setSearch("");
     await until("验证新增前书目加载", async () => (await count(BOOK_ROWS)) === 11);
     assert(await namedButton(".toolbar", "新增书目"));
-    await until("新增书目打开统一抽屉", () => query(".new-book-drawer .book-ai-draft"));
+    await until("新增书目打开统一抽屉", () => query(".new-book-drawer.catalog-detail .book-ai-draft"));
+    check("新增书目使用统一详情侧栏区块与库存栏", await run(() => {
+      const root = document.querySelector(".new-book-drawer.catalog-detail");
+      if (!root) return false;
+      const sections = [...root.querySelectorAll(".catalog-section")].map((s) => s.getAttribute("data-section"));
+      return !!root.querySelector(".dtop .catalog-inventory") &&
+        ["basic", "publication", "inventory", "tags", "history"].every((id) => sections.includes(id));
+    }));
+    assert(await namedButton(".new-book-drawer", "AI 补全"));
+    await until("点击 AI 补全弹出详情框", () => query(".book-ai-dialog"));
+    check("AI 补全弹窗展示我的输入、Skill 与实时输出", await run(() => {
+      const dlg = document.querySelector(".book-ai-dialog");
+      const mask = document.querySelector(".book-ai-mask");
+      if (!dlg || !mask) return false;
+      const rect = dlg.getBoundingClientRect();
+      const centerHit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+      const text = dlg.textContent || "";
+      return Number(getComputedStyle(dlg).zIndex) > Number(getComputedStyle(mask).zIndex) &&
+        !!centerHit && dlg.contains(centerHit) &&
+        !!dlg.querySelector('[data-ai-section="input"]') &&
+        !!dlg.querySelector('input[aria-label="原版 ISBN"]') &&
+        !!dlg.querySelector('input[aria-label="藏书 ISBN"]') &&
+        !!dlg.querySelector('[data-ai-section="skill"]') &&
+        !!dlg.querySelector('[data-ai-section="output"]') &&
+        text.includes("我的输入") && text.includes("Skill") && text.includes("AI 实时输出");
+    }));
+    check("检索工具默认开启维基、关闭豆瓣，填入藏书 ISBN 后自动开启并支持手动切换", await run(() => {
+      const dlg = document.querySelector(".book-ai-dialog");
+      if (!dlg) return false;
+      const buttons = [...dlg.querySelectorAll(".book-ai-tool-toggle")];
+      const wikiBtn = buttons.find((b) => b.textContent?.includes("维基检索"));
+      const doubanBtn = buttons.find((b) => b.textContent?.includes("豆瓣 ISBN 检索"));
+      const editionInput = dlg.querySelector('input[aria-label="藏书 ISBN"]');
+      if (!wikiBtn || !doubanBtn || !editionInput) return false;
+      if (wikiBtn.getAttribute("aria-pressed") !== "true" || doubanBtn.getAttribute("aria-pressed") !== "false") return false;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(editionInput, "9787513358347");
+      editionInput.dispatchEvent(new Event("input", { bubbles: true }));
+      return true;
+    }));
+    await until("填写藏书 ISBN 自动打开豆瓣 ISBN 检索", () => run(() => {
+      const btn = [...document.querySelectorAll(".book-ai-dialog .book-ai-tool-toggle")]
+        .find((b) => b.textContent?.includes("豆瓣 ISBN 检索"));
+      return btn?.getAttribute("aria-pressed") === "true";
+    }));
+    assert(await run(() => {
+      const buttons = [...document.querySelectorAll(".book-ai-dialog .book-ai-tool-toggle")];
+      const wikiBtn = buttons.find((b) => b.textContent?.includes("维基检索"));
+      const doubanBtn = buttons.find((b) => b.textContent?.includes("豆瓣 ISBN 检索"));
+      if (!wikiBtn || !doubanBtn) return false;
+      wikiBtn.click();
+      doubanBtn.click();
+      return true;
+    }));
+    await until("可手动点击关闭/打开维基和豆瓣检索工具", () => run(() => {
+      const buttons = [...document.querySelectorAll(".book-ai-dialog .book-ai-tool-toggle")];
+      const wikiBtn = buttons.find((b) => b.textContent?.includes("维基检索"));
+      const doubanBtn = buttons.find((b) => b.textContent?.includes("豆瓣 ISBN 检索"));
+      return wikiBtn?.getAttribute("aria-pressed") === "false" && doubanBtn?.getAttribute("aria-pressed") === "false";
+    }));
+    assert(await namedButton(".book-ai-dialog", "关闭"));
+    await until("关闭 AI 补全弹窗后保留新增抽屉", async () => !(await query(".book-ai-dialog")) && !!(await query(".new-book-drawer")));
     assert(await namedButton(".new-book-drawer", "取消"));
     check("取消新增书目不插表格行", (await count(BOOK_ROWS)) === 11);
     assert(await namedButton(".toolbar", "新增行"));
@@ -1015,6 +1190,16 @@ fs.watchFile(closeRequest, { interval: 100, persistent: false }, (stat) => {
     await closeSettings();
     await run(() => document.querySelector('tr[data-book-id="n1"] .iconcell').click());
     await until("书目侧栏载入", () => query(".drawer.on .catalog-summary"));
+    await until("读毕用绿底白勾，重读按钮用蓝色", () => run(() => {
+      const drawer = document.querySelector(".drawer.on");
+      const badge = drawer.querySelector('.dcwrap .catalog-state-icon[data-state="read"]');
+      const action = drawer.querySelector(".catalog-read-cta");
+      return !!badge?.querySelector("path") && !badge.querySelector("circle") &&
+        getComputedStyle(badge).color === "rgb(255, 255, 255)" &&
+        getComputedStyle(badge).backgroundColor === "rgb(65, 150, 64)" &&
+        getComputedStyle(action).backgroundColor === "rgb(50, 101, 170)" &&
+        ![...drawer.querySelectorAll(".catalog-summary-info p")].some(row => row.textContent.includes("已读"));
+    }));
     const coverSample = await run(async () => {
       const image = document.querySelector(".drawer.on img.dc");
       if (!image) return { file: (await window.api.getBook("n1")).book.cover, details: document.querySelector(".drawer.on .dcwrap")?.innerText };
@@ -1027,6 +1212,116 @@ fs.watchFile(closeRequest, { interval: 100, persistent: false }, (stat) => {
       catch (error) { return { error: error.name }; }
     });
     assert.deepEqual(coverSample, [62, 113, 173, 255]);
+    const detailGeometry = await run(async () => {
+      const root = document.documentElement;
+      const key = "--catalog-detail-width";
+      const previous = root.style.getPropertyValue(key);
+      const sample = async width => {
+        root.style.setProperty(key, width + "px");
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const summary = document.querySelector(".catalog-detail .catalog-summary");
+        const heading = summary.querySelector("h3");
+        const cover = document.querySelector(".catalog-detail img.dc");
+        const coverBox = cover.getBoundingClientRect();
+        const actions = summary.querySelector(".catalog-actions").getBoundingClientRect();
+        const style = getComputedStyle(heading);
+        return {
+          size: parseFloat(style.fontSize),
+          lines: Math.round(heading.getBoundingClientRect().height / parseFloat(style.lineHeight)),
+          cover: coverBox.width,
+          border: parseFloat(getComputedStyle(cover).borderWidth),
+          bottomGap: Math.abs(actions.bottom - coverBox.bottom)
+        };
+      };
+      try { return [await sample(360), await sample(580)]; }
+      finally { root.style.setProperty(key, previous); }
+    });
+    const [narrow, wide] = detailGeometry;
+    check("详情封面加宽且无外框", narrow.cover > 125 && narrow.border === 0, JSON.stringify(narrow));
+    check("阅读按钮底边和封面对齐", narrow.bottomGap < 1 && wide.bottomGap < 1);
+    check("加宽侧栏后标题自动放大并保持单行", wide.size > narrow.size && wide.lines === 1, JSON.stringify(wide));
+    assert(await namedButton(".drawer.on", "出版与系列"));
+    await until("出版与系列展示初版出版社与初版 ISBN 且无右侧操作按钮", () => run(() =>
+      document.querySelectorAll(".isbn-field-row").length === 2 &&
+      !document.querySelector('.isbn-fields button[aria-label="复制初版 ISBN"]') &&
+      ![...document.querySelectorAll(".isbn-fields button")].some(b => b.textContent.includes("查找 ISBN"))));
+    const setFieldValue = (selector, value) => run((sel, val) => {
+      const input = document.querySelector(sel);
+      if (!input) return false;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, val);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      return true;
+    }, selector, value);
+    assert(await namedButton(".isbn-fields", "编辑初版出版社"));
+    assert(await setFieldValue('.isbn-fields input[aria-label="初版出版社"]', "東京創元社"));
+    await run(() => {
+      const input = document.querySelector('.isbn-fields input[aria-label="初版出版社"]');
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    await until("初版出版社进入详情草稿", () => run(() =>
+      document.querySelector('.isbn-fields button[aria-label="编辑初版出版社"]')?.textContent.includes("東京創元社")));
+    assert(await namedButton(".isbn-fields", "编辑初版 ISBN"));
+    assert(await setFieldValue('.isbn-fields input[aria-label="初版 ISBN"]', "9784062836631"));
+    await run(() => {
+      const input = document.querySelector('.isbn-fields input[aria-label="初版 ISBN"]');
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    await until("不接受无效 ISBN", () => run(() => document.querySelector(".isbn-fields [role=status]")?.textContent.includes("校验失败")));
+    assert(await setFieldValue('.isbn-fields input[aria-label="初版 ISBN"]', "ISBN-10: 4-06-283663-7"));
+    await run(() => {
+      const input = document.querySelector('.isbn-fields input[aria-label="初版 ISBN"]');
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    await until("ISBN-10 规范化且进入详情草稿", () => run(() =>
+      document.querySelector(".isbn-fields .isbn-number")?.textContent === "9784062836630"));
+    assert(await namedButton('.catalog-section[data-section="inventory"]', "＋ 添加藏本版本"));
+    await until("展开库存藏本编辑器", () => run(() => !!document.querySelector('.edition-editor')));
+    assert(await setFieldValue('.edition-editor input[name="publishDate"]', "2014-06"));
+    assert(await setFieldValue('.edition-editor input[name="publisher"]', "上海文艺出版社"));
+    assert(await setFieldValue('.edition-editor input[name="partCount"]', "2"));
+    await until("分册设为 2 后生成上册与下册输入框", () => run(() =>
+      document.querySelectorAll('.edition-editor .edition-isbn-editor-row').length === 2));
+    assert(await setFieldValue('.edition-editor input[aria-label="上册 ISBN"]', "9787532153176"));
+    assert(await setFieldValue('.edition-editor input[aria-label="下册 ISBN"]', "9787513306775"));
+    assert(await namedButton('.edition-editor', "保存版本"));
+    await until("单藏本隐藏序号、隐藏空套装书架位置且编辑删除默认悬停显示", () => run(() => {
+      const card = document.querySelector('.edition-card:not(.edition-editor)');
+      const heading = card?.querySelector("h4")?.textContent;
+      const tags = [...(card?.querySelectorAll(".edition-isbn-tag") || [])].map(n => n.textContent);
+      const labels = [...(card?.querySelectorAll(".edition-fields dt") || [])].map(n => n.textContent);
+      const actionsOpacity = card ? getComputedStyle(card.querySelector(".edition-card-actions")).opacity : "";
+      return heading === "藏本" && tags.join("|") === "上册：|下册：" &&
+        !labels.includes("分册") && !labels.includes("套装") && !labels.includes("书架位置") &&
+        actionsOpacity === "0";
+    }));
+    assert(await run(() => {
+      const btn = document.querySelector('.catalog-section[data-section="inventory"] .catalog-empty-toggle');
+      if (!btn) return false;
+      btn.click();
+      return true;
+    }));
+    await until("点击显示空字段后展现空缺的套装与书架位置", () => run(() => {
+      const labels = [...document.querySelectorAll('.edition-card:not(.edition-editor) .edition-fields dt')].map(n => n.textContent);
+      return labels.includes("套装") && labels.includes("书架位置");
+    }));
+    assert(await namedButton('.catalog-section[data-section="inventory"]', "＋ 添加藏本版本"));
+    await until("添加第 2 个藏本版本", () => run(() => !!document.querySelector('.edition-editor')));
+    assert(await setFieldValue('.edition-editor input[name="publishDate"]', "2020-01"));
+    assert(await setFieldValue('.edition-editor input[name="publisher"]', "新星出版社"));
+    assert(await setFieldValue('.edition-editor input[name="partCount"]', "2"));
+    await until("第 2 个藏本分册设为 2", () => run(() =>
+      document.querySelectorAll('.edition-editor .edition-isbn-editor-row').length === 2));
+    assert(await setFieldValue('.edition-editor input[aria-label="上册 ISBN"]', "9787513348379"));
+    assert(await setFieldValue('.edition-editor input[aria-label="下册 ISBN"]', "9787513348379"));
+    assert(await namedButton('.edition-editor', "保存版本"));
+    await until("两个藏本按序号展示且同号分册折叠显示", () => run(() => {
+      const cards = [...document.querySelectorAll('.edition-card:not(.edition-editor)')];
+      if (cards.length !== 2) return false;
+      const titles = cards.map(c => c.querySelector("h4")?.textContent).join(",");
+      const labels2 = [...cards[1].querySelectorAll(".edition-fields dt")].map(n => n.textContent);
+      const values2 = [...cards[1].querySelectorAll(".edition-fields dd")].map(n => n.textContent);
+      return titles === "藏本 1,藏本 2" && labels2.includes("分册") && values2.includes("上册、下册");
+    }));
     await until("真实封面取色覆盖侧栏", () => run(() => {
       const drawer = document.querySelector('.drawer.catalog-detail.on[data-cover-tint="full"]');
       if (!drawer?.querySelector("img.dc")?.naturalWidth) return false;
@@ -1046,6 +1341,69 @@ fs.watchFile(closeRequest, { interval: 100, persistent: false }, (stat) => {
       const title = document.querySelector(".drawer.on .catalog-summary h3");
       return title && !title.textContent.includes("银河英雄传说 1 黎明篇");
     }));
+    await until("切换书目后初版资料与库存藏本已落库", () => run(async () => {
+      const record = await window.api.getBook("n1");
+      return record?.book.firstEditionPublisher === "東京創元社" &&
+        record.book.firstEditionIsbn?.isbn === "9784062836630" &&
+        record.book.currentEditionIsbn?.isbn === "9787532153176" &&
+        record.book.editions?.length === 2 &&
+        record.book.editions[0].isbns?.length === 2 &&
+        record.book.editions[1].isbns?.[0]?.isbn === "9787513348379";
+    }));
+    await run(() => document.querySelector('tr[data-book-id="n2"] .iconcell').click());
+    await until("未读书不加封面角标，阅读用橙色", () => run(() => {
+      const drawer = document.querySelector(".drawer.on");
+      const action = drawer?.querySelector(".catalog-read-cta");
+      return drawer?.querySelector(".catalog-summary h3")?.textContent.includes("银河英雄传说 2 野望篇") &&
+        action?.textContent.trim() === "阅读" &&
+        getComputedStyle(action).backgroundColor === "rgb(224, 90, 51)" &&
+        !drawer.querySelector(".dcwrap .catalog-state-icon") &&
+        ![...drawer.querySelectorAll(".catalog-summary-info p")].some(row => row.textContent.includes("未读"));
+    }));
+    await run(() => document.querySelector(".drawer.on .catalog-wish-cta").click());
+    await until("想读选中后显示待读和琥珀底白星", () => run(() => {
+      const badge = document.querySelector('.drawer.on .dcwrap .catalog-state-icon[data-state="wish"]');
+      return document.querySelector('.drawer.on .catalog-wish-cta[aria-pressed="true"]')?.textContent === "待读" &&
+        !!badge?.querySelector("path") && getComputedStyle(badge).color === "rgb(255, 255, 255)" &&
+        getComputedStyle(badge).backgroundColor === "rgb(168, 106, 18)";
+    }));
+    const wishPalette = await run(() => {
+      const button = document.querySelector('.drawer.on .catalog-wish-cta[aria-pressed="true"]');
+      const root = document.documentElement;
+      const original = root.getAttribute("data-theme");
+      const transition = button.style.transition;
+      try {
+        button.style.transition = "none";
+        root.setAttribute("data-theme", "light");
+        const light = getComputedStyle(button).backgroundColor;
+        root.setAttribute("data-theme", "dark");
+        const dark = getComputedStyle(button).backgroundColor;
+        return { light, dark };
+      } finally {
+        if (original == null) root.removeAttribute("data-theme");
+        else root.setAttribute("data-theme", original);
+        button.style.transition = transition;
+      }
+    });
+    check("待读按钮适配浅色和深色", ["rgb(250, 231, 182)", "rgb(245, 221, 161)"].includes(wishPalette.light) &&
+      ["rgb(75, 55, 27)", "rgb(92, 69, 32)"].includes(wishPalette.dark), JSON.stringify(wishPalette));
+    await run(() => document.querySelector(".drawer.on .catalog-wish-cta").click());
+    await until("取消待读后恢复想读", () => run(() =>
+      document.querySelector('.drawer.on .catalog-wish-cta[aria-pressed="false"]')?.textContent === "想读" &&
+      !document.querySelector(".drawer.on .dcwrap .catalog-state-icon")));
+    await until("可以开始阅读", () => run(() => {
+      const button = document.querySelector(".drawer.on .catalog-read-cta");
+      if (!button || button.disabled) return false;
+      button.click();
+      return true;
+    }));
+    await until("在读用蓝底白色同心圆", () => run(() => {
+      const badge = document.querySelector('.drawer.on .dcwrap .catalog-state-icon[data-state="reading"]');
+      return badge?.querySelectorAll("circle").length === 2 &&
+        getComputedStyle(badge).color === "rgb(255, 255, 255)" &&
+        getComputedStyle(badge).backgroundColor === "rgb(52, 116, 199)";
+    }));
+    await run(() => document.querySelector(".drawer.on .catalog-abandon-btn").click());
     await run(() => document.querySelector('tr[data-book-id="n1"] .iconcell').click());
     await until("切回带真实封面的书目", () => run(() => document.querySelector(".drawer.on .catalog-summary h3")?.textContent.includes("银河英雄传说 1 黎明篇")));
     await run(() => document.querySelector('.drawer.on [data-section="basic"] .catalog-empty-toggle').click());

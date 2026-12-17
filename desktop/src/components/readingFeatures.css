@@ -40,91 +40,44 @@
   transform: rotate(-45deg);
 }
 .reading-disclosure[aria-expanded="true"] .reading-arrow { transform: rotate(45deg); }
-.reading-timeline {
+.reading-history-row {
   display: grid;
-  gap: 7px;
-  margin: 2px 0 0;
-  padding: 2px 0;
-}
-.reading-time-row {
-  display: grid;
-  grid-template-columns: 36px minmax(0, 1fr);
-  gap: 8px;
+  grid-template-columns: minmax(0, 1fr) 4em 3.5em;
   align-items: center;
-  font-size: 11px;
-  color: var(--fg2);
-}
-.reading-time-year {
-  font-variant-numeric: tabular-nums;
-  line-height: 1;
-}
-.reading-time-row .reading-axis-track {
-  height: 23px;
-  position: relative;
-  border-radius: 5px;
-  background: repeating-linear-gradient(
-    90deg,
-    var(--bg3) 0 calc(25% - 1px),
-    var(--line2) calc(25% - 1px) 25%
-  );
-}
-.reading-wish-tick {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  width: 1.5px;
-  background: color-mix(in srgb, var(--green) 70%, transparent);
-  pointer-events: none;
-}
-.reading-time-row .reading-axis-mark {
-  position: absolute;
-  top: 2px;
-  height: 19px;
-  min-width: 48px;
-  width: auto;
-  left: clamp(2px, calc(var(--reading-point, 0%) - 24px), calc(100% - 50px));
-  margin-inline-start: 0;
-  padding: 0 7px;
+  text-align: right;
+  width: 100%;
+  padding: 7px 4px;
   border: 0;
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--acc) 13%, var(--surface-raised));
-  color: var(--acc);
-  font-size: 11px;
-  font-weight: 650;
-  line-height: 19px;
-  white-space: nowrap;
-  cursor: pointer;
-}
-.reading-time-row .reading-axis-mark:hover { outline: 1px solid currentColor; }
-.reading-time-row .reading-axis-mark[data-state="reading"] {
-  background: color-mix(in srgb, #2f80ed 15%, var(--surface-raised));
-  color: #2563eb;
-}
-[data-theme="dark"] .reading-time-row .reading-axis-mark[data-state="reading"] {
-  background: color-mix(in srgb, #60a5fa 20%, var(--bg3));
-  color: #93c5fd;
-}
-.reading-time-row .reading-axis-mark[data-state="wish"] {
-  background: #dfeee0;
-  color: #285640;
-}
-[data-theme="dark"] .reading-time-row .reading-axis-mark[data-state="wish"] {
-  background: color-mix(in srgb, var(--green) 24%, var(--bg3));
-  color: #9ae6b4;
-}
-.reading-time-row .reading-axis-mark.undated {
-  background: var(--line2);
-  color: var(--fg2);
-}
-.reading-time-row .reading-axis-score {
-  position: static;
-  transform: none;
+  border-radius: 5px;
   background: transparent;
   color: inherit;
-  padding: 0;
   font: inherit;
-  line-height: inherit;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
 }
+.reading-history-row:hover { background: var(--bg3); }
+.reading-history-row > :first-child { text-align: left; }
+.reading-history-score { color: var(--acc); }
+.finish-reading-dialog {
+  position: fixed;
+  margin: 0;
+  width: min(300px, calc(100vw - 16px));
+  max-height: calc(100vh - 16px);
+  overflow: auto;
+  box-sizing: border-box;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-raised);
+  color: var(--fg);
+  box-shadow: 0 8px 32px #0002;
+}
+.finish-reading-dialog::backdrop { background: transparent; }
+.finish-reading-dialog h3 { margin: 0 0 12px; }
+.finish-reading-dialog label { display: grid; grid-template-columns: 5em 1fr; align-items: center; margin: 8px 0; }
+.finish-reading-dialog input { min-width: 0; width: 100%; }
+.finish-reading-dialog .reading-feature-actions { margin-top: 16px; justify-content: flex-end; }
+.finish-reading-dialog [role=alert] { color: var(--danger, #c84d39); }
 .reading-history-empty {
   display: flex;
   align-items: center;
@@ -162,6 +115,7 @@
 .author-works [aria-pressed="true"] { border-color: var(--acc); }
 .reading-note { white-space: pre-wrap; overflow-wrap: anywhere; }
 .reading-feature :is(input:not([type="checkbox"]), select, textarea),
+.finish-reading-dialog input,
 .reading-dialog :is(input:not([type="checkbox"]), select, textarea) {
   border: 1px solid var(--ctrl-border);
   border-radius: var(--ctrl-r);

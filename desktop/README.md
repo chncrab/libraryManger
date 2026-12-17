@@ -11,6 +11,10 @@ npm run dev             # 起 Vite 再起 Electron，改界面热更新
 
 首次启动是选择书库的页面。要导入数据，改 `scripts/import-demo-data.mjs` 的源路径后 `npm run import:demo`。
 
+### ISBN 与库存藏本
+
+在书目详情的「出版与系列」编辑「初版出版社」和「初版 ISBN」（支持行内直接编辑与跨书目重号提示），在「库存」模块管理单本或多藏本版本的出版日期、出版社、单册或多册分册 ISBN（支持自定义分册名称与同号折叠）、套装和书架位置。关闭侧栏或切换书目时保存已确认的改动。客户端按需查询 Open Library 和适用的日本国立国会图书馆目录，也可从客户端启动环境读取 `BOOKLIB_GOOGLE_BOOKS_API_KEY` 来启用 Google Books。
+
 ### AI 书目补全
 
 在「设置 → AI 书目补全」填写兼容接口的 Base URL 和模型名称，按需填写 API Key，测试连接后保存。支持本机回环 HTTP，例如 `http://127.0.0.1:25754/v1`，也可以从启动进程成对读取 `OPENAI_BASE_URL` 和 `OPENAI_API_KEY`。表格和书柜都从「新增书目」打开抽屉，输入书名后点「AI 补全」，核对来源和草稿再保存。表格的「新增行」直接在表中插入一行。

@@ -1,13 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { BOOK_AI_GROUPS, BOOK_AI_TEXT_FIELDS, type BookAiCandidate, type BookAiCategory } from "../../shared/bookAi";
 import type { DraftBookInput } from "../../shared/bookCreation";
+import { normalizeIsbn } from "../../shared/isbnCore";
+import type { BookEdition } from "../../shared/isbn";
 import type { CatNode } from "../../shared/types";
-import BookAiOutput, { useBookAiOutput } from "./BookAiOutput";
-
-const label: Record<string, string> = {
-  title: "书名", authors: "作者", originalTitle: "原作名", subtitle: "副标题", originalSubtitle: "原作副标题",
-  seriesName: "系列名", seriesOriginal: "系列原名", seriesIndex: "卷号", country: "国籍", publishDate: "首发日期", categories: "分类"
-};
+import BookAiDialog, { type BookAiRunInput } from "./BookAiDialog";
+import { useBookAiOutput } from "./BookAiOutput";
 
 export default function BookAiDraft({ draft, current, cats, canCreateCategory, change }: {
   draft: DraftBookInput;
@@ -16,12 +14,13 @@ export default function BookAiDraft({ draft, current, cats, canCreateCategory, c
   canCreateCategory: boolean;
   change: (patch: DraftBookInput) => void;
 }) {
+  const [open, setOpen] = useState(false);
   const [rows, setRows] = useState<BookAiCandidate[]>([]);
   const [selected, setSelected] = useState<BookAiCandidate>();
   const [running, setRunning] = useState(false);
   const [message, setMessage] = useState("");
   const job = useRef<{ id: string; key: string }>();
-  const identity = JSON.stringify([draft.title, draft.authors ?? []]);
+  const identity = JSON.stringify([draft.title?.trim() ?? "", draft.authors ?? []]);
 
   function cancel() {
     if (job.current) window.bookAi.cancel(job.current.id);
@@ -46,7 +45,14 @@ export default function BookAiDraft({ draft, current, cats, canCreateCategory, c
   function apply(candidate: BookAiCandidate) {
     const original = current();
     const patch: DraftBookInput = {};
+    if (!original.title?.trim() && candidate.title) patch.title = candidate.title;
     for (const field of BOOK_AI_TEXT_FIELDS) {
+      if (field === "mediaType") {
+        if (candidate.mediaType && (!original.mediaType || (original.mediaType === "小说" && candidate.mediaType === "漫画"))) {
+          patch.mediaType = candidate.mediaType;
+        }
+        continue;
+      }
       if (!original[field] && candidate[field]) patch[field] = candidate[field];
     }
     if (!original.authors?.length && candidate.authors.length) patch.authors = candidate.authors;
@@ -54,6 +60,40 @@ export default function BookAiDraft({ draft, current, cats, canCreateCategory, c
     if (candidate.seriesName && original.seriesName && original.seriesName !== candidate.seriesName) {
       delete patch.seriesOriginal;
       delete patch.seriesIndex;
+    }
+    if (!original.firstEditionIsbn && candidate.firstEditionIsbn) {
+      patch.firstEditionIsbn = { isbn: candidate.firstEditionIsbn };
+    }
+    if (candidate.edition) {
+      const ed = candidate.edition;
+      const existing = original.editions ? [...original.editions] : [];
+      if (!existing.length) {
+        const created: BookEdition = {
+          name: ed.name || "",
+          publishDate: ed.publishDate || "",
+          publisher: ed.publisher || "",
+          partCount: 1,
+          isbns: ed.isbn ? [{ label: "", isbn: ed.isbn }] : [],
+          boxSet: ed.boxSet || "",
+          shelfLocation: ""
+        };
+        patch.editions = [created];
+      } else {
+        const idx = ed.isbn
+          ? Math.max(0, existing.findIndex((item) => item.isbns.some((code) => code.isbn === ed.isbn)))
+          : 0;
+        const target = existing[idx];
+        const updated: BookEdition = {
+          ...target,
+          name: target.name || ed.name || "",
+          publishDate: target.publishDate || ed.publishDate || "",
+          publisher: target.publisher || ed.publisher || "",
+          boxSet: target.boxSet || ed.boxSet || "",
+          isbns: target.isbns.some((item) => item.isbn) ? target.isbns : (ed.isbn ? [{ label: "", isbn: ed.isbn }] : target.isbns)
+        };
+        existing[idx] = updated;
+        patch.editions = existing;
+      }
     }
     if (!original.categories?.length) {
       const names = candidate.categories.filter(sameCategory).map(({ name }) => name);
@@ -64,15 +104,44 @@ export default function BookAiDraft({ draft, current, cats, canCreateCategory, c
     change(patch);
   }
 
+  const draftFirstIsbn = draft.firstEditionIsbn?.isbn || "";
+  const draftEditionIsbn = draft.editions?.[0]?.isbns?.find((item) => item.isbn)?.isbn || "";
+
   const stream = useBookAiOutput();
-  async function fill() {
+  async function fill(params?: BookAiRunInput) {
     (document.activeElement as HTMLElement | null)?.blur();
     const input = current();
-    const title = input.title?.trim();
-    if (!title) return;
+    const nextTitle = (params?.title ?? input.title ?? "").trim();
+    const nextAuthors = params?.author !== undefined
+      ? params.author.split(/[、,，/]+/).map((s) => s.trim()).filter(Boolean)
+      : (input.authors ?? []);
+    const nextFirstIsbn = (params?.firstEditionIsbn ?? input.firstEditionIsbn?.isbn ?? "").trim();
+    const nextEditionIsbn = (params?.editionIsbn ?? input.editions?.[0]?.isbns?.find((item) => item.isbn)?.isbn ?? "").trim();
+    if (!nextTitle && !nextFirstIsbn && !nextEditionIsbn) return;
+
+    if (params) {
+      const syncPatch: DraftBookInput = {};
+      if (nextTitle !== (input.title?.trim() ?? "")) syncPatch.title = nextTitle || undefined;
+      if (JSON.stringify(nextAuthors) !== JSON.stringify(input.authors ?? [])) syncPatch.authors = nextAuthors;
+      const normFirst = nextFirstIsbn ? normalizeIsbn(nextFirstIsbn) : null;
+      if (!nextFirstIsbn && input.firstEditionIsbn) syncPatch.firstEditionIsbn = null;
+      else if (normFirst && normFirst !== input.firstEditionIsbn?.isbn) syncPatch.firstEditionIsbn = { isbn: normFirst };
+      const normEdition = nextEditionIsbn ? normalizeIsbn(nextEditionIsbn) : null;
+      if (normEdition && !(input.editions || []).some((ed) => ed.isbns.some((code) => code.isbn === normEdition))) {
+        const list = input.editions ? [...input.editions] : [];
+        if (!list.length) {
+          list.push({ name: "", publishDate: "", publisher: "", partCount: 1, isbns: [{ label: "", isbn: normEdition }], boxSet: "", shelfLocation: "" });
+        } else if (!list[0].isbns.some((code) => code.isbn)) {
+          list[0] = { ...list[0], partCount: 1, isbns: [{ label: "", isbn: normEdition }] };
+        }
+        syncPatch.editions = list;
+      }
+      if (Object.keys(syncPatch).length) change(syncPatch);
+    }
+
     cancel();
     const id = crypto.randomUUID();
-    const key = JSON.stringify([input.title, input.authors ?? []]);
+    const key = JSON.stringify([nextTitle, nextAuthors]);
     job.current = { id, key };
     stream.begin(id);
     setRunning(true);
@@ -83,10 +152,19 @@ export default function BookAiDraft({ draft, current, cats, canCreateCategory, c
       const parent = groups.get(group);
       return parent === undefined ? [] : cats.filter((cat) => cat.parentId === parent).map(({ name }) => ({ group, name }));
     });
+    const toolsOverride = params?.toolsOverride ?? { wiki: true, doubanIsbn: Boolean(nextEditionIsbn) };
     try {
-      const result = await window.bookAi.fill({ id, title, author: input.authors?.join("、") || "", categories });
+      const result = await window.bookAi.fill({
+        id,
+        title: nextTitle,
+        author: nextAuthors.join("、"),
+        ...(nextFirstIsbn ? { firstEditionIsbn: nextFirstIsbn } : {}),
+        ...(nextEditionIsbn ? { editionIsbn: nextEditionIsbn } : {}),
+        toolsOverride,
+        categories
+      });
       const live = current();
-      if (job.current?.id !== id || key !== JSON.stringify([live.title, live.authors ?? []])) return;
+      if (job.current?.id !== id || key !== JSON.stringify([live.title?.trim() ?? "", live.authors ?? []])) return;
       job.current = undefined;
       if (!result.ok) { setMessage(result.message); return; }
       setRows(result.value);
@@ -102,64 +180,69 @@ export default function BookAiDraft({ draft, current, cats, canCreateCategory, c
     }
   }
 
-  const proposed = selected?.categories.filter((cat) => !sameCategory(cat) && groups.has(cat.group) &&
-    groups.get(cat.group) !== undefined && !cats.some((existing) => existing.name === cat.name)) ?? [];
-
   function chooseCategory(category: BookAiCategory, checked: boolean) {
     const others = (current().newCategories ?? []).filter(({ group, name }) => group !== category.group || name !== category.name);
     change({ newCategories: checked ? [...others, category] : others });
   }
 
+  const knownCategoriesCount = BOOK_AI_GROUPS.reduce((total, group) => {
+    const parent = groups.get(group);
+    return total + (parent === undefined ? 0 : cats.filter((cat) => cat.parentId === parent).length);
+  }, 0);
+
   return (
-    <section className="book-ai-draft" aria-label="AI 书目补全">
-      <div className="settings-actions">
-        <button type="button" className="mini" disabled={running || !draft.title?.trim()} onClick={() => void fill()}>AI 补全</button>
-        {running ? <button type="button" className="mini" onClick={() => {
-          cancel(); setRunning(false); setMessage("已取消 AI 补全");
-        }}>取消查询</button> : null}
-      </div>
-      {message ? <p role="status">{message}</p> : null}
-      <BookAiOutput output={stream.output} />
-      {rows.length > 1 ? <ul>{rows.map((row, index) => <li key={index}>
-        <button type="button" className="mini" onClick={() => apply(row)}>
-          {[row.title, row.authors.join("、"), row.seriesIndex === undefined ? "" : `卷 ${row.seriesIndex}`, row.publishDate].filter(Boolean).join(" · ")}
-        </button>{row.note ? <span className="dim"> {row.note}</span> : null}
-      </li>)}</ul> : null}
-      {selected ? <details open>
-        <summary>补全结果和来源</summary>
-        {selected.note ? <p>{selected.note}</p> : null}
-        {selected.inferredVolume ? <p>卷号按出版顺序推定，请核对。</p> : null}
-        <ul>
-          {(["authors", ...BOOK_AI_TEXT_FIELDS, "seriesIndex"] as const).map((field) => {
-            const value = selected[field];
-            if (value === undefined || (Array.isArray(value) && !value.length)) return null;
-            const formatted = Array.isArray(value) ? value.join("、") : String(value);
-            const prior = Array.isArray(draft[field]) ? (draft[field] as string[]).join("、") : String(draft[field] ?? "");
-            return <li key={field}>{label[field]}：{formatted}{prior && prior !== formatted ? "（草稿保留原值）" : ""}</li>;
-          })}
-          {selected.sources.map((source, index) => <li key={index}>
-            <a href={source.url} target="_blank" rel="noreferrer">{label[source.field]}来源</a>
-            {source.note ? " · " + source.note : ""}
-          </li>)}
-        </ul>
-        {selected.categories.some((item) => sameCategory(item) && !draft.categories?.includes(item.name)) ?
-          <button type="button" className="mini" onClick={() => {
-            const names = selected.categories.filter(sameCategory).map(({ name }) => name);
-            change({ categories: [...new Set([...(current().categories ?? []), ...names])] });
-          }}>加入建议的已有分类</button> : null}
-        {proposed.length ? <div>
-          <p>{canCreateCategory ? "勾选后随书目一起创建分类" : "当前书库只可从已有分类中选择"}</p>
-          {proposed.map((item) => <label key={item.group + item.name}>
-            <input type="checkbox" disabled={!canCreateCategory}
-              checked={draft.newCategories?.some(({ group, name }) => group === item.group && name === item.name) ?? false}
-              onChange={(e) => chooseCategory(item, e.target.checked)} /> {item.group} · {item.name}
-          </label>)}
-        </div> : null}
-      </details> : null}
-      {draft.newCategories?.length ? <p>
-        保存时新增分类：{draft.newCategories.map(({ name }) => name).join("、")}{" "}
-        <button type="button" className="mini" onClick={() => change({ newCategories: undefined })}>清除</button>
-      </p> : null}
-    </section>
+    <div className="book-ai-draft" aria-label="AI 书目补全">
+      <button
+        type="button"
+        className="mini primary catalog-ai-cta"
+        onClick={() => {
+          setOpen(true);
+          if (!running && (draft.title?.trim() || draftFirstIsbn || draftEditionIsbn)) void fill();
+        }}
+      >
+        {running ? "AI 补全中…" : "AI 补全"}
+      </button>
+      {(stream.output || selected || message) && !running ? (
+        <button type="button" className="mini" onClick={() => setOpen(true)}>
+          查看补全详情
+        </button>
+      ) : null}
+      {draft.newCategories?.length ? (
+        <span className="dim book-ai-draft-note">
+          将新建分类：{draft.newCategories.map(({ name }) => name).join("、")}{" "}
+          <button type="button" className="mini xs" onClick={() => change({ newCategories: undefined })}>清除</button>
+        </span>
+      ) : null}
+      <BookAiDialog
+        open={open}
+        onClose={() => setOpen(false)}
+        title={draft.title || ""}
+        author={draft.authors?.join("、") || ""}
+        firstEditionIsbn={draftFirstIsbn}
+        editionIsbn={draftEditionIsbn}
+        categoriesCount={knownCategoriesCount}
+        running={running}
+        message={message}
+        meta={stream.meta}
+        tools={stream.tools}
+        output={stream.output}
+        round={stream.round}
+        onRun={(runInput) => void fill(runInput)}
+        onCancel={() => {
+          cancel();
+          setRunning(false);
+          setMessage("已取消 AI 补全");
+        }}
+        rows={rows}
+        selected={selected}
+        draft={draft}
+        cats={cats}
+        canCreateCategory={canCreateCategory}
+        sameCategory={sameCategory}
+        onApplyCandidate={apply}
+        onChangeDraft={change}
+        onChooseNewCategory={chooseCategory}
+      />
+    </div>
   );
 }

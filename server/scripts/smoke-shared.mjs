@@ -37,6 +37,8 @@ if (process.argv.includes("--after-recreate")) {
   assert.match(member.profile.avatar, /^data:image\/png;base64,/);
   assert.equal(member.appearance.buttonStyle, "ghost");
   assert.equal((await get(api + "/books/" + id, member.token)).book.readDate, "2026-02-03");
+  assert.equal((await get(api + "/books/" + id, member.token)).book.firstEditionIsbn.isbn, "9784062836630");
+  assert.equal((await get(api + "/books/" + id, member.token)).book.currentEditionIsbn.isbn, "9787532153176");
   const history = await command(member.token, "read:history", [id]);
   assert.equal(history.length, 2);
   assert.equal(history[0].note, "仅本账号的重读随记");
@@ -132,6 +134,37 @@ if (process.argv.includes("--after-recreate")) {
   assert.notEqual(state.stamp, afterChange.stamp);
   await send(api + "/reading", { expected: state.revision, expectedStamp: state.stamp, records: [] }, { token: a.token, status: 409 });
   await command(admin.token, "books:delete", [changedCatalog.book.id]);
+  await command(a.token, "books:trash", [], 403);
+  const removed = (await command(admin.token, "books:trash", [])).find(row => row.id === changedCatalog.book.id);
+  assert.ok(removed);
+  await command(admin.token, "books:replay", [false]);
+  assert.ok((await command(admin.token, "books:get", [removed.id])).book);
+  await command(admin.token, "books:replay", [true]);
+  const discarded = (await command(admin.token, "books:trash", [])).find(row => row.id === removed.id);
+  await command(a.token, "books:purge", [discarded.id, discarded.time], 403);
+  assert.equal(await command(admin.token, "books:purge", [discarded.id, discarded.time]), true);
+  const copies = [];
+  for (const number of [1, 2]) {
+    const result = await command(admin.token, "books:copyMany", [[id]]);
+    assert.equal(result.length, 1);
+    assert.equal(result[0].title, current.title + "副本" + number);
+    assert.deepEqual(result[0].authors, current.authors);
+    assert.deepEqual(result[0].categories, current.categories);
+    copies.push(result[0].id);
+  }
+  for (const copy of copies) {
+    await command(admin.token, "books:delete", [copy]);
+    const item = (await command(admin.token, "books:trash", [])).find(row => row.id === copy);
+    await command(admin.token, "books:purge", [copy, item.time]);
+  }
+  const changes = await command(a.token, "books:activity", []);
+  assert.equal(changes[0].action, "修改评分");
+  assert.ok(changes.every(row => row.books.every(book => book.id === id)));
+  await command(sameAccount.token, "books:replay", [false,changes[0].seq]);
+  assert.equal((await command(a.token, "books:get", [id])).book.rating, null);
+  assert.equal((await command(b.token, "books:get", [id])).book.readDate,"2026-03-05");
+  await command(a.token, "books:replay", [true]);
+  assert.equal((await command(a.token, "books:get", [id])).book.rating, 8.1);
   const firstVolume = await command(admin.token, "books:createDraft", [{
     title: "合成首卷", seriesName: "合成批量系列", seriesIndex: 1
   }]);
@@ -206,6 +239,27 @@ if (process.argv.includes("--after-recreate")) {
   assert.equal((await command(admin.token, "series:saveReadingOrder", [demoSeries, ["demo-spring", id], []])).ok, true);
   assert.deepEqual((await command(a.token, "series:readingOrder", [demoSeries])).readBookIds, [id]);
   assert.deepEqual((await command(a.token, "read:recommendations", [])).find((book) => book.id === id).readingOrder, 1);
+
+  const isbnEvidence = { title: "合成简体版", language: "zh-Hans", publisher: "合成出版社",
+    date: "2015", edition: "1", translator: "", format: "平装", sources: ["https://example.com/books/fixture"] };
+  const beforeIsbn = (await command(admin.token, "books:get", [id])).book;
+  assert.equal(beforeIsbn.firstEditionIsbn, null);
+  await command(a.token, "books:update", [id, { currentEditionIsbn: { isbn: "9787532153176" } }], 403);
+  await command(view.token, "books:update", [id, { currentEditionIsbn: { isbn: "9787532153177" } }], 400);
+  await command(view.token, "books:update", [id, {
+    firstEditionIsbn: { isbn: "4-06-283663-7" }, currentEditionIsbn: { isbn: "978-7-5321-5317-6", evidence: isbnEvidence }
+  }]);
+  const sharedIsbn = (await command(a.token, "books:get", [id])).book;
+  assert.equal(sharedIsbn.firstEditionIsbn.isbn, "9784062836630");
+  assert.equal(sharedIsbn.currentEditionIsbn.isbn, "9787532153176");
+  assert.deepEqual(sharedIsbn.currentEditionIsbn.evidence, isbnEvidence);
+  assert.equal(sharedIsbn.publishDate, beforeIsbn.publishDate);
+  assert.equal((await command(a.token, "books:isbnMatches", [["978-7-5321-5317-6"], "demo-spring"]))[0].id, id);
+  assert.deepEqual(await command(a.token, "books:isbnMatches", [["9787532153176"], id]), []);
+  const staleIsbn = createHash("sha256").update(JSON.stringify(beforeIsbn)).digest("base64url");
+  await send(api + "/commands", {
+    name: "books:update", args: [id, { currentEditionIsbn: null }], bookVersion: staleIsbn, key: randomUUID()
+  }, { token: admin.token, status: 409 });
 
   const avatar = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8zwAAAgEBAY+e2ioAAAAASUVORK5CYII=";
   await send(api + "/account/profile", { nickname: "同名读者", avatar }, { token: a.token });

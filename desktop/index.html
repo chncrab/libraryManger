@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>藏书库</title>
-    <link rel="preload" as="image" href="./build/icon.png" />
+    <link rel="preload" as="image" href="./build/startup-logo.webp" fetchpriority="high" />
     <script>
       try {
         var DARK_BOOT = {
@@ -152,16 +152,22 @@
       }
 
       .startup-logo {
+        display: none;
         width: clamp(88px, 18vmin, 120px);
         filter: drop-shadow(0 10px 28px rgba(0, 0, 0, 0.55));
       }
 
       .startup-animation {
+        display: block;
         width: 100%;
       }
 
-      .startup-media.is-animated .startup-logo {
-        visibility: hidden;
+      .startup-media.is-fallback .startup-animation {
+        display: none;
+      }
+
+      .startup-media.is-fallback .startup-logo {
+        display: block;
       }
 
       .startup-progress {
@@ -219,11 +225,11 @@
         :root:not([data-motion-pref="0"]) .startup-screen {
           transition: none;
         }
-        :root:not([data-motion-pref="0"]) .startup-media.is-animated .startup-logo {
-          visibility: visible;
+        :root:not([data-motion-pref="0"]) .startup-logo {
+          display: block;
         }
         :root:not([data-motion-pref="0"]) .startup-animation {
-          visibility: hidden;
+          display: none;
         }
         /* 尊重减少动态：不扫描，保持一段静态填充，收到实际进度后仍按确定进度展示 */
         :root:not([data-motion-pref="0"]) .startup-progress-fill {
@@ -235,11 +241,11 @@
       [data-reduce-motion] .startup-screen {
         transition: none;
       }
-      [data-reduce-motion] .startup-media.is-animated .startup-logo {
-        visibility: visible;
+      [data-reduce-motion] .startup-logo {
+        display: block;
       }
       [data-reduce-motion] .startup-animation {
-        visibility: hidden;
+        display: none;
       }
       [data-reduce-motion] .startup-progress-fill {
         transition: none;
@@ -254,6 +260,7 @@
       <div class="startup-drag" aria-hidden="true"></div>
       <div class="startup-body">
         <div class="startup-media" role="img" aria-label="藏书库">
+          <img class="startup-animation" src="./build/startup-logo.webp" alt="" draggable="false" decoding="sync" fetchpriority="high" />
           <img class="startup-logo" src="./build/icon.png" alt="" draggable="false" />
         </div>
         <div

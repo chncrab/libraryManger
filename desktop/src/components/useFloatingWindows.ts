@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 
-const windows = ".cadmin, .reading-dialog, .bpick, .csrch, .cfm, .new-book-drawer";
+const windows = ".cadmin, .reading-dialog, .isbn-dialog, .bpick, .csrch, .cfm";
 const headers = ".cad-h, .cfm-t, .dh, header";
 const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), Math.max(min, max));
 

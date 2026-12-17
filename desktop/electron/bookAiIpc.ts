@@ -10,7 +10,20 @@ import { readConfig, writeConfig, type AppConfig } from "./services/libraryServi
 import { migratedPreference } from "../shared/migratedPreference";
 
 const TASK_TIMEOUT = 180_000;
-const PREVIOUS_DEFAULT_PROMPT = DEFAULT_BOOK_AI_PROMPT.replace(BOOK_AI_PUBLICATION_DATE_RULE, "只有年份或年月时保持日期精度。");
+const PREVIOUS_V14_DEFAULT_PROMPT = `你是藏书库的书目编目助手。根据书名和可选作者确认作品和卷册。作者未提供时从来源补全。同名作品或卷册不明确时列出候选并说明区别。
+
+查证作者、原作名、国籍、最早出版日期及分类。副标题、原作副标题、系列名、系列原名和卷号均为可选，逐项确认有依据才补充。原作名和原作副标题保留原文，国籍按作者公开可核验的国籍填写，地区分类按作品归属选择。
+
+日本作品优先查日文维基百科和日本出版社，中文作品优先查中文网页和出版社，其他外语作品优先查英文维基百科和原出版方。填写当前作品或当前卷原语种最早可核实的出版日期。区分连载与单行本，按当前条目形式选择首次出版。${BOOK_AI_PUBLICATION_DATE_RULE}译本和再版日期仅供对照。
+
+卷号优先使用明确记载。没有明确编号且能核实同一套正传各卷原版出版顺序时，按出版时间从第 1 卷顺推，注明为推定。资料不全或无法确认位置时留空。
+
+选 1 个地区、0～2 个体裁、0～2 个标签，优先复用现有分类。没有合适的分类时可给出新建议供确认，无法确认地区可留空。事实字段附可核验的来源链接，区分记载和推定。缺少资料或来源冲突时留空，列出待核对事项。`;
+const PREVIOUS_DEFAULT_PROMPTS = new Set([
+  PREVIOUS_V14_DEFAULT_PROMPT,
+  PREVIOUS_V14_DEFAULT_PROMPT.replace(BOOK_AI_PUBLICATION_DATE_RULE, "只有年份或年月时保持日期精度。"),
+  DEFAULT_BOOK_AI_PROMPT.replace(BOOK_AI_PUBLICATION_DATE_RULE, "只有年份或年月时保持日期精度。")
+]);
 const userData = () => app.getPath("userData");
 
 function address(value: unknown): string {
@@ -27,7 +40,7 @@ function config(value: unknown): BookAiSettings {
   if (doubanIntervalSeconds === undefined) {
     throw new Error(`豆瓣请求间隔须为 ${MIN_INTERVAL_SECONDS}～${MAX_INTERVAL_SECONDS} 秒的整数`);
   }
-  const names = new Set(["wiki_search", "wiki_read", "douban_lookup", "check_fixture"]);
+  const names = new Set(["wiki_search", "wiki_read", "douban_lookup", "douban_isbn_lookup", "check_fixture"]);
   const tools = (Array.isArray(row?.tools) ? row.tools.slice(0, 3) : []).map((value: unknown) => {
     const item = object(value);
     const name = smallText(item?.name, 40);
@@ -36,7 +49,7 @@ function config(value: unknown): BookAiSettings {
     return { name, url: providerUrl(smallText(item?.url, 512)).href };
   });
   const prompt = smallText(row?.prompt, 12000);
-  return { baseUrl, model, prompt: !prompt || prompt === PREVIOUS_DEFAULT_PROMPT ? DEFAULT_BOOK_AI_PROMPT : prompt,
+  return { baseUrl, model, prompt: !prompt || PREVIOUS_DEFAULT_PROMPTS.has(prompt) ? DEFAULT_BOOK_AI_PROMPT : prompt,
     wiki: row?.wiki !== false, douban: row?.douban === true, doubanIntervalSeconds, tools };
 }
 
@@ -125,7 +138,9 @@ export function registerBookAiIpc(window: () => BrowserWindow | null) {
     const request = object(value);
     const id = smallText(request?.id, 64);
     const title = smallText(request?.title);
-    if (!id || !title) throw new Error("请先输入书名");
+    const firstEditionIsbn = smallText(request?.firstEditionIsbn, 60);
+    const editionIsbn = smallText(request?.editionIsbn, 60);
+    if (!id || (!title && !firstEditionIsbn && !editionIsbn)) throw new Error("请先输入书名或 ISBN");
     const inputSeries = object(request?.series);
     const series = inputSeries && Array.isArray(inputSeries.members) ? {
       originalName: smallText(inputSeries.originalName),
@@ -139,11 +154,21 @@ export function registerBookAiIpc(window: () => BrowserWindow | null) {
     } : undefined;
     const { settings } = saved();
     if (!settings.baseUrl || !settings.model) throw new Error("请先在设置的「AI 书目补全」中填写接口地址和模型名");
+    const override = object(request?.toolsOverride);
+    const allowedCustom = Array.isArray(override?.customTools)
+      ? new Set(override.customTools.filter((item): item is string => typeof item === "string"))
+      : undefined;
+    const runSettings: BookAiSettings = {
+      ...settings,
+      wiki: typeof override?.wiki === "boolean" ? override.wiki : settings.wiki,
+      douban: typeof override?.doubanIsbn === "boolean" ? override.doubanIsbn : (settings.douban || Boolean(editionIsbn)),
+      tools: allowedCustom ? settings.tools.filter((item) => allowedCustom.has(item.name)) : settings.tools
+    };
     pending?.controller.abort();
     const controller = new AbortController();
     pending = { id, controller };
-    const extraWait = settings.douban
-      ? (settings.doubanIntervalSeconds - MIN_INTERVAL_SECONDS) * 1000 * (series ? 1 : 2)
+    const extraWait = runSettings.douban
+      ? (runSettings.doubanIntervalSeconds - MIN_INTERVAL_SECONDS) * 1000 * (series ? 1 : 2)
       : 0;
     const deadline = AbortSignal.timeout(TASK_TIMEOUT + extraWait);
     let outgoing = "";
@@ -153,9 +178,25 @@ export function registerBookAiIpc(window: () => BrowserWindow | null) {
       if (pending?.controller === controller && contents && !contents.isDestroyed()) contents.send("book-ai:output", id, event);
     };
     try {
-      return await fillBookAi(settings, keyFor(settings.baseUrl), {
-        id, title, author: smallText(request?.author), categories: bookAiCategories(request?.categories), series
+      return await fillBookAi(runSettings, keyFor(runSettings.baseUrl), {
+        id,
+        title,
+        author: smallText(request?.author),
+        ...(firstEditionIsbn ? { firstEditionIsbn } : {}),
+        ...(editionIsbn ? { editionIsbn } : {}),
+        categories: bookAiCategories(request?.categories),
+        series
       }, AbortSignal.any([controller.signal, deadline]), fetch, (event) => {
+        if (event.type === "meta" || event.type === "tool") {
+          clearTimeout(timer);
+          timer = undefined;
+          if (outgoing) {
+            send({ type: "text", text: outgoing });
+            outgoing = "";
+          }
+          send(event);
+          return;
+        }
         if (event.type !== "text") {
           clearTimeout(timer);
           timer = undefined;

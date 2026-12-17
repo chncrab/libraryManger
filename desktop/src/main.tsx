@@ -8,21 +8,20 @@ function prefersReducedMotion(): boolean {
     || (root.dataset.motionPref !== "0" && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
 }
 
-function loadStartupAnimation(screen: HTMLElement | null): void {
+function watchStartupAnimationFallback(screen: HTMLElement | null): void {
   if (!screen || prefersReducedMotion()) return;
   const media = screen.querySelector(".startup-media");
-  if (!media) return;
+  const animation = screen.querySelector<HTMLImageElement>(".startup-animation");
+  if (!media || !animation) return;
 
-  const animation = new Image();
-  animation.className = "startup-animation";
-  animation.alt = "";
-  animation.draggable = false;
-  animation.addEventListener("load", () => {
-    if (!media.isConnected || screen.classList.contains("is-complete") || prefersReducedMotion()) return;
-    media.append(animation);
-    media.classList.add("is-animated");
-  }, { once: true });
-  animation.src = new URL("../build/startup-logo.webp", import.meta.url).href;
+  const fallback = () => {
+    if (media.isConnected) media.classList.add("is-fallback");
+  };
+  if (animation.complete && animation.naturalWidth === 0) {
+    fallback();
+    return;
+  }
+  animation.addEventListener("error", fallback, { once: true });
 }
 
 function afterFirstPaint(): Promise<void> {
@@ -30,9 +29,12 @@ function afterFirstPaint(): Promise<void> {
     let settled = false;
     let observer: PerformanceObserver | null = null;
 
-    // 与首帧一并等待启动 Logo 解码；解码失败不阻塞启动。
-    const logo = document.querySelector<HTMLImageElement>(".startup-logo");
-    const logoReady = logo?.decode ? logo.decode().catch(() => undefined) : Promise.resolve();
+    // 与首帧一并等待当前启用的启动图标解码；动画解码失败时回退静态图标，不阻塞启动。
+    const primary = document.querySelector<HTMLImageElement>(prefersReducedMotion() ? ".startup-logo" : ".startup-animation");
+    const fallback = document.querySelector<HTMLImageElement>(".startup-logo");
+    const logoReady = primary?.decode
+      ? primary.decode().catch(() => (fallback?.decode ? fallback.decode().catch(() => undefined) : undefined))
+      : Promise.resolve();
 
     const finish = () => {
       if (settled) return;
@@ -99,8 +101,8 @@ async function boot() {
   let stopProgress: (() => void) | undefined;
   try {
     stopProgress = api.onStartupProgress(update);
+    watchStartupAnimationFallback(screen);
     await afterFirstPaint();
-    loadStartupAnimation(screen);
 
     // 界面模块与开库同时进行；启动层始终先于二者可见。
     const [appModule, library] = await Promise.allSettled([

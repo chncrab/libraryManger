@@ -2,9 +2,11 @@ import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import type { DB } from "../../desktop/electron/db";
 import { libraryCommands } from "../../desktop/electron/services/libraryCommands";
+import { recordActivity } from "../../desktop/electron/services/activity";
 import type { LibraryPaths } from "../../desktop/electron/services/libraryService";
 import { ReviewRuntime } from "../../desktop/electron/services/reviewRuntime";
 import { getBook } from "../../desktop/electron/services/bookService";
+import { IsbnValidationError } from "../../desktop/electron/services/isbnStorage";
 import { autoBackupWithReviews } from "../../desktop/electron/services/reviewBackup";
 import type { BookPatch, BookRow } from "../../desktop/shared/types";
 import type { NasGrants } from "../../desktop/shared/nas";
@@ -19,9 +21,9 @@ const OUTBOX_LIMIT = 512;
 const HISTORY_TTL = 24 * 60 * 60 * 1000;
 const OWN_EVENTS = new Set(["reviews:saveState"]);
 const EVENTS = new Set(["library:reviews-changed", "reviews:saveState", "cats:changed", "backup:changed", "covers:batchProgress"]);
-const DB_WRITES = /^(books:(setRead|setRating|create|createDraft|update)|cats:(saveDraft|create|color|rename|parent|remove|move)|fields:(create|update|type|remove|restore|move|addOption|renameOption|removeOption)|settings:set|views:save|backup:setConfig|read:(startEntry|saveEntry|saveWish|deleteReread)|authors:(saveWish|changeWish|savePick)|series:saveReadingOrder)$/;
+const DB_WRITES = /^(books:(setRead|setRating|create|createDraft|update)|cats:(saveDraft|create|color|rename|parent|remove|move)|fields:(create|update|type|remove|restore|move|addOption|renameOption|removeOption)|settings:set|views:save|backup:setConfig|read:(applyEntries|startEntry|saveEntry|saveWish|deleteReread)|authors:(saveWish|changeWish|savePick)|series:saveReadingOrder)$/;
 const PERSONAL_READS = /^(books:(list|get|facets|fieldSuggestions)|series:(list|books|avg|review)|reviews:(list|read|search)|read:\w+|authors:works)$/;
-const PERSONAL_WRITES = /^(read:(startEntry|saveEntry|saveWish|deleteReread)|authors:(saveWish|changeWish|savePick))$/;
+const PERSONAL_WRITES = /^(read:(applyEntries|startEntry|saveEntry|saveWish|deleteReread)|authors:(saveWish|changeWish|savePick))$/;
 const ADD_BOOKS = /^books:(create|createDraft|copy|copyMany)$/;
 const COVER_BACKFILL_ARG: Record<string, number> = { "covers:apply": 2, "covers:queueAccept": 1, "covers:batchStart": 0 };
 const REMOVE_BOOKS = /^books:(delete|restore)$/;
@@ -36,6 +38,8 @@ function checkedPatch(value: unknown): BookPatch {
 function permitted(access: Access, input: CommandInput): boolean {
   if (access.admin) return true;
   const { name, args } = input;
+  if (name === "books:trash" || name === "books:purge" || name === "books:restore") return false;
+  if (name === "books:replay") return true;
   if (name.startsWith("backup:") || name.startsWith("files:") || name.startsWith("settings:") && name !== "settings:get" ||
       name === "views:save" || name === "reviews:fillFront" || name === "reviews:stripFront") return false;
   if (NAS_READ_COMMANDS.has(name)) return true;
@@ -169,6 +173,7 @@ export function createCommandService(initialDb: DB, paths: LibraryPaths, configR
       return {
         ...libraryCommands({
           D: database, paths: () => paths, reviewRuntime: runtime, readingAccount: access.accountId,
+          activityGrants: access.admin ? undefined : access.grants,
           flushReviews: async () => runtime.flushAll(),
           notify: (channel, ...args) => OWN_EVENTS.has(channel) ? send(channel, ...args) : broadcast(channel, ...args)
         }),
@@ -302,7 +307,7 @@ export function createCommandService(initialDb: DB, paths: LibraryPaths, configR
             key, digest, JSON.stringify(value ?? null), now
           );
           const patch = input.name === "books:update" ? args[1] : input.name === "books:createDraft" ? args[0] : undefined;
-          if (input.name === "books:setRead" || input.name === "books:setRating" || PERSONAL_WRITES.test(input.name) ||
+          if (input.name === "books:replay" || input.name === "books:setRead" || input.name === "books:setRating" || PERSONAL_WRITES.test(input.name) ||
               (patch && Object.keys(patch).some((field) => readingFields.has(field)))) markReading(access.accountId);
           if (/^(books|cats|fields|covers|series|settings|views):/.test(input.name) &&
               !/^(books:(setRead|setRating)|covers:batchStart)$/.test(input.name) &&
@@ -313,10 +318,15 @@ export function createCommandService(initialDb: DB, paths: LibraryPaths, configR
           return value;
         }
         const job = writeTail.catch(() => undefined).then(async () => {
-          if (DB_WRITES.test(input.name)) return D().transaction(() => remember(run()))();
+          if (DB_WRITES.test(input.name) || /^books:(delete|restore|copy|copyMany|replay|purge)$/.test(input.name)) {
+            return D().transaction(() => remember(recordActivity(D(), access.accountId, input.name, args, run)))();
+          }
           const value = await run();
           // Staging remains in memory until flushed. A restart must allow it to be queued again.
           return input.name === "reviews:stage" && args[3] !== true ? value : remember(value);
+        }).catch((error: unknown) => {
+          if (error instanceof IsbnValidationError) throw new CommandError(400, error.message);
+          throw error;
         });
         writeTail = job;
         inFlight.set(key, { digest, promise: job });

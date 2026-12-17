@@ -1,0 +1,21 @@
+.activity-panel {
+  width: min(620px,92vw); height: min(540px,82vh); padding: 0; resize: both;
+  min-width: min(360px,90vw); min-height: 220px; overflow: auto;
+  background: var(--bg); color: var(--fg); border: 1px solid var(--line);
+  border-radius: 14px; box-shadow: 0 15px 60px #0003;
+}
+.activity-panel::backdrop { background: #14131048; }
+.activity-panel section { display: flex; flex-direction: column; height: 100%; padding: 16px 20px; box-sizing: border-box; }
+.activity-panel header, .activity-panel nav, .activity-panel main > div { display: flex; align-items: center; gap: 10px; }
+.activity-panel header { justify-content: space-between; font-size: 16px; padding-bottom: 12px; cursor: move; user-select: none; touch-action: none; }
+.activity-panel nav { flex-wrap: wrap; padding-bottom: 12px; }
+.activity-panel select { margin-right: auto; color: inherit; background: var(--bg2); border-radius: 6px; border: 1px solid var(--line); padding: 4px; }
+.activity-panel main { overflow: auto; flex: 1; }
+.activity-panel main > div { border-top: 1px solid var(--line2); padding: 10px 0; font-size: 14px; }
+.activity-panel main span, .activity-link { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.activity-link { text-align: left; font: inherit; color: inherit; background: transparent; border: 0; cursor: pointer; padding: 0; }
+.activity-link:hover { color: var(--accent); }
+.activity-panel small, .activity-panel time { color: var(--fg2); font-size: 12px; }
+.activity-panel small { display: block; margin-top: 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.activity-panel [role=alert] { color: var(--danger, #b64f3c); }
+.activity-undo { position: fixed; bottom: 24px; right: 24px; z-index: 1100; display: flex; gap: 14px; align-items: center; background: var(--bg2); color: var(--fg); padding: 10px 14px; box-shadow: 0 6px 24px #0002; border: 1px solid var(--line); border-radius: 10px; }

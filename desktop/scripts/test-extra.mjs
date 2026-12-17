@@ -556,7 +556,7 @@ console.log("\n[11] 批量创建副本");
 const two = listBooks(db, { limit: 2, sorts: [{ key: "title", dir: 1 }] }).rows;
 const made = copyBooks(db, two.map((b) => b.id));
 t("一次复制两本", made.length === 2, "实得 " + made.length);
-t("副本标题顺延", made[0] && made[0].title !== two[0].title && /（\d）$/.test(made[0].title), made[0] ? made[0].title : "");
+t("副本标题从 1 编号", made[0]?.title === two[0].title + "副本1", made[0]?.title || "");
 t("副本是本地条目", made.every((b) => b.id.startsWith("local-")), made.map((b) => b.id).join(","));
 t("副本在库里能查到", listBooks(db, { q: made[1].title, limit: 5 }).rows.some((b) => b.id === made[1].id));
 for (const b of made) db.prepare("DELETE FROM books WHERE id = ?").run(b.id);

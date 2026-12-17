@@ -68,6 +68,14 @@ try {
   const db = openLibraryDb(path.join(library, "library.db"));
   db.prepare(`INSERT INTO books (id, title, created_at, updated_at, is_read, read_start, read_date, rating)
     VALUES ('legacy-book', '旧版书目', '2025-01-01', '2025-01-01', 1, '2025-01-02', '2025-01-03', 9)`).run();
+  db.exec(`
+    DROP INDEX idx_books_current_isbn;
+    ALTER TABLE books DROP COLUMN first_edition_isbn;
+    ALTER TABLE books DROP COLUMN first_edition_isbn_source;
+    ALTER TABLE books DROP COLUMN current_edition_isbn;
+    ALTER TABLE books DROP COLUMN current_edition_isbn_source;
+    DELETE FROM schema_migrations WHERE version=23;
+  `);
   db.close();
   const old = path.join(library, ".accounts");
   const archived = path.join(old, memberId);
@@ -90,7 +98,10 @@ try {
   assert.equal(admin.library.id, originalId);
   const reader = await request(origin, "/api/v1/session", { username: "old-reader", password: priorPassword });
   assert.equal(reader.library.id, memberId);
-  assert.equal((await request(origin, "/api/v1/books/legacy-book", undefined, admin.token)).book.readDate, "2025-01-03");
+  const upgradedBook = (await request(origin, "/api/v1/books/legacy-book", undefined, admin.token)).book;
+  assert.equal(upgradedBook.readDate, "2025-01-03");
+  assert.equal(upgradedBook.firstEditionIsbn, null);
+  assert.equal(upgradedBook.currentEditionIsbn, null);
   assert.equal((await request(origin, "/api/v1/books/legacy-book", undefined, reader.token)).book.readDate, "");
   assert.ok(fs.existsSync(path.join(archived, "legacy-library-test")));
   assert.ok(fs.existsSync(path.join(config, ".accounts", "accounts.json")));

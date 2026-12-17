@@ -2,7 +2,7 @@ import Database from "better-sqlite3";
 import { createHash } from "node:crypto";
 import type { DB } from "../../desktop/electron/db";
 import { mirrorReadingSummary } from "../../desktop/electron/db/readingEntriesSchema";
-import { readingWishDay, readingWishHistoryDay, archiveReadingWish, saveReadingWish } from "../../desktop/electron/services/readingFeatures";
+import { readingWishDay, saveReadingWish } from "../../desktop/electron/services/readingFeatures";
 import { isReadingDay } from "../../desktop/shared/readingFeatures";
 import type { BookPatch, BookRow } from "../../desktop/shared/types";
 import type { NasReadingRecord as ReadingRecord } from "../../desktop/shared/nas";
@@ -95,7 +95,7 @@ export function withBookReading(db: DB, accountId: string, book: BookRow): BookR
   const { bookId: _bookId, ...reading } = readingForBook(db, accountId, book.id);
   const rereading = reading.isReading && !!db.prepare(`SELECT 1 FROM reading_entries
     WHERE account_id=? AND book_id=? AND (is_read<>0 OR (is_reading=0 AND read_date<>'')) LIMIT 1`).get(accountId, book.id);
-  return { ...book, ...reading, rereading, wishDay: readingWishDay(db, book.id, accountId), wishHistoryDay: readingWishHistoryDay(db, book.id, accountId) };
+  return { ...book, ...reading, rereading, wishDay: readingWishDay(db, book.id, accountId) };
 }
 
 export const readingRevision = (records: ReadingRecord[]) => createHash("sha256").update(JSON.stringify(records)).digest("hex");
@@ -152,18 +152,11 @@ export function putReading(db: DB, accountId: string, record: ReadingRecord): vo
 export function updateReading(db: DB, accountId: string, bookId: string, patch: BookPatch): boolean {
   checkReading(patch);
   if (!db.prepare("SELECT 1 FROM books WHERE id = ? AND deleted_at IS NULL").get(bookId)) return false;
-  if (patch.wishDay !== undefined) {
-    saveReadingWish(db, accountId, bookId, patch.wishDay);
-    if (patch.wishHistoryDay !== undefined) saveReadingWish(db, accountId, bookId, patch.wishHistoryDay, true);
-    if (Object.keys(patch).every((k) => k === "wishDay" || k === "wishHistoryDay")) return true;
-  } else if (patch.wishHistoryDay !== undefined) {
-    saveReadingWish(db, accountId, bookId, patch.wishHistoryDay, true);
-    if (Object.keys(patch).length === 1) return true;
-  } else if (patch.isReading === true || patch.isRead === true ||
-      (patch.readStart !== undefined && patch.readStart.trim() !== "") ||
-      (patch.readDate !== undefined && patch.readDate.trim() !== "")) {
-    archiveReadingWish(db, accountId, bookId);
-  }
+  if (patch.isReading || patch.isRead || patch.readStart?.trim() || patch.readDate?.trim()) {
+    saveReadingWish(db, accountId, bookId, null);
+  } else if (patch.wishDay !== undefined) saveReadingWish(db, accountId, bookId, patch.wishDay);
+  // 旧客户端可能携带已归档的想读日期。不要将其恢复为当前想读。
+  if (Object.keys(patch).every(key => key === "wishDay" || key === "wishHistoryDay")) return true;
   const current = readingForBook(db, accountId, bookId);
   const isRead = patch.isRead === true || (patch.isReading !== true && (patch.isRead ?? current.isRead));
   const isReading = patch.isRead !== true && (patch.isReading ?? current.isReading);

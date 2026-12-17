@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { BookPatch, BookRow, FieldDef } from "../../shared/types";
+import type { BookEdition } from "../../shared/isbn";
 import api from "../api";
 import { setNasDraftDirty } from "./drafts";
 import "./nas.css";
@@ -11,10 +12,25 @@ type Draft = {
   busy: boolean;
   error?: string;
 };
+const editionLabels: Record<string, string> = {
+  firstEditionPublisher: "初版出版社",
+  firstEditionIsbn: "初版 ISBN",
+  currentEditionIsbn: "现在版本 ISBN",
+  editions: "库存藏本"
+};
 
 function print(value: unknown): string {
   if (typeof value === "string") return value || "—";
   if (value === undefined || value === null) return "—";
+  if (typeof value === "object" && "isbn" in value && typeof value.isbn === "string") return value.isbn;
+  if (Array.isArray(value) && value.every((item) => item && typeof item === "object" && "publisher" in item && "isbns" in item)) {
+    if (!value.length) return "暂无藏本";
+    return (value as BookEdition[]).map((ed, idx) => {
+      const title = ed.name?.trim() || (value.length <= 1 ? "藏本" : `藏本 ${idx + 1}`);
+      const isbns = ed.isbns?.map((x) => (x.label ? `${x.label}：${x.isbn || "-"}` : x.isbn || "-")).join(" / ") || "-";
+      return `${title}：${[ed.publishDate || "-", ed.publisher || "-", isbns, ed.boxSet].filter(Boolean).join(" · ")}`;
+    }).join("\n");
+  }
   return JSON.stringify(value);
 }
 
@@ -76,7 +92,7 @@ export function useBookDrafts(enabled: boolean, fields: FieldDef[], onSaved: (bo
     if (key === "custom") return Object.entries(input).map(([field, value]) => ({
       key: field, label: fields.find((entry) => entry.key === field)?.label || field, input: value, remote: remote?.custom[field]
     }));
-    return [{ key, label: fields.find((field) => field.patchKey === key)?.label || key,
+    return [{ key, label: editionLabels[key] || fields.find((field) => field.patchKey === key)?.label || key,
       input, remote: remote?.[key as keyof BookRow] }];
   }) : [];
   const items = drafts.map(([key, draft]) => ({

@@ -10,12 +10,16 @@ import CategoryTagDialog from "./CategoryTagDialog";
 import CtxMenu from "./CtxMenu";
 import { normalizeFieldOrder } from "./useFieldOrder";
 import { CatalogCover, useCoverTint, type CatalogAppearance } from "./CatalogAppearance";
+import { CoverReadingBadge } from "./CoverReadingBadge";
+import BookIsbnFields from "./BookIsbnFields";
+import BookEditionsSection, { countEmptyEditionFields } from "./BookEditionsSection";
 import { DetailCategories, InventoryRail } from "./DetailCatalogControls";
 import { loadJson, saveJson } from "../store";
+import type { RequestFinish } from "./FinishDialog";
 import ReadingHistory from "./ReadingHistory";
 import AuthorWorks from "./AuthorWorks";
 import { setNasDraftDirty } from "../nas/drafts";
-import { localReadingDay, type ReadingAttempt, type ReadingAttemptInput } from "../../shared/readingFeatures";
+import { localReadingDay, type ReadingAttempt, type ReadingAttemptInput, type StagedReadingOp } from "../../shared/readingFeatures";
 import "./fieldOrder.css";
 
 export interface DetailReturnView {
@@ -32,7 +36,9 @@ interface Props {
   modern: boolean;
   canPin?: boolean;
   bookPosition?: { index: number; total: number; onMove: (dir: -1 | 1) => void };
-  onReading?: (id: string, action: "wish" | "start" | "finish" | "unread" | "set-wish") => Promise<boolean>;
+  atomicReading: boolean;
+  requestFinish: RequestFinish;
+  onReading?: (id: string, action: "wish" | "start" | "finish" | "unread" | "set-wish", anchor?: DOMRect) => Promise<boolean>;
   /** 字段定义，详情里的每一行都由它生成 */
   fields: FieldDef[];
   cats: CatNode[];
@@ -61,7 +67,7 @@ interface Loaded {
 /* 详情是右侧抽屉，点外侧遮罩或按 Esc 收起，和 demo 一致；字段全部可直接改，改完自动落库 */
 export default function DetailPanel({ id, fields, cats, flushRef, onClose, onSaved, canMaintain = true, canManageLibrary = true,
   canEditField, offline, refresh, saveNasBook, readingFeatures, canRecordReading, onPickAuthorBook, onBack, onForward, returnView,
-  appearance, scope, modern, canPin, bookPosition, onReading }: Props) {
+  appearance, scope, modern, canPin, bookPosition, onReading, requestFinish, atomicReading }: Props) {
   const [data, setData] = useState<Loaded | null>(null);
   const [loadError, setLoadError] = useState("");
   /* 大图开着的时候，Esc 先收大图，别把整个抽屉一起收掉 */
@@ -111,6 +117,7 @@ export default function DetailPanel({ id, fields, cats, flushRef, onClose, onSav
     api.getBook(id).then((d) => {
       if (!alive) return;
       setData(d);
+      if (d) window.dispatchEvent(new CustomEvent("book-opened", { detail: d.book }));
       if (!d) setLoadError("这本书已不在书库中");
     }).catch((error) => {
       if (!alive) return;
@@ -200,7 +207,7 @@ export default function DetailPanel({ id, fields, cats, flushRef, onClose, onSav
             pinned={pinned}
             onPin={canPin ? () => saveLayout({ ...layout, pinned: !layout.pinned }) : undefined}
             bookPosition={bookPosition}
-            onReading={onReading}
+            onReading={onReading} requestFinish={requestFinish} atomicReading={atomicReading}
             pendingTags={pendingTags.current}
             onMarkTags={markTags}
             returnView={returnView}
@@ -221,7 +228,7 @@ export default function DetailPanel({ id, fields, cats, flushRef, onClose, onSav
   );
 }
 
-interface DetailLayout {
+export interface DetailLayout {
   width?: number;
   pinned?: boolean;
   order?: string[];
@@ -231,8 +238,51 @@ interface DetailLayout {
   tagOrder?: string[];
 }
 
-const editableFieldGroups = ["publication", "basic", "history"];
-const defaultSectionOrder = ["basic", "publication", "tags", "history", "readingAxis", "authorWorks", "review"];
+export const editableFieldGroups = ["publication", "basic", "history"];
+export const defaultSectionOrder = ["basic", "publication", "inventory", "tags", "history", "readingAxis", "authorWorks", "review"];
+
+function fitTitleFont(width: number, min: number, max: number, measure: (fontSize: number) => number): number {
+  if (!Number.isFinite(width) || width <= 0 || measure(max) <= width) return max;
+  if (measure(min) > width) return min;
+  let low = min;
+  let high = max;
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (measure(middle) <= width) low = middle;
+    else high = middle - 1;
+  }
+  return low;
+}
+
+export function DetailTitle({ title }: { title: string }) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  const [size, setSize] = useState(28);
+  useLayoutEffect(() => {
+    const element = heading.current;
+    const context = document.createElement("canvas").getContext("2d");
+    if (!element || !context) return;
+    let active = true;
+    const fit = () => {
+      if (!active) return;
+      const { fontWeight, fontFamily } = getComputedStyle(element);
+      setSize(fitTitleFont(element.clientWidth, 16, 28, (pixels) => {
+        context.font = `${fontWeight} ${pixels}px ${fontFamily}`;
+        return context.measureText(title).width;
+      }));
+    };
+    fit();
+    const resize = new ResizeObserver(fit);
+    resize.observe(element);
+    void document.fonts.ready.then(fit);
+    document.fonts.addEventListener("loadingdone", fit);
+    return () => {
+      active = false;
+      resize.disconnect();
+      document.fonts.removeEventListener("loadingdone", fit);
+    };
+  }, [title]);
+  return <h3 ref={heading} style={{ fontSize: size }}>{title}</h3>;
+}
 
 function Body({
   data,
@@ -252,7 +302,7 @@ function Body({
   canRecordReading,
   onPickAuthorBook,
   onBack,
-  onForward, appearance, scope, modern, layout, saveLayout, pinned, onPin, bookPosition, onReading, pendingTags, onMarkTags,
+  onForward, appearance, scope, modern, layout, saveLayout, pinned, onPin, bookPosition, onReading, requestFinish, atomicReading, pendingTags, onMarkTags,
   returnView,
   refresh,
   saveNasBook
@@ -284,6 +334,8 @@ function Body({
   onPin?: () => void;
   bookPosition?: Props["bookPosition"];
   onReading?: Props["onReading"];
+  atomicReading: boolean;
+  requestFinish: RequestFinish;
   pendingTags: Map<string, { book: BookRow; names: Set<string> }>;
   onMarkTags: (book: BookRow, names: Set<string>) => void;
   returnView?: DetailReturnView;
@@ -294,29 +346,18 @@ function Body({
   const saving = useRef<Promise<boolean>>();
   const [pending, setPending] = useState<BookPatch>();
   const [busy, setBusy] = useState(false);
-  type StagedReadingOp =
-    | { kind: "start"; tempId: number; day: string }
-    | { kind: "save"; targetId: number; patch: Omit<ReadingAttemptInput, "revision"> }
-    | { kind: "delete"; targetId: number };
   const stagedOps = useRef<StagedReadingOp[]>([]);
   const nextTempId = useRef(1_000_000_001);
   const readingMarker = useRef({});
   const [, setOpsTick] = useState(0);
   const [serverHistory, setServerHistory] = useState<ReadingAttempt[]>();
   const [uiReading, setUiReading] = useState<Partial<Pick<BookRow, "isRead" | "isReading" | "rereading" | "readStart" | "readDate" | "rating">>>();
-  const [uiWish, setUiWish] = useState<{ archived: boolean; historyDay?: string | null }>();
-  const baseWishDay = pending && Object.hasOwn(pending, "wishDay") ? (pending.wishDay ?? null) : (data.book.wishDay ?? null);
-  const baseWishHistory = pending && Object.hasOwn(pending, "wishHistoryDay")
-    ? (pending.wishHistoryDay ?? null)
-    : pending && Object.hasOwn(pending, "wishDay")
-      ? (pending.wishDay ?? (data.book.wishHistoryDay ?? null))
-      : (data.book.wishHistoryDay ?? data.book.wishDay ?? null);
+  const [clearWish, setClearWish] = useState(false);
   const b: BookRow = {
     ...data.book,
     ...pending,
     ...uiReading,
-    wishDay: uiWish?.archived ? null : baseWishDay,
-    wishHistoryDay: uiWish?.archived ? (uiWish.historyDay ?? baseWishHistory ?? baseWishDay) : baseWishHistory,
+    wishDay: clearWish ? null : pending?.wishDay !== undefined ? pending.wishDay : data.book.wishDay,
     seriesOriginal: pending && Object.hasOwn(pending, "seriesOriginal") ? pending.seriesOriginal || "" : data.book.seriesOriginal,
     custom: { ...data.book.custom, ...pending?.custom }
   };
@@ -342,6 +383,7 @@ function Body({
   }, [coverTone.tone, appearance.tint]);
   const [editingKey, setEditingKey] = useState<string>();
   const [showEmpty, setShowEmpty] = useState<string[]>([]);
+  const [editingEditionIndex, setEditingEditionIndex] = useState<number | null>(null);
   const [addingTags, setAddingTags] = useState(false);
   const [suppressedGhost, setSuppressedGhost] = useState<string | null>(null);
   const [reordering, setReordering] = useState(false);
@@ -375,8 +417,10 @@ function Body({
     for (const op of ops) {
       if (op.kind === "start") {
         if (rows.some((row) => row.current && row.state === "reading")) continue;
-        rows = rows.map((row) => (row.current ? { ...row, current: false } : row));
-        rows.unshift({ id: op.tempId, bookId: data.book.id, current: true, revision: 0, state: "reading", start: op.day, end: "", rating: null, note: "" });
+        const scoreOnly = rows.find(row => row.current && row.state === "unmarked" && !row.start && !row.end && !row.note);
+        rows = rows.filter(row => row !== scoreOnly).map(row => row.current ? { ...row, current: false } : row);
+        rows.unshift({ id: op.tempId, bookId: data.book.id, current: true, revision: 0, state: "reading", start: op.day,
+          end: "", rating: scoreOnly?.rating ?? null, note: "" });
       } else if (op.kind === "save") {
         rows = rows.map((row) => (row.id === op.targetId ? { ...row, ...op.patch } : row));
       } else if (op.kind === "delete") {
@@ -490,17 +534,16 @@ function Body({
     return [...ops, { kind: "save", targetId, patch }];
   };
 
-  const archiveActiveWishInStage = (hasQueuedOps: boolean) => {
-    const activeWish = b.wishDay;
-    if (activeWish == null) return;
-    setUiWish({ archived: true, historyDay: activeWish });
-    if (!hasQueuedOps && buffered.current?.patch.wishDay) {
-      const nextPatch: BookPatch = { ...buffered.current.patch, wishHistoryDay: buffered.current.patch.wishDay };
-      delete nextPatch.wishDay;
-      buffered.current = { original: buffered.current.original, patch: nextPatch };
-      setPending(nextPatch);
-    }
-  };
+  function clearPendingWish() {
+    setClearWish(true);
+    const entry = buffered.current;
+    if (!entry || entry.patch.wishDay === undefined) return;
+    const patch = { ...entry.patch };
+    delete patch.wishDay;
+    buffered.current = Object.keys(patch).length ? { ...entry, patch } : undefined;
+    setPending(buffered.current?.patch);
+    if (saveNasBook) setNasDraftDirty(buffered, !!buffered.current);
+  }
 
   const stageStartReading = (day: string) => {
     if (saving.current) return;
@@ -511,38 +554,30 @@ function Body({
     const ops = ensureOpsMode();
     const cur = applyReadingOps(serverHistory ?? applyReadingPreview([], data.book), ops);
     if (cur.some((row) => row.current && row.state === "reading")) return;
-    archiveActiveWishInStage(true);
+    clearPendingWish();
     const tempId = nextTempId.current++;
     syncFromOps([...ops, { kind: "start", tempId, day }]);
   };
 
-  const stageFinishReading = (day: string) => {
-    if (saving.current) return;
+  const finishReading = async (day: string, rating: number | null) => {
+    if (saving.current) throw new Error("正在保存，请稍候");
     if (!readingFeatures) {
-      stage({ isRead: true, isReading: false, readDate: day });
-      return;
+      stage({ isRead: true, isReading: false, readDate: day, rating });
+      if (!await flush()) throw new Error("读毕未保存，请检查连接或书目冲突");
+      return [];
     }
     const ops = ensureOpsMode();
-    const rows = applyReadingOps(serverHistory ?? applyReadingPreview([], data.book), ops);
-    const cur = rows.find((row) => row.current);
-    archiveActiveWishInStage(true);
-    if (!cur) {
-      const tempId = nextTempId.current++;
-      const next = [
-        ...ops,
-        { kind: "start" as const, tempId, day },
-        { kind: "save" as const, targetId: tempId, patch: { state: "completed" as const, start: day, end: day, rating: null, note: "" } }
-      ];
-      syncFromOps(next);
-      return;
-    }
-    syncFromOps(upsertSaveOp(ops, cur.id, {
-      state: "completed",
-      start: cur.start || day,
-      end: day,
-      rating: cur.rating,
-      note: cur.note
-    }));
+    const current = applyReadingOps(serverHistory ?? [], ops).find(row => row.current);
+    if (!current) throw new Error("阅读记录已变化，请重新打开核对");
+    if (ops.length) syncFromOps(ops);
+    const completion = {
+      op: { kind: "save" as const, targetId: current.id, patch: {
+        state: "completed" as const, start: current.start, end: day, rating, note: current.note
+      } },
+      result: [] as ReadingAttempt[]
+    };
+    if (!await flush(false, completion)) throw new Error("读毕未保存，请检查连接或阅读记录冲突");
+    return completion.result;
   };
 
   const stageSaveEntry = (row: ReadingAttempt, patch: ReadingAttemptInput): string | void => {
@@ -590,14 +625,9 @@ function Body({
     }
     if (linked.isRead) linked.isReading = false;
     if (linked.isReading) linked.isRead = false;
-    if (Object.hasOwn(linked, "wishDay")) {
-      setUiWish(undefined);
-    } else if (!Object.hasOwn(linked, "wishHistoryDay") && (linked.isReading || linked.isRead) && b.wishDay != null) {
-      archiveActiveWishInStage(readingFeatures ? stagedOps.current.length > 0 : false);
-      if (!stagedOps.current.length && linked.wishDay === undefined && buffered.current?.patch.wishDay) {
-        linked.wishHistoryDay = buffered.current.patch.wishDay;
-      }
-    }
+    if (linked.isReading || linked.isRead) {
+      clearPendingWish();
+    } else if (linked.wishDay !== undefined) setClearWish(false);
 
     const touchedReading = Object.hasOwn(linked, "isRead") || Object.hasOwn(linked, "isReading") ||
       Object.hasOwn(linked, "readStart") || Object.hasOwn(linked, "readDate") || Object.hasOwn(linked, "rating");
@@ -640,9 +670,6 @@ function Body({
     const old = buffered.current;
     const patch: BookPatch = { ...old?.patch, ...linked };
     if (linked.custom) patch.custom = { ...old?.patch.custom, ...linked.custom };
-    if (Object.hasOwn(linked, "wishHistoryDay") && patch.wishDay !== undefined && linked.wishDay === undefined) {
-      delete patch.wishDay;
-    }
     if (patch.isRead) patch.isReading = false;
     if (patch.isReading) patch.isRead = false;
     buffered.current = { original: old?.original ?? expected, patch };
@@ -650,12 +677,16 @@ function Body({
     if (saveNasBook) setNasDraftDirty(buffered, true);
   };
 
-  function flush(closing = false): boolean | Promise<boolean> {
+  function flush(closing = false, completion?: {
+    op: Extract<StagedReadingOp, { kind: "save" }>;
+    result: ReadingAttempt[];
+  }): boolean | Promise<boolean> {
     if (saving.current) return closing ? saving.current.then(ok => ok && flush(true)) : saving.current;
     const active = document.activeElement;
     if (active instanceof HTMLElement && scrollBody.current?.contains(active)) active.blur();
     const entry = buffered.current;
-    const ops = [...stagedOps.current];
+    const ops = completion ? upsertSaveOp(stagedOps.current, completion.op.targetId, completion.op.patch)
+      : [...stagedOps.current];
     const removal = closing ? pendingTags.get(b.id) : undefined;
     if (!entry && !ops.length && (!closing || !pendingTags.size)) return true;
     setBusy(true);
@@ -696,42 +727,52 @@ function Body({
           }
         }
         if (ops.length) {
-          const tempToReal = new Map<number, number>();
           let latestRows = serverHistory ?? await api.readingHistory(b.id);
-          for (const op of ops) {
-            if (op.kind === "start") {
-              const res = await api.startReadingEntry(b.id, op.day);
-              if (!res.ok) throw new Error(res.msg);
-              latestRows = res.value;
-              const created = latestRows.find((row) => row.current);
-              if (created) tempToReal.set(op.tempId, created.id);
-            } else if (op.kind === "save") {
-              const realId = tempToReal.get(op.targetId) ?? op.targetId;
-              const target = latestRows.find((row) => row.id === realId);
-              if (!target) throw new Error("阅读记录不存在或已被修改");
-              const res = await api.saveReadingEntry(b.id, realId, { ...op.patch, revision: target.revision });
-              if (!res.ok) throw new Error(res.msg);
-              latestRows = res.value;
-            } else if (op.kind === "delete") {
-              const realId = tempToReal.get(op.targetId) ?? op.targetId;
-              const target = latestRows.find((row) => row.id === realId);
-              if (!target) throw new Error("阅读记录不存在或已被修改");
-              const res = await api.deleteReadingReread(b.id, realId, target.revision);
-              if (!res.ok) throw new Error(res.msg);
-              latestRows = res.value;
+          if (atomicReading) {
+            const versions = latestRows.map(({ id, revision }) => ({ id, revision }));
+            const result = await api.applyReadingEntries(b.id, versions, ops);
+            if (!result.ok) throw new Error(result.msg);
+            latestRows = result.value;
+          } else {
+            // v0.3.15–16 使用逐条提交接口。
+            const tempToReal = new Map<number, number>();
+            for (const op of ops) {
+              if (op.kind === "start") {
+                const res = await api.startReadingEntry(b.id, op.day);
+                if (!res.ok) throw new Error(res.msg);
+                latestRows = res.value;
+                const created = latestRows.find((row) => row.current);
+                if (created) tempToReal.set(op.tempId, created.id);
+              } else if (op.kind === "save") {
+                const realId = tempToReal.get(op.targetId) ?? op.targetId;
+                const target = latestRows.find((row) => row.id === realId);
+                if (!target) throw new Error("阅读记录不存在或已被修改");
+                const res = await api.saveReadingEntry(b.id, realId, { ...op.patch, revision: target.revision });
+                if (!res.ok) throw new Error(res.msg);
+                latestRows = res.value;
+              } else if (op.kind === "delete") {
+                const realId = tempToReal.get(op.targetId) ?? op.targetId;
+                const target = latestRows.find((row) => row.id === realId);
+                if (!target) throw new Error("阅读记录不存在或已被修改");
+                const res = await api.deleteReadingReread(b.id, realId, target.revision);
+                if (!res.ok) throw new Error(res.msg);
+                latestRows = res.value;
+              }
             }
           }
+          if (completion) completion.result = latestRows;
           stagedOps.current = [];
           setUiReading(undefined);
-          setUiWish(undefined);
+          setClearWish(false);
           setServerHistory(latestRows);
           if (saveNasBook) setNasDraftDirty(readingMarker.current, false);
           setOpsTick((n) => n + 1);
-          const fresh = await api.getBook(b.id);
+          // 写入已经确认，读回失败不应重新提交整批阅读。
+          const fresh = await api.getBook(b.id).catch(() => null);
           if (fresh) onPatched(fresh.book);
           onSaved();
         } else if (patchedBook) {
-          setUiWish(undefined);
+          setClearWish(false);
           if (saveNasBook) onSaved();
         }
         flash("已保存");
@@ -931,7 +972,6 @@ function Body({
 
   const returnHere = (author = returnView?.author || b.authors[0] || ""): DetailReturnView =>
     ({ author, historyOpen, scrollTop: scrollBody.current?.scrollTop ?? 0 });
-  const reading = b.isReading ? b.rereading ? "重读中" : "在读" : b.isRead ? "已读" : b.wishDay != null ? "想读" : "未读";
   const removing = pendingTags.get(b.id)?.names ?? new Set<string>();
   const fieldGroup = (group: string) => {
     const list = order.filter((key) => sectionOf(key) === group && (key !== "series-original" || b.seriesId));
@@ -1101,7 +1141,68 @@ function Body({
       }
       case "publication": {
         const g = fieldGroup("publication");
-        return section("publication", "出版与系列", b.seriesName || "非系列书籍", false, g.content, { headerAction: g.headerAction });
+        return section("publication", "出版与系列", b.seriesName || "非系列书籍", false, <>
+          {g.content}
+          <BookIsbnFields key={b.id} book={b} editable={canMaintain && !busy && !offline} onChange={stage} />
+        </>, { headerAction: g.headerAction });
+      }
+      case "inventory": {
+        const editions = b.editions || [];
+        const count = editions.length;
+        const emptyCount = countEmptyEditionFields(editions);
+        const showingEmpty = showEmpty.includes("inventory");
+        const canEditInventory = canMaintain && !busy && !offline;
+        const headerAction = (emptyCount > 0 || (canEditInventory && editingEditionIndex === null)) ? (
+          <span className="catalog-header-actions">
+            {emptyCount > 0 ? (
+              <button
+                type="button"
+                className="catalog-ghost-action catalog-empty-toggle"
+                aria-expanded={showingEmpty}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  setSuppressedGhost("inventory");
+                  setShowEmpty((values) =>
+                    values.includes("inventory")
+                      ? values.filter((key) => key !== "inventory")
+                      : [...values, "inventory"]
+                  );
+                }}
+              >
+                {showingEmpty ? "隐藏空字段" : "显示空字段 · " + emptyCount}
+              </button>
+            ) : null}
+            {canEditInventory && editingEditionIndex === null ? (
+              <button
+                type="button"
+                className="catalog-ghost-action catalog-edition-add"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  setSuppressedGhost("inventory");
+                  setEditingEditionIndex(editions.length);
+                }}
+              >
+                ＋ 添加藏本版本
+              </button>
+            ) : null}
+          </span>
+        ) : undefined;
+        return section(
+          "inventory",
+          "库存",
+          count ? `${count} 个藏本版本` : "暂无藏本",
+          true,
+          <BookEditionsSection
+            key={b.id}
+            editions={editions}
+            editable={canEditInventory}
+            editingIndex={editingEditionIndex}
+            onEditingIndexChange={setEditingEditionIndex}
+            showEmpty={showingEmpty}
+            onChange={stage}
+          />,
+          { headerAction }
+        );
       }
       case "tags":
         return section("tags", "分类与标签", "", true, <DetailCategories names={b.categories} cats={cats}
@@ -1138,14 +1239,9 @@ function Body({
       case "readingAxis":
         return readingFeatures ? section("readingAxis", "阅读历史", historyHint, true,
           <ReadingHistory embedded bookId={b.id} editable={!!canRecordReading} nas={!!saveNasBook} refresh={refresh} beforeWrite={flush}
-            wishDay={b.wishHistoryDay ?? b.wishDay}
-            onWishChange={day => {
-              if (day === null) stage({ wishDay: null, wishHistoryDay: null });
-              else if (b.wishDay == null) stage({ wishHistoryDay: day });
-              else stage({ wishDay: day });
-            }} onSummary={setHistoryHint}
+            onSummary={setHistoryHint}
             stagedRows={effectiveHistory}
-            onLoadedRows={(loaded) => setServerHistory(loaded)}
+            onLoadedRows={loaded => { if (!serverHistory || (!stagedOps.current.length && !buffered.current && !saving.current)) setServerHistory(loaded); }}
             onStagedStart={stageStartReading}
             onStagedSave={stageSaveEntry}
             onStagedDelete={stageDeleteEntry}
@@ -1201,9 +1297,9 @@ function Body({
     Object.keys(layout.groups || {}).length > 0 ||
     sectionOrder.some((id, i) => id !== defaultSectionOrder[i]) ||
     (layout.tagOrder?.length || 0) > 0;
-  async function change(id: string, action: "wish" | "start" | "finish" | "unread" | "set-wish") {
+  async function change(id: string, action: "wish" | "start" | "finish" | "unread" | "set-wish", anchor?: DOMRect) {
     if (!onReading || !await flush()) return false;
-    if (!await onReading(id, action)) return false;
+    if (!await onReading(id, action, anchor)) return false;
     if (id === b.id) {
       const next = await api.getBook(b.id);
       if (next) onPatched(next.book);
@@ -1250,21 +1346,27 @@ function Body({
             setCoverMenu({ x: event.clientX, y: event.clientY });
           }}>
             <CatalogCover book={b} variant={appearance.placeholder} className="dc" onZoom={b.cover ? () => setCoverOpen(true) : undefined} onTone={coverTone.onTone} />
+            <CoverReadingBadge book={b} />
           </div>
           <div className="catalog-summary">
-            <h3>{gradeIcon(b.reviewGrade)} {b.title}</h3>
-            <p>{b.authors.join("、")}</p>
-            <p>{[b.country, b.publishYear, b.seriesIndex != null ? "卷 " + b.seriesIndex : ""].filter(Boolean).join(" · ")}</p>
-            <p>{reading}{b.rating != null && b.rating > 0 ? " · ★ " + b.rating.toFixed(1) : ""}</p>
+            <div className="catalog-summary-info">
+              <DetailTitle title={[gradeIcon(b.reviewGrade), b.title].filter(Boolean).join(" ")} />
+              {b.authors.length ? <p>{b.authors.join("、")}</p> : null}
+              {b.country || b.publishYear || b.seriesIndex != null ?
+                <p>{[b.country, b.publishYear, b.seriesIndex != null ? "卷 " + b.seriesIndex : ""].filter(Boolean).join(" · ")}</p> : null}
+              {b.rating != null && b.rating > 0 ? <p>★ {b.rating.toFixed(1)}</p> : null}
+            </div>
             {canRecordReading ? <div className="catalog-actions">
-              {readingFeatures ? <button type="button" className="mini" aria-pressed={b.wishDay != null} disabled={busy}
-                onClick={() => stage({ wishDay: b.wishDay != null ? null : localReadingDay() })}>{b.wishDay != null ? "已标想读" : "想读"}</button> : null}
-              <button type="button" className="mini catalog-read-cta" disabled={busy}
-                onClick={() => {
-                  if (b.isReading) stageFinishReading(localReadingDay());
+              {readingFeatures ? <button type="button" className="mini catalog-wish-cta" aria-pressed={b.wishDay != null} disabled={busy}
+                title={b.wishDay != null ? "移出待读清单" : "加入待读清单"}
+                onClick={() => stage({ wishDay: b.wishDay != null ? null : localReadingDay() })}>{b.wishDay != null ? "待读" : "想读"}</button> : null}
+              <button type="button" className="mini catalog-read-cta" data-action={!b.isReading && b.isRead ? "reread" : undefined}
+                disabled={busy || (readingFeatures && !serverHistory)}
+                onClick={event => {
+                  if (b.isReading) requestFinish(b, event.currentTarget.getBoundingClientRect(), finishReading);
                   else stageStartReading(localReadingDay());
                 }}>
-                {b.isReading ? "读完" : b.isRead ? "重读" : "阅读"}</button>
+                {b.isReading ? "读毕" : b.isRead ? "重读" : "阅读"}</button>
             </div> : null}
           </div>
           <InventoryRail book={b} editable={canMaintain && !busy} onChange={states => stage({ states })} />
@@ -1281,8 +1383,8 @@ function Body({
         {pendingTags.size ? <span>· 关闭侧栏时移除划线标签</span> : null}
         <span className="catalog-footer-actions">
           {pending || removing.size || stagedOps.current.length ? <button type="button" className="mini xs catalog-abandon-btn" disabled={busy} onClick={() => {
-            buffered.current = undefined; setPending(undefined); setEditingKey(undefined);
-            stagedOps.current = []; setUiReading(undefined); setUiWish(undefined); setOpsTick((n) => n + 1);
+            buffered.current = undefined; setPending(undefined); setEditingKey(undefined); setEditingEditionIndex(null);
+            stagedOps.current = []; setUiReading(undefined); setClearWish(false); setOpsTick((n) => n + 1);
             if (saveNasBook) { setNasDraftDirty(buffered, false); setNasDraftDirty(readingMarker.current, false); }
             onMarkTags(b, new Set()); flash("已放弃本次修改");
           }}>放弃本次修改</button> : null}

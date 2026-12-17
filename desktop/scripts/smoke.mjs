@@ -524,7 +524,7 @@ check("能追加排序条件", sortsAfter === sortsBefore + 1, sortsBefore + " �
 await clickTab("全部");
 await wait(800);
 const thBefore = await js("document.querySelectorAll('.table thead th').length");
-await js(`[...document.querySelectorAll('.toolbar .mini')].find(b => b.textContent.startsWith('隐藏列')).click()`);
+await js(`[...document.querySelectorAll('.toolbar .mini')].find(b => b.textContent.startsWith('管理列')).click()`);
 await wait(350);
 await js(`[...document.querySelectorAll('.tpanel .tp-row')].find(e => e.textContent.includes('作者')).click()`);
 await wait(700);

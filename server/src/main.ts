@@ -21,6 +21,7 @@ import type { BookQuery, ReviewRow, SeriesQuery } from "../../desktop/shared/typ
 import { bookAssets, openAsset, withCover } from "./assets";
 import { seedDemo } from "./demo";
 import { createCommandService } from "./commands";
+import { clearAccountActivity } from "../../desktop/electron/services/activity";
 import { CommandError as RequestError } from "./requestError";
 import { accountGrants, AVATAR_LIMIT, openAccounts, type LibrarySetup } from "./accounts";
 import { BODY_LIMIT, bodyJson, credentials, json, SESSION_TTL } from "./http";
@@ -164,6 +165,7 @@ async function start(): Promise<void> {
       for (const table of ["nas_reading", "reading_entries", "reading_wishes", "author_wishes", "author_picks"]) {
         db.prepare(`DELETE FROM ${table} WHERE account_id = ?`).run(accountId);
       }
+      clearAccountActivity(db, accountId);
     });
   }, {
     info() {

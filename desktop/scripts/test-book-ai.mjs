@@ -44,12 +44,67 @@ const network = async (url, init) => {
   assert.match(body.messages.at(-1).content, /1901/);
   return answer(JSON.stringify({ candidates: [result] }));
 };
-const [candidate] = await fillBookAi(settings, "fixture-key", request, signal, network);
+const traceEvents = [];
+const [candidate] = await fillBookAi(settings, "fixture-key", request, signal, network, (event) => traceEvents.push(event));
+const metaEvent = traceEvents.find((item) => item.type === "meta");
+assert.ok(metaEvent);
+assert.equal(metaEvent.model, settings.model);
+assert.equal(metaEvent.prompt, settings.prompt);
+assert.match(metaEvent.systemMessage, /candidates/);
+assert.match(metaEvent.userMessage, /测试卷/);
+assert.ok(metaEvent.tools.some((tool) => tool.name === "wiki_search"));
+assert.ok(traceEvents.some((item) => item.type === "tool" && item.phase === "call" && item.name === "wiki_search"));
+assert.ok(traceEvents.some((item) => item.type === "tool" && item.phase === "result" && item.name === "wiki_search"));
+assert.ok(traceEvents.some((item) => item.type === "final"));
 assert.equal(candidate.publishDate, "1901-04-01");
 assert.equal(candidate.seriesIndex, 2);
 assert.equal(candidate.inferredVolume, true);
 assert.equal(candidate.subtitle, undefined);
 assert.deepEqual(candidate.categories, [{ group: "地区", name: "日本" }]);
+
+const richReply = parseBookAiReply(JSON.stringify({
+  candidates: [{
+    title: "藏本测试书",
+    authors: ["测试作者"],
+    mediaType: "小说",
+    firstEditionPublisher: "講談社",
+    firstEditionIsbn: "978-4-06-275637-2",
+    edition: {
+      name: "精装版",
+      publisher: "新星出版社",
+      publishDate: "2024-05",
+      isbn: "978-7-5133-5834-7",
+      boxSet: "午夜文库"
+    },
+    categories: [
+      { group: "地区", name: "日本" },
+      { group: "标签", name: "校园" },
+      { group: "标签", name: "青春" }
+    ],
+    sources: [
+      { field: "mediaType", url: fixtureUrl },
+      { field: "firstEditionPublisher", url: fixtureUrl },
+      { field: "firstEditionIsbn", url: fixtureUrl },
+      { field: "edition", url: fixtureUrl },
+      { field: "categories", url: fixtureUrl }
+    ]
+  }]
+}), new Set([fixtureUrl]))[0];
+assert.equal(richReply.mediaType, "小说");
+assert.equal(richReply.firstEditionPublisher, "講談社");
+assert.equal(richReply.firstEditionIsbn, "9784062756372");
+assert.deepEqual(richReply.edition, {
+  name: "精装版",
+  publisher: "新星出版社",
+  publishDate: "2024-05-01",
+  isbn: "9787513358347",
+  boxSet: "午夜文库"
+});
+assert.deepEqual(richReply.categories, [
+  { group: "地区", name: "日本" },
+  { group: "标签", name: "校园" },
+  { group: "标签", name: "青春" }
+]);
 assert.deepEqual(parseBookAiReply('{"candidates":[{"title":"独立作品"}]}', new Set())[0].authors, []);
 assert.throws(() => parseBookAiReply("malformed", new Set()), /格式无效/);
 assert.equal(parseBookAiReply(JSON.stringify({ candidates: [{ ...result, publishDate: "1901-02-30" }] }),
@@ -75,13 +130,25 @@ let doubanCalls = 0;
 let now = Date.now();
 const doubanTimes = [];
 const gate = createRequestGate({ gapMs: BOOK_AI_DOUBAN_GAP, now: () => now, wait: async (ms) => { now += ms; } });
+const doubanHtml = (id, title) => `<!doctype html><html><head><meta property="og:url" content="https://book.douban.com/subject/${id}/" /><meta property="og:title" content="${title}" /></head><body><div id="info"><span class="pl">作者</span>: 测试作者<br/><span class="pl">出版社:</span> 新星出版社<br/><span class="pl">出版年:</span> 2024-5<br/><span class="pl">丛书:</span> 午夜文库<br/><span class="pl">ISBN:</span> 9787513358347<br/></div><div id="db-tags-section"><a class="tag" href="/tag/推理">推理</a><a class="tag" href="/tag/校园">校园</a></div></body></html>`;
 const simulatedDouban = async (url) => {
-  doubanCalls++;
-  doubanTimes.push(now);
-  assert.ok(String(url).startsWith("https://book.douban.com/subject_search"));
-  if (String(url).includes("blocked")) return new Response("", { status: 429, headers: { "retry-after": "120" } });
-  const items = [1, 2].map((id) => ({ id, title: "豆瓣模拟书目", abstract: "作者 / 出版社 / 2000" }));
-  return new Response("<script>window.__DATA__ = " + JSON.stringify({ items }) + ";</script>");
+  const href = String(url);
+  if (href.startsWith("https://book.douban.com/isbn/")) {
+    doubanCalls++;
+    doubanTimes.push(now);
+    if (href.includes("9787513358347")) {
+      return new Response("", { status: 302, headers: { location: "https://book.douban.com/subject/123456/" } });
+    }
+    if (href.includes("9784062756372")) {
+      return new Response(doubanHtml("654321", "日文原版书"), { status: 200 });
+    }
+    if (href.includes("9780000000002")) {
+      return new Response("", { status: 302, headers: { location: "https://sec.douban.com/challenge" } });
+    }
+    return new Response("", { status: 429, headers: { "retry-after": "120" } });
+  }
+  assert.equal(href, "https://book.douban.com/subject/123456/");
+  return new Response(doubanHtml("123456", "豆瓣 ISBN 测试书"), { status: 200 });
 };
 const douban = (seconds = 60) => lookupTools({
   wiki: false, douban: true, doubanIntervalSeconds: seconds, tools: []
@@ -90,26 +157,28 @@ assert.equal(parseIntervalSeconds(undefined), 60);
 assert.equal(parseIntervalSeconds(" 95 "), 95);
 assert.equal(parseIntervalSeconds(3600), 3600);
 for (const invalid of [59, 3601, "", "1e2", null, true, 90.5, Infinity]) assert.equal(parseIntervalSeconds(invalid), undefined);
-assert.equal((await douban().run({ query: "same" }, signal)).length, 2);
-assert.equal((await douban().run({ query: "same" }, signal)).length, 2);
+const hit1 = await douban().run({ isbn: "978-7-5133-5834-7" }, signal);
+assert.equal(hit1.length, 1);
+assert.equal(hit1[0].url, "https://book.douban.com/subject/123456/");
+assert.match(hit1[0].text, /新星出版社/);
+assert.match(hit1[0].text, /午夜文库/);
+assert.match(hit1[0].text, /推理/);
+const hit1Cached = await douban().run({ isbn: "9787513358347" }, signal);
+assert.equal(hit1Cached.length, 1);
 assert.equal(doubanCalls, 1);
-assert.equal((await douban(95).run({ query: "custom interval" }, signal)).length, 2);
-assert.match((await douban().run({ query: "blocked" }, signal)).error, /限制访问/);
-assert.match((await douban().run({ query: "after" }, signal)).error, /冷却/);
+const hit2 = await douban(95).run({ isbn: "9784062756372" }, signal);
+assert.equal(hit2[0].url, "https://book.douban.com/subject/654321/");
+assert.match((await douban().run({ isbn: "9780000000002" }, signal)).error, /限制访问/);
+assert.match((await douban().run({ isbn: "9780306406157" }, signal)).error, /冷却/);
 assert.equal(doubanCalls, 3);
 assert.equal(doubanTimes[1] - doubanTimes[0], 95_000);
 assert.equal(doubanTimes[2] - doubanTimes[1], 60_000);
 
-let seriesDoubanCalls = 0;
 const isolatedGate = createRequestGate({ gapMs: BOOK_AI_DOUBAN_GAP });
-const [seriesDouban] = lookupTools({ wiki: false, douban: true, doubanIntervalSeconds: 60, tools: [] }, async (url) => {
-  assert.equal(new URL(url).searchParams.get("search_text"), "synthetic-series");
-  seriesDoubanCalls++;
-  return new Response('<script>window.__DATA__ = {"items":[{"id":"90","title":"合成系列"}]};</script>');
-}, { seriesQuery: "synthetic-series", gate: isolatedGate }).tools;
-assert.equal((await seriesDouban.run({ query: "do-not-look-up-individual-volume" }, signal)).length, 1);
-assert.match((await seriesDouban.run({ query: "second-volume" }, signal)).error, /次数/);
-assert.equal(seriesDoubanCalls, 1);
+const [singleDouban] = lookupTools({ wiki: false, douban: true, doubanIntervalSeconds: 60, tools: [] }, async () =>
+  new Response(doubanHtml("90", "单次限制测试"), { status: 200 }), { gate: isolatedGate }).tools;
+assert.equal((await singleDouban.run({ isbn: "9787111111115" }, signal)).length, 1);
+assert.match((await singleDouban.run({ isbn: "9787222222221" }, signal)).error, /次数/);
 
 const existing = { title: "测试卷一", seriesIndex: 1 };
 const resultWithTitle = (title, seriesIndex) => ({ ...result, title, seriesIndex,

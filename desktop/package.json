@@ -1,6 +1,6 @@
 {
   "name": "booklib",
-  "version": "0.3.16",
+  "version": "0.3.18-dev.2",
   "private": true,
   "license": "GPL-3.0-only",
   "description": "私人藏书管理",
@@ -63,8 +63,14 @@
     "artifactName": "booklib-${version}-windows-${arch}.${ext}",
     "win": {
       "extraResources": [
-        { "from": "build/icon.ico", "to": "icon.ico" },
-        { "from": "build/portable-update.ps1", "to": "portable-update.ps1" }
+        {
+          "from": "build/icon.ico",
+          "to": "icon.ico"
+        },
+        {
+          "from": "build/portable-update.ps1",
+          "to": "portable-update.ps1"
+        }
       ],
       "target": [
         {
