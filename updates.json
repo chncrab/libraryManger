@@ -2,31 +2,31 @@
   "schemaVersion": 1,
   "clients": {
     "stable": {
-      "version": "0.3.16",
+      "version": "0.3.18",
       "installer": {
-        "url": "https://github.com/chncrab/libraryManger/releases/download/v0.3.16/booklib-0.3.16-windows-x64-setup.exe",
-        "sha256": "b5b6a00213ca5b1ebd6d0d8d1a8251674313098b6b485ef8c44bf727fdf60528",
-        "size": 99160734
+        "url": "https://github.com/chncrab/libraryManger/releases/download/v0.3.18/booklib-0.3.18-windows-x64-setup.exe",
+        "sha256": "c7cc3a2b4cd1e43006ecbe983f1f26212458a4a35c4e63e329d0a2baf5e51fe5",
+        "size": 99197828
       },
       "portable": {
-        "url": "https://github.com/chncrab/libraryManger/releases/download/v0.3.16/booklib-0.3.16-windows-x64.zip",
-        "sha256": "fc3ec96cb70e8c4601824c29f78f4f34516b08b0f61da10e6f808e5a71a0fdb3",
-        "size": 131237314
+        "url": "https://github.com/chncrab/libraryManger/releases/download/v0.3.18/booklib-0.3.18-windows-x64.zip",
+        "sha256": "a8d9f9af6dbb816e3e9a7d4af4707376c7009cef5c4530f4e13277f956b4942c",
+        "size": 131287079
       }
     },
     "development": {
-      "version": "0.3.18-dev.1",
+      "version": "0.3.18-dev.2",
       "installer": {
-        "url": "https://github.com/chncrab/libraryManger/releases/download/v0.3.18-dev.1/booklib-0.3.18-dev.1-windows-x64-setup.exe",
-        "sha256": "2dec2b24e80c4c9e253fbfac082f5c7c1f282b72c00043be24e82e3f578a974f",
-        "size": 99188264
+        "url": "https://github.com/chncrab/libraryManger/releases/download/v0.3.18-dev.2/booklib-0.3.18-dev.2-windows-x64-setup.exe",
+        "sha256": "47d27db572b5d0850068ed85bb5c5d5621bdb9fec9b4a6de252eab684a0aedc4",
+        "size": 99197891
       },
       "portable": {
-        "url": "https://github.com/chncrab/libraryManger/releases/download/v0.3.18-dev.1/booklib-0.3.18-dev.1-windows-x64.zip",
-        "sha256": "234ebfba3310c186a5fb9145fe5fa759f691e41e71b3a0cf4eb6d0f927030624",
-        "size": 131273626
+        "url": "https://github.com/chncrab/libraryManger/releases/download/v0.3.18-dev.2/booklib-0.3.18-dev.2-windows-x64.zip",
+        "sha256": "9dbddc19e1c1f01f1954a05b7b1228cea7429992c5bd711bcea09e886420e721",
+        "size": 131287110
       }
     }
   },
-  "latestServer": "0.3.16"
+  "latestServer": "0.3.18"
 }
