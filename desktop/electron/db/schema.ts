@@ -463,5 +463,31 @@ export const MIGRATIONS: Migration[] = [
   ` },
   { version: 22, name: "active_wishes_only", sql: `
     DELETE FROM reading_wishes WHERE archived<>0;
+  ` },
+  { version: 23, name: "edition_isbns", sql: `
+    ALTER TABLE books ADD COLUMN first_edition_isbn TEXT;
+    ALTER TABLE books ADD COLUMN current_edition_isbn TEXT;
+    ALTER TABLE books ADD COLUMN first_edition_isbn_source TEXT;
+    ALTER TABLE books ADD COLUMN current_edition_isbn_source TEXT;
+    CREATE INDEX idx_books_current_isbn ON books(current_edition_isbn) WHERE deleted_at IS NULL;
+  ` },
+  { version: 24, name: "inventory_editions", sql: `
+    ALTER TABLE books ADD COLUMN first_edition_publisher TEXT NOT NULL DEFAULT '';
+    CREATE TABLE IF NOT EXISTS book_editions (
+      id             TEXT PRIMARY KEY,
+      book_id        TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+      ord            INTEGER NOT NULL DEFAULT 0,
+      name           TEXT NOT NULL DEFAULT '',
+      publish_date   TEXT NOT NULL DEFAULT '',
+      publisher      TEXT NOT NULL DEFAULT '',
+      part_count     INTEGER NOT NULL DEFAULT 1,
+      isbns_json     TEXT NOT NULL DEFAULT '[]',
+      box_set        TEXT NOT NULL DEFAULT '',
+      shelf_location TEXT NOT NULL DEFAULT '',
+      source_json    TEXT NOT NULL DEFAULT '',
+      created_at     TEXT NOT NULL,
+      updated_at     TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_book_editions_book ON book_editions(book_id, ord);
   ` }
 ];

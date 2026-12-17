@@ -165,6 +165,7 @@
 .catalog-field-display.hover-placeholder:focus-visible .hover-placeholder-text { opacity: 1; }
 .catalog-detail .detail-grip { opacity: .35; }
 .catalog-detail :is(.detail-row,.catalog-tag-row):hover .detail-grip, .catalog-detail .detail-grip:focus-visible { opacity: 1; }
+.catalog-header-actions { display: inline-flex; align-items: center; gap: 2px; flex: none; }
 .catalog-ghost-action {
   display: inline-flex; align-items: center; gap: 4px;
   padding: 2px 7px; border: 0; border-radius: 5px;

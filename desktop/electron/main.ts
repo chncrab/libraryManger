@@ -7,6 +7,11 @@ import { handleNasChannel } from "./nasBridge";
 import { registerUpdateIpc } from "./updateIpc";
 import { acknowledgePortableStartup, recoverPortableOnStartup, type PreparedPortableUpdate } from "./portableUpdate";
 import { registerBookAiIpc } from "./bookAiIpc";
+import { isbnSourceUrl, type IsbnReview } from "../shared/isbn";
+import { normalizeIsbn, classifyIsbnLanguage } from "../shared/isbnCore";
+import { validateEditionIsbn } from "./services/isbnStorage";
+import { lookupIsbn } from "./services/isbnLookup";
+import { DiskCache } from "./diskCache";
 import { nasLocalLibrary, synchronizeLibrary, type LocalSyncLibrary } from "./nasSync";
 import { applySyncSnapshot, captureSync, inspectSyncSnapshot, recoverLibrarySync, SyncError } from "./services/syncSnapshot";
 import { openDb, closeDb } from "./db";
@@ -912,6 +917,63 @@ async function confirmNasClose(): Promise<boolean> {
 
 function registerIpc(): void {
   registerBookAiIpc(() => win);
+  const isbnCache = new DiskCache(path.join(userData(), "isbn-cache"), 20 * 1024 * 1024, 800 * 1024);
+  let isbnRequest: { id: string; controller: AbortController } | undefined;
+  const isbnWindow = (event: Electron.IpcMainInvokeEvent) => {
+    if (event.sender !== win?.webContents || event.senderFrame?.parent !== null) throw new Error("窗口无法访问 ISBN 查询");
+  };
+  ipcMain.handle("isbn:lookup", async (event, query: unknown, id: string) => {
+    isbnWindow(event);
+    if (typeof id !== "string" || !/^[a-f0-9-]{36}$/.test(id)) throw new Error("无效的查询请求");
+    isbnRequest?.controller.abort();
+    const request = { id, controller: new AbortController() };
+    isbnRequest = request;
+    try {
+      return await lookupIsbn(query, isbnCache, request.controller.signal, process.env.BOOKLIB_GOOGLE_BOOKS_API_KEY);
+    } finally {
+      if (isbnRequest === request) isbnRequest = undefined;
+    }
+  });
+  ipcMain.handle("isbn:cancel", (event, id: string) => {
+    isbnWindow(event);
+    if (isbnRequest?.id === id) isbnRequest.controller.abort();
+  });
+  ipcMain.handle("isbn:openSource", async (event, url: string) => {
+    isbnWindow(event);
+    if (typeof url === "string" && url.length <= 1500 && isbnSourceUrl(url)) await shell.openExternal(url);
+  });
+  ipcMain.handle("isbn:review", (event, update?: IsbnReview) => {
+    isbnWindow(event);
+    const connection = nasConnection();
+    const scope = connection ? JSON.stringify(["isbn-review", connection.address, connection.id || connection.username])
+      : lib ? JSON.stringify(["isbn-review", lib.root]) : "";
+    if (!scope) return [];
+    const cached = isbnCache.read(scope, "pending");
+    let reviews: IsbnReview[] = [];
+    if (cached) {
+      try { const value = JSON.parse(cached.toString("utf8")); if (Array.isArray(value)) reviews = value; }
+      catch { /* 可重新查询公开候选 */ }
+    }
+    if (update && typeof update.id === "string" && update.id.length <= 128 && typeof update.title === "string" &&
+        typeof update.author === "string" && Array.isArray(update.candidates)) {
+      const candidates = update.candidates.slice(0, 16).flatMap(value => {
+        if (typeof value?.isbn !== "string" || value.isbn.length > 100 || !normalizeIsbn(value.isbn) ||
+            classifyIsbnLanguage(value.evidence?.language ?? "") !== "simplified") return [];
+        const edition = validateEditionIsbn({
+          ...value, evidence: { ...value.evidence, sources: Array.isArray(value.evidence?.sources) ? value.evidence.sources.slice(0, 1) : [] }
+        });
+        return edition ? [edition] : [];
+      });
+      reviews = reviews.filter(row => row.id !== update.id);
+      if (candidates.length) reviews.unshift({
+        id: update.id, title: update.title.slice(0, 160), author: update.author.slice(0, 100),
+        volume: typeof update.volume === "number" && Number.isFinite(update.volume) ? update.volume : null, candidates
+      });
+      reviews = reviews.slice(0, 40);
+      isbnCache.write(scope, "pending", Buffer.from(JSON.stringify(reviews)));
+    }
+    return reviews;
+  });
   registerUpdateIpc(() => win, async () => {
     if (libraryBusy || syncing || nasSyncInProgress()) return { ok: false, msg: "请等待书库切换或同步完成，再安装更新" };
     if (nasHasUnsaved()) return { ok: false, msg: "请先处理 NAS 中未保存或待确认的修改" };

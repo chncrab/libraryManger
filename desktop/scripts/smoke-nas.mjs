@@ -226,6 +226,14 @@ async function click(label, scope = "body") {
   assert.ok(clicked, "Missing button: " + label);
 }
 
+async function switchCatalogLayout(label) {
+  await click("更多", ".topbar");
+  await until("The More menu did not open", () => evaluate(() => !!document.querySelector(".nas-account-panel")));
+  await click("更多操作", ".nas-account-panel");
+  await until("The catalog layout action did not appear", () => has(".nas-account-panel", label));
+  await click(label, ".nas-account-panel");
+}
+
 async function closeReadingBackdrop() {
   const point = await evaluate(() => {
     const box = document.querySelector(".reading-dialog[open]").getBoundingClientRect();
@@ -411,7 +419,7 @@ try {
   if (proxy) {
     assert.ok(coverHits() - coverRequestsBefore <= 1, "The same cover missed the session cache");
     phase = "延迟筛选保留书架与热封面";
-    await click("书柜", ".toolbar");
+    await switchCatalogLayout("切换为书柜");
     const captureCover = () => evaluate((src) => {
       const image = [...document.querySelectorAll(".catalog-shelf .card img")].find(item => item.src === src);
       if (!image) return false;
@@ -456,7 +464,7 @@ try {
     observed.listReads = null;
     await click("清除条件", ".toolbar");
     await until("Clearing the filter did not restore the shelf", () => evaluate(() => document.querySelectorAll(".catalog-shelf .card").length === 3));
-    await click("表格", ".toolbar");
+    await switchCatalogLayout("切换为表格");
     await until("The catalog did not return to the table", () => has(".table", "冬夜列车"));
     const conditionalBefore = observed.conditional;
     const coverCheck = new URL(cover);

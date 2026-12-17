@@ -68,7 +68,7 @@ export function draftValuesOf(field: FieldDef, draft: BookPatch): string[] {
   if (!field.builtin) return draft.custom?.[field.key] || [];
   if (field.patchKey === "wishDay" && field.type === "switch") return draft.wishDay != null ? ["1"] : [];
   const value = draft[field.patchKey as keyof BookPatch];
-  if (Array.isArray(value)) return value;
+  if (Array.isArray(value)) return value.filter((item): item is string => typeof item === "string");
   if (typeof value === "boolean") return value ? ["1"] : [];
   if (typeof value === "number" || typeof value === "string") return value === "" ? [] : [String(value)];
   return [];

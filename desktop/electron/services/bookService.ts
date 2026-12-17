@@ -6,6 +6,7 @@ import { compareCountries, countryRankSql } from "../../shared/countries";
 import { BOOK_SEARCH_FIELDS, parseBookSearch, type BookSearchFieldTerm } from "../../shared/bookSearch";
 import { seriesDisplay } from "../../shared/seriesText";
 import { customOfBooks } from "./fieldService";
+import { storedEditionIsbn, loadBookEditions } from "./isbnStorage";
 
 /* 多字段排序：每个 key 对应一个可比较的表达式，方向另加。
    评分与读过日期这类有大量空值，空值统一沉到最后，不随升降序翻面 */
@@ -70,6 +71,7 @@ const rereadWhere = (alias: string) => `((${alias}.is_reading = 1 AND EXISTS (${
 const SELECT_ROW = `
 SELECT b.id, b.title, b.subtitle, b.original_title, b.original_subtitle, b.media_type,
        b.series_id, b.series_index, b.series_original_override, b.country, b.is_mystery, b.publish_date, b.publish_year,
+       b.first_edition_publisher, b.first_edition_isbn, b.first_edition_isbn_source, b.current_edition_isbn, b.current_edition_isbn_source,
        b.is_read, b.is_reading, b.read_start, b.read_date, b.rating, b.ebook_state, b.note, b.cover_file, b.cover_revision,
        CASE WHEN w.archived = 0 THEN w.day ELSE NULL END AS wish_day,
        (${rereadWhere("b")} AND b.is_reading = 1) AS rereading,
@@ -108,6 +110,10 @@ function toRow(r: any): BookRow {
     isMystery: !!r.is_mystery,
     publishDate: r.publish_date,
     publishYear: r.publish_year,
+    firstEditionPublisher: String(r.first_edition_publisher || ""),
+    firstEditionIsbn: storedEditionIsbn(r.first_edition_isbn, r.first_edition_isbn_source),
+    currentEditionIsbn: storedEditionIsbn(r.current_edition_isbn, r.current_edition_isbn_source),
+    editions: [],
     isRead: !!r.is_read,
     isReading: !!r.is_reading,
     rereading: !!r.rereading,
@@ -127,14 +133,16 @@ function toRow(r: any): BookRow {
   };
 }
 
-/** 自定义字段的值另外查一次，按批走，不塞进那条大查询里 */
+/** 自定义字段与藏本版本另外按批查一次，不塞进那条大查询里 */
 function attachCustom(db: DB, rows: BookRow[]): BookRow[] {
   if (!rows.length) return rows;
-  const map = customOfBooks(
-    db,
-    rows.map((r) => r.id)
-  );
-  for (const r of rows) r.custom = map[r.id] || {};
+  const ids = rows.map((r) => r.id);
+  const map = customOfBooks(db, ids);
+  const editionsMap = loadBookEditions(db, ids);
+  for (const r of rows) {
+    r.custom = map[r.id] || {};
+    r.editions = editionsMap[r.id] || [];
+  }
   return rows;
 }
 

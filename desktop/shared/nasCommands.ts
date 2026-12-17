@@ -3,7 +3,7 @@ export type NasEvent =
   | { type: "reviews:saveState" | "cats:changed" | "backup:changed" | "covers:batchProgress"; args: unknown[] };
 
 export const NAS_READ_COMMANDS = new Set([
-  "books:activity", "books:trash",
+  "books:activity", "books:trash", "books:isbnMatches", "books:legacyIsbns",
   "books:list", "books:fieldSuggestions", "books:get", "books:facets", "books:countries", "books:newOptions",
   "series:avg", "series:list", "series:books", "series:review", "read:timeline", "read:stats",
   "series:readingOrder", "read:history", "read:recommendations", "read:annual", "authors:works",

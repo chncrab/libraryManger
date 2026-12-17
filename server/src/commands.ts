@@ -6,6 +6,7 @@ import { recordActivity } from "../../desktop/electron/services/activity";
 import type { LibraryPaths } from "../../desktop/electron/services/libraryService";
 import { ReviewRuntime } from "../../desktop/electron/services/reviewRuntime";
 import { getBook } from "../../desktop/electron/services/bookService";
+import { IsbnValidationError } from "../../desktop/electron/services/isbnStorage";
 import { autoBackupWithReviews } from "../../desktop/electron/services/reviewBackup";
 import type { BookPatch, BookRow } from "../../desktop/shared/types";
 import type { NasGrants } from "../../desktop/shared/nas";
@@ -323,6 +324,9 @@ export function createCommandService(initialDb: DB, paths: LibraryPaths, configR
           const value = await run();
           // Staging remains in memory until flushed. A restart must allow it to be queued again.
           return input.name === "reviews:stage" && args[3] !== true ? value : remember(value);
+        }).catch((error: unknown) => {
+          if (error instanceof IsbnValidationError) throw new CommandError(400, error.message);
+          throw error;
         });
         writeTail = job;
         inFlight.set(key, { digest, promise: job });

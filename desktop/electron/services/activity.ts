@@ -15,7 +15,7 @@ type RecordRow = { seq: number; action: string; payload: string; undone: number;
 type Access = { reading: boolean; metadata: boolean; deleteBooks: boolean };
 type Apply = (id: string, patch: BookPatch) => unknown;
 const tracked = /^(books:(update|delete|restore|setRead|setRating|createDraft|create|copy|copyMany)|read:(applyEntries|startEntry|saveEntry|deleteReread|saveWish))$/;
-const metadata = ["title","subtitle","originalTitle","originalSubtitle","mediaType","country","publishDate",
+const metadata = ["title","subtitle","originalTitle","originalSubtitle","mediaType","country","publishDate","firstEditionPublisher","firstEditionIsbn","currentEditionIsbn","editions",
   "ebookState","note","seriesName","seriesOriginal","seriesIndex","authors","categories","states","custom"] as const;
 
 function init(db: DB) {

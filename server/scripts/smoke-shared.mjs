@@ -37,6 +37,8 @@ if (process.argv.includes("--after-recreate")) {
   assert.match(member.profile.avatar, /^data:image\/png;base64,/);
   assert.equal(member.appearance.buttonStyle, "ghost");
   assert.equal((await get(api + "/books/" + id, member.token)).book.readDate, "2026-02-03");
+  assert.equal((await get(api + "/books/" + id, member.token)).book.firstEditionIsbn.isbn, "9784062836630");
+  assert.equal((await get(api + "/books/" + id, member.token)).book.currentEditionIsbn.isbn, "9787532153176");
   const history = await command(member.token, "read:history", [id]);
   assert.equal(history.length, 2);
   assert.equal(history[0].note, "仅本账号的重读随记");
@@ -237,6 +239,27 @@ if (process.argv.includes("--after-recreate")) {
   assert.equal((await command(admin.token, "series:saveReadingOrder", [demoSeries, ["demo-spring", id], []])).ok, true);
   assert.deepEqual((await command(a.token, "series:readingOrder", [demoSeries])).readBookIds, [id]);
   assert.deepEqual((await command(a.token, "read:recommendations", [])).find((book) => book.id === id).readingOrder, 1);
+
+  const isbnEvidence = { title: "合成简体版", language: "zh-Hans", publisher: "合成出版社",
+    date: "2015", edition: "1", translator: "", format: "平装", sources: ["https://example.com/books/fixture"] };
+  const beforeIsbn = (await command(admin.token, "books:get", [id])).book;
+  assert.equal(beforeIsbn.firstEditionIsbn, null);
+  await command(a.token, "books:update", [id, { currentEditionIsbn: { isbn: "9787532153176" } }], 403);
+  await command(view.token, "books:update", [id, { currentEditionIsbn: { isbn: "9787532153177" } }], 400);
+  await command(view.token, "books:update", [id, {
+    firstEditionIsbn: { isbn: "4-06-283663-7" }, currentEditionIsbn: { isbn: "978-7-5321-5317-6", evidence: isbnEvidence }
+  }]);
+  const sharedIsbn = (await command(a.token, "books:get", [id])).book;
+  assert.equal(sharedIsbn.firstEditionIsbn.isbn, "9784062836630");
+  assert.equal(sharedIsbn.currentEditionIsbn.isbn, "9787532153176");
+  assert.deepEqual(sharedIsbn.currentEditionIsbn.evidence, isbnEvidence);
+  assert.equal(sharedIsbn.publishDate, beforeIsbn.publishDate);
+  assert.equal((await command(a.token, "books:isbnMatches", [["978-7-5321-5317-6"], "demo-spring"]))[0].id, id);
+  assert.deepEqual(await command(a.token, "books:isbnMatches", [["9787532153176"], id]), []);
+  const staleIsbn = createHash("sha256").update(JSON.stringify(beforeIsbn)).digest("base64url");
+  await send(api + "/commands", {
+    name: "books:update", args: [id, { currentEditionIsbn: null }], bookVersion: staleIsbn, key: randomUUID()
+  }, { token: admin.token, status: 409 });
 
   const avatar = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8zwAAAgEBAY+e2ioAAAAASUVORK5CYII=";
   await send(api + "/account/profile", { nickname: "同名读者", avatar }, { token: a.token });

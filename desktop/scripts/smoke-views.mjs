@@ -1180,6 +1180,88 @@ fs.watchFile(closeRequest, { interval: 100, persistent: false }, (stat) => {
     check("详情封面加宽且无外框", narrow.cover > 125 && narrow.border === 0, JSON.stringify(narrow));
     check("阅读按钮底边和封面对齐", narrow.bottomGap < 1 && wide.bottomGap < 1);
     check("加宽侧栏后标题自动放大并保持单行", wide.size > narrow.size && wide.lines === 1, JSON.stringify(wide));
+    assert(await namedButton(".drawer.on", "出版与系列"));
+    await until("出版与系列展示初版出版社与初版 ISBN 且无右侧操作按钮", () => run(() =>
+      document.querySelectorAll(".isbn-field-row").length === 2 &&
+      !document.querySelector('.isbn-fields button[aria-label="复制初版 ISBN"]') &&
+      ![...document.querySelectorAll(".isbn-fields button")].some(b => b.textContent.includes("查找 ISBN"))));
+    const setFieldValue = (selector, value) => run((sel, val) => {
+      const input = document.querySelector(sel);
+      if (!input) return false;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, val);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      return true;
+    }, selector, value);
+    assert(await namedButton(".isbn-fields", "编辑初版出版社"));
+    assert(await setFieldValue('.isbn-fields input[aria-label="初版出版社"]', "東京創元社"));
+    await run(() => {
+      const input = document.querySelector('.isbn-fields input[aria-label="初版出版社"]');
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    await until("初版出版社进入详情草稿", () => run(() =>
+      document.querySelector('.isbn-fields button[aria-label="编辑初版出版社"]')?.textContent.includes("東京創元社")));
+    assert(await namedButton(".isbn-fields", "编辑初版 ISBN"));
+    assert(await setFieldValue('.isbn-fields input[aria-label="初版 ISBN"]', "9784062836631"));
+    await run(() => {
+      const input = document.querySelector('.isbn-fields input[aria-label="初版 ISBN"]');
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    await until("不接受无效 ISBN", () => run(() => document.querySelector(".isbn-fields [role=status]")?.textContent.includes("校验失败")));
+    assert(await setFieldValue('.isbn-fields input[aria-label="初版 ISBN"]', "ISBN-10: 4-06-283663-7"));
+    await run(() => {
+      const input = document.querySelector('.isbn-fields input[aria-label="初版 ISBN"]');
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    await until("ISBN-10 规范化且进入详情草稿", () => run(() =>
+      document.querySelector(".isbn-fields .isbn-number")?.textContent === "9784062836630"));
+    assert(await namedButton('.catalog-section[data-section="inventory"]', "＋ 添加藏本版本"));
+    await until("展开库存藏本编辑器", () => run(() => !!document.querySelector('.edition-editor')));
+    assert(await setFieldValue('.edition-editor input[name="publishDate"]', "2014-06"));
+    assert(await setFieldValue('.edition-editor input[name="publisher"]', "上海文艺出版社"));
+    assert(await setFieldValue('.edition-editor input[name="partCount"]', "2"));
+    await until("分册设为 2 后生成上册与下册输入框", () => run(() =>
+      document.querySelectorAll('.edition-editor .edition-isbn-editor-row').length === 2));
+    assert(await setFieldValue('.edition-editor input[aria-label="上册 ISBN"]', "9787532153176"));
+    assert(await setFieldValue('.edition-editor input[aria-label="下册 ISBN"]', "9787513306775"));
+    assert(await namedButton('.edition-editor', "保存版本"));
+    await until("单藏本隐藏序号、隐藏空套装书架位置且编辑删除默认悬停显示", () => run(() => {
+      const card = document.querySelector('.edition-card:not(.edition-editor)');
+      const heading = card?.querySelector("h4")?.textContent;
+      const tags = [...(card?.querySelectorAll(".edition-isbn-tag") || [])].map(n => n.textContent);
+      const labels = [...(card?.querySelectorAll(".edition-fields dt") || [])].map(n => n.textContent);
+      const actionsOpacity = card ? getComputedStyle(card.querySelector(".edition-card-actions")).opacity : "";
+      return heading === "藏本" && tags.join("|") === "上册：|下册：" &&
+        !labels.includes("分册") && !labels.includes("套装") && !labels.includes("书架位置") &&
+        actionsOpacity === "0";
+    }));
+    assert(await run(() => {
+      const btn = document.querySelector('.catalog-section[data-section="inventory"] .catalog-empty-toggle');
+      if (!btn) return false;
+      btn.click();
+      return true;
+    }));
+    await until("点击显示空字段后展现空缺的套装与书架位置", () => run(() => {
+      const labels = [...document.querySelectorAll('.edition-card:not(.edition-editor) .edition-fields dt')].map(n => n.textContent);
+      return labels.includes("套装") && labels.includes("书架位置");
+    }));
+    assert(await namedButton('.catalog-section[data-section="inventory"]', "＋ 添加藏本版本"));
+    await until("添加第 2 个藏本版本", () => run(() => !!document.querySelector('.edition-editor')));
+    assert(await setFieldValue('.edition-editor input[name="publishDate"]', "2020-01"));
+    assert(await setFieldValue('.edition-editor input[name="publisher"]', "新星出版社"));
+    assert(await setFieldValue('.edition-editor input[name="partCount"]', "2"));
+    await until("第 2 个藏本分册设为 2", () => run(() =>
+      document.querySelectorAll('.edition-editor .edition-isbn-editor-row').length === 2));
+    assert(await setFieldValue('.edition-editor input[aria-label="上册 ISBN"]', "9787513348379"));
+    assert(await setFieldValue('.edition-editor input[aria-label="下册 ISBN"]', "9787513348379"));
+    assert(await namedButton('.edition-editor', "保存版本"));
+    await until("两个藏本按序号展示且同号分册折叠显示", () => run(() => {
+      const cards = [...document.querySelectorAll('.edition-card:not(.edition-editor)')];
+      if (cards.length !== 2) return false;
+      const titles = cards.map(c => c.querySelector("h4")?.textContent).join(",");
+      const labels2 = [...cards[1].querySelectorAll(".edition-fields dt")].map(n => n.textContent);
+      const values2 = [...cards[1].querySelectorAll(".edition-fields dd")].map(n => n.textContent);
+      return titles === "藏本 1,藏本 2" && labels2.includes("分册") && values2.includes("上册、下册");
+    }));
     await until("真实封面取色覆盖侧栏", () => run(() => {
       const drawer = document.querySelector('.drawer.catalog-detail.on[data-cover-tint="full"]');
       if (!drawer?.querySelector("img.dc")?.naturalWidth) return false;
@@ -1198,6 +1280,15 @@ fs.watchFile(closeRequest, { interval: 100, persistent: false }, (stat) => {
     await until("按当前书目排序切到下一本", () => run(() => {
       const title = document.querySelector(".drawer.on .catalog-summary h3");
       return title && !title.textContent.includes("银河英雄传说 1 黎明篇");
+    }));
+    await until("切换书目后初版资料与库存藏本已落库", () => run(async () => {
+      const record = await window.api.getBook("n1");
+      return record?.book.firstEditionPublisher === "東京創元社" &&
+        record.book.firstEditionIsbn?.isbn === "9784062836630" &&
+        record.book.currentEditionIsbn?.isbn === "9787532153176" &&
+        record.book.editions?.length === 2 &&
+        record.book.editions[0].isbns?.length === 2 &&
+        record.book.editions[1].isbns?.[0]?.isbn === "9787513348379";
     }));
     await run(() => document.querySelector('tr[data-book-id="n2"] .iconcell').click());
     await until("未读书不加封面角标，阅读用橙色", () => run(() => {

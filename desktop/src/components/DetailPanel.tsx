@@ -11,6 +11,8 @@ import CtxMenu from "./CtxMenu";
 import { normalizeFieldOrder } from "./useFieldOrder";
 import { CatalogCover, useCoverTint, type CatalogAppearance } from "./CatalogAppearance";
 import { CoverReadingBadge } from "./CoverReadingBadge";
+import BookIsbnFields from "./BookIsbnFields";
+import BookEditionsSection, { countEmptyEditionFields } from "./BookEditionsSection";
 import { DetailCategories, InventoryRail } from "./DetailCatalogControls";
 import { loadJson, saveJson } from "../store";
 import type { RequestFinish } from "./FinishDialog";
@@ -237,7 +239,7 @@ interface DetailLayout {
 }
 
 const editableFieldGroups = ["publication", "basic", "history"];
-const defaultSectionOrder = ["basic", "publication", "tags", "history", "readingAxis", "authorWorks", "review"];
+const defaultSectionOrder = ["basic", "publication", "inventory", "tags", "history", "readingAxis", "authorWorks", "review"];
 
 function fitTitleFont(width: number, min: number, max: number, measure: (fontSize: number) => number): number {
   if (!Number.isFinite(width) || width <= 0 || measure(max) <= width) return max;
@@ -381,6 +383,7 @@ function Body({
   }, [coverTone.tone, appearance.tint]);
   const [editingKey, setEditingKey] = useState<string>();
   const [showEmpty, setShowEmpty] = useState<string[]>([]);
+  const [editingEditionIndex, setEditingEditionIndex] = useState<number | null>(null);
   const [addingTags, setAddingTags] = useState(false);
   const [suppressedGhost, setSuppressedGhost] = useState<string | null>(null);
   const [reordering, setReordering] = useState(false);
@@ -1138,7 +1141,68 @@ function Body({
       }
       case "publication": {
         const g = fieldGroup("publication");
-        return section("publication", "出版与系列", b.seriesName || "非系列书籍", false, g.content, { headerAction: g.headerAction });
+        return section("publication", "出版与系列", b.seriesName || "非系列书籍", false, <>
+          {g.content}
+          <BookIsbnFields key={b.id} book={b} editable={canMaintain && !busy && !offline} onChange={stage} />
+        </>, { headerAction: g.headerAction });
+      }
+      case "inventory": {
+        const editions = b.editions || [];
+        const count = editions.length;
+        const emptyCount = countEmptyEditionFields(editions);
+        const showingEmpty = showEmpty.includes("inventory");
+        const canEditInventory = canMaintain && !busy && !offline;
+        const headerAction = (emptyCount > 0 || (canEditInventory && editingEditionIndex === null)) ? (
+          <span className="catalog-header-actions">
+            {emptyCount > 0 ? (
+              <button
+                type="button"
+                className="catalog-ghost-action catalog-empty-toggle"
+                aria-expanded={showingEmpty}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  setSuppressedGhost("inventory");
+                  setShowEmpty((values) =>
+                    values.includes("inventory")
+                      ? values.filter((key) => key !== "inventory")
+                      : [...values, "inventory"]
+                  );
+                }}
+              >
+                {showingEmpty ? "隐藏空字段" : "显示空字段 · " + emptyCount}
+              </button>
+            ) : null}
+            {canEditInventory && editingEditionIndex === null ? (
+              <button
+                type="button"
+                className="catalog-ghost-action catalog-edition-add"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  setSuppressedGhost("inventory");
+                  setEditingEditionIndex(editions.length);
+                }}
+              >
+                ＋ 添加藏本版本
+              </button>
+            ) : null}
+          </span>
+        ) : undefined;
+        return section(
+          "inventory",
+          "库存",
+          count ? `${count} 个藏本版本` : "暂无藏本",
+          true,
+          <BookEditionsSection
+            key={b.id}
+            editions={editions}
+            editable={canEditInventory}
+            editingIndex={editingEditionIndex}
+            onEditingIndexChange={setEditingEditionIndex}
+            showEmpty={showingEmpty}
+            onChange={stage}
+          />,
+          { headerAction }
+        );
       }
       case "tags":
         return section("tags", "分类与标签", "", true, <DetailCategories names={b.categories} cats={cats}
@@ -1319,7 +1383,7 @@ function Body({
         {pendingTags.size ? <span>· 关闭侧栏时移除划线标签</span> : null}
         <span className="catalog-footer-actions">
           {pending || removing.size || stagedOps.current.length ? <button type="button" className="mini xs catalog-abandon-btn" disabled={busy} onClick={() => {
-            buffered.current = undefined; setPending(undefined); setEditingKey(undefined);
+            buffered.current = undefined; setPending(undefined); setEditingKey(undefined); setEditingEditionIndex(null);
             stagedOps.current = []; setUiReading(undefined); setClearWish(false); setOpsTick((n) => n + 1);
             if (saveNasBook) { setNasDraftDirty(buffered, false); setNasDraftDirty(readingMarker.current, false); }
             onMarkTags(b, new Set()); flash("已放弃本次修改");

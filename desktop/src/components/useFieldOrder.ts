@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { loadJson, saveJson } from "../store";
 
-const defaultAnchors: Record<string, string> = { wish: "reading", wishDate: "readStart" };
+const defaultAnchors: Record<string, string> = { wish: "reading", wishDate: "readStart", inventory: "tags" };
 
 /**
  * 把存下来的键序套到当前键集合上。

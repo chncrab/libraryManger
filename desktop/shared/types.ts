@@ -6,6 +6,7 @@ import type { CatalogFacetRule, ReadingFacet } from "./catalogFacets";
 import type { NewBookInput, NewBookOptions, NewBookResult } from "./bookCreation";
 import type { SkinInstallResult, SkinListResult } from "./skins";
 import type { ViewPreferenceKey, ViewPreferences } from "./viewPreferences";
+import type { BookEdition, EditionIsbn, IsbnLookupResult, IsbnMatch, IsbnQuery, IsbnReview } from "./isbn";
 import type { UpdateInstallResult, UpdateStatus } from "./updates";
 import type { ReadingAttempt, ReadingAttemptInput, ReadingVersion, StagedReadingOp, ReadingFeatureResult, SeriesOrder, AuthorWorks } from "./readingFeatures";
 import type { InsightBook, InsightReading } from "./readingInsights";
@@ -136,6 +137,10 @@ export interface BookRow {
   isMystery: boolean;
   publishDate: string;
   publishYear: number | null;
+  firstEditionPublisher?: string;
+  firstEditionIsbn?: EditionIsbn | null;
+  currentEditionIsbn?: EditionIsbn | null;
+  editions?: BookEdition[];
   isRead: boolean;
   /** 是否正在阅读。与 isRead 互斥，勾一个会清掉另一个 */
   isReading: boolean;
@@ -615,6 +620,10 @@ export interface BookPatch {
   mediaType?: string;
   country?: string;
   publishDate?: string;
+  firstEditionPublisher?: string;
+  firstEditionIsbn?: EditionIsbn | null;
+  currentEditionIsbn?: EditionIsbn | null;
+  editions?: BookEdition[];
   isRead?: boolean;
   isReading?: boolean;
   wishDay?: string | null;
@@ -817,6 +826,12 @@ export interface BooklibApi {
   setRead(id: string, read: boolean): Promise<boolean>;
   setRating(id: string, rating: number | null): Promise<boolean>;
   updateBook(id: string, patch: BookPatch, expected?: BookRow, batch?: string): Promise<BookRow | null>;
+  isbnMatches(isbns: string[], bookId: string): Promise<IsbnMatch[]>;
+  legacyIsbns(bookId: string): Promise<string[]>;
+  lookupIsbn(query: IsbnQuery, requestId: string): Promise<IsbnLookupResult>;
+  cancelIsbnLookup(requestId: string): Promise<void>;
+  openIsbnSource(url: string): Promise<void>;
+  isbnReview(update?: IsbnReview): Promise<IsbnReview[]>;
   deleteBook(id: string, batch?: string): Promise<boolean>;
   activity(): Promise<{seq:number; action:string; time:number; undone:boolean; books:{id:string;title:string}[]}[]>;
   replay(redo: boolean, seq?: number): Promise<string>;

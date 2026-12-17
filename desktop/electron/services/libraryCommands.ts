@@ -23,6 +23,7 @@ import { readViews, saveViews, updateViewCategories } from "./viewService";
 import { attachedReview, searchReviewText } from "./libraryReads";
 import type { ReviewRuntime } from "./reviewRuntime";
 import { survey, type LibraryPaths } from "./libraryService";
+import { isbnMatches, legacyIsbns } from "./isbnStorage";
 
 export function libraryCommands({ D, paths, reviewRuntime, flushReviews, notify, readingAccount, activityGrants }: {
   activityGrants?: Parameters<typeof activityCommands>[3];
@@ -44,6 +45,8 @@ export function libraryCommands({ D, paths, reviewRuntime, flushReviews, notify,
   const commands = {
     ...readingFeatureCommands(D, readingAccount),
     "books:list": (q: BookQuery) => listBooks(D(), q || {}),
+    "books:isbnMatches": (isbns: string[], id: string) => isbnMatches(D(), isbns, id),
+    "books:legacyIsbns": (id: string) => typeof id === "string" ? legacyIsbns(D(), id) : [],
     "books:fieldSuggestions": (q: BookQuery, field: string, prefix: string, seriesMode: boolean) => suggestBookField(D(), q || {}, field, prefix, seriesMode === true),
     "books:get": (id: string) => {
       const db = D();
