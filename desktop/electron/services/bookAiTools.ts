@@ -1,10 +1,9 @@
-import Database from "better-sqlite3";
-import type { BookAiSettings } from "../../shared/bookAi";
+import type { BookAiSettings, BookAiToolEvent } from "../../shared/bookAi";
 import { MIN_INTERVAL_SECONDS } from "../../shared/intervalSeconds";
 import { readSmallJson, readSmallText, retryAfterTime } from "../httpJson";
 import { evidenceUrl, object, smallText } from "./bookAiResult";
 import type { ChatTool } from "./chatToolLoop";
-import { BlockedError, detailOf, searchKeyword, searchPageError, type Http } from "./coverFetch";
+import { BlockedError, normIsbn, parseSubject, subjectIdOf } from "./coverFetch";
 import { createRequestGate, RequestCooldownError, type RequestGate } from "./requestGate";
 
 export type Evidence = { url: string; title: string; text: string; pageid?: number };
@@ -17,16 +16,45 @@ const DOUBAN_COOLDOWN = 15 * 60_000;
 export const BOOK_AI_DOUBAN_GAP = MIN_INTERVAL_SECONDS * 1000;
 const QUERY = { type: "string", maxLength: 250 };
 const LANGUAGE = { type: "string", enum: LANGS };
-let doubanCache: Database.Database | undefined;
+const DOUBAN_HEADERS = {
+  "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+  Referer: "https://book.douban.com/"
+};
 const doubanGate = createRequestGate({ gapMs: BOOK_AI_DOUBAN_GAP });
 const recentDouban = new Map<string, { at: number; output: Evidence[] }>();
 
-function doubanDb() {
-  if (!doubanCache) {
-    doubanCache = new Database(":memory:");
-    doubanCache.exec("CREATE TABLE cover_cache (kind TEXT, q TEXT, payload TEXT, fetched_at TEXT, PRIMARY KEY (kind,q))");
+function extractDoubanTags(html: string): string[] {
+  const seen = new Set<string>();
+  const add = (raw: string) => {
+    const clean = raw.replace(/<[^>]*>/g, " ").replace(/&nbsp;/gi, " ").replace(/\s+/g, " ").trim();
+    if (clean && clean !== "..." && clean.length <= 24 && !seen.has(clean)) seen.add(clean);
+  };
+  const section = html.match(/<div[^>]+id=["']db-tags-section["'][^>]*>([\s\S]*?)<\/div>/i)?.[1] || "";
+  for (const m of section.matchAll(/<a\b[^>]*>([\s\S]*?)<\/a>/gi)) {
+    add(m[1]);
+    if (seen.size >= 12) break;
   }
-  return doubanCache;
+  if (!seen.size) {
+    const criteria = html.match(/\bcriteria\s*=\s*['"]([^'"]+)['"]/i)?.[1] || "";
+    for (const part of criteria.split("|")) {
+      const m = part.match(/^\d+:(.+)$/);
+      if (m) add(m[1]);
+      if (seen.size >= 12) break;
+    }
+  }
+  return [...seen];
+}
+
+function isAllowedDoubanSubjectRedirect(location: string | null): string {
+  if (!location) return "";
+  try {
+    const target = new URL(location, "https://book.douban.com/");
+    if (target.origin !== "https://book.douban.com") return "";
+    if (!/^\/subject\/\d+\/?$/.test(target.pathname)) return "";
+    return `https://book.douban.com${target.pathname.endsWith("/") ? target.pathname : target.pathname + "/"}`;
+  } catch {
+    return "";
+  }
 }
 
 export function providerUrl(value: string): URL {
@@ -42,7 +70,7 @@ export function providerUrl(value: string): URL {
 }
 
 export function lookupTools(settings: Pick<BookAiSettings, "wiki" | "douban" | "doubanIntervalSeconds" | "tools">, fetcher: Fetcher = fetch,
-  options?: { seriesQuery?: string; gate?: RequestGate }) {
+  options?: { gate?: RequestGate; onTool?: (event: Omit<BookAiToolEvent, "type">) => void }) {
   const links = new Set<string>();
   const evidence = new Map<string, Evidence>();
   const completed = new Map<string, Promise<Reply>>();
@@ -64,12 +92,32 @@ export function lookupTools(settings: Pick<BookAiSettings, "wiki" | "douban" | "
         if (!pending) {
           if (toolRuns >= 7) return { error: "本次检索次数已用完" };
           toolRuns++;
+          options?.onTool?.({ phase: "call", name, args: JSON.stringify(args) });
           pending = run(args, signal).then((reply) => {
-            if (Array.isArray(reply)) for (const row of reply) {
-              links.add(row.url);
-              if ((evidence.get(row.url)?.text.length ?? -1) < row.text.length) evidence.set(row.url, row);
+            if (Array.isArray(reply)) {
+              for (const row of reply) {
+                links.add(row.url);
+                if ((evidence.get(row.url)?.text.length ?? -1) < row.text.length) evidence.set(row.url, row);
+              }
+              options?.onTool?.({
+                phase: "result",
+                name,
+                summary: reply.length
+                  ? `命中 ${reply.length} 条资料：${reply.map((r) => r.title).filter(Boolean).join(" / ")}`
+                  : "无命中结果",
+                urls: reply.map((r) => r.url)
+              });
+            } else {
+              options?.onTool?.({ phase: "result", name, error: reply.error });
             }
             return reply;
+          }).catch((error) => {
+            options?.onTool?.({
+              phase: "result",
+              name,
+              error: error instanceof Error ? error.message : "检索调用失败"
+            });
+            throw error;
           });
           completed.set(key, pending);
         }
@@ -82,7 +130,7 @@ export function lookupTools(settings: Pick<BookAiSettings, "wiki" | "douban" | "
     const query = new URLSearchParams({ ...params, format: "json", formatversion: "2" });
     const response = await fetcher(`https://${lang}.wikipedia.org/w/api.php?${query}`, {
       redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
-      headers: { "User-Agent": "BookLibrary/0.3.13 (https://github.com/chncrab/libraryManger)" }
+      headers: { "User-Agent": "BookLibrary/0.3.18 (https://github.com/chncrab/libraryManger)" }
     });
     if (!response.ok) throw new Error("维基百科查询暂不可用");
     return object(await readSmallJson(response, 1_500_000));
@@ -118,54 +166,95 @@ export function lookupTools(settings: Pick<BookAiSettings, "wiki" | "douban" | "
     return [{ ...page, text: smallText(object(result?.parse)?.wikitext, 12_000) || page.text }];
   });
 
-  const douban = tool("douban_lookup", "Look up one title and optional author on Douban for edition evidence.", {
-    query: QUERY
+  const doubanIsbn = tool("douban_isbn_lookup", "Fetch exact Douban book page details directly via https://book.douban.com/isbn/{isbn}/ using an ISBN-10 or ISBN-13.", {
+    isbn: QUERY
   }, async (args, signal) => {
-    const query = smallText(options?.seriesQuery || args.query, 250);
-    if (!query || didDouban) return { error: "本次豆瓣查询次数已用完" };
+    const isbn = normIsbn(smallText(args.isbn, 60));
+    if (!isbn) return { error: "请提供有效的 10 位或 13 位 ISBN" };
+    if (didDouban) return { error: "本次豆瓣 ISBN 查询次数已用完" };
     didDouban = true;
-    const key = query.normalize("NFKC").replace(/\s+/g, " ").toLowerCase();
-    const saved = recentDouban.get(key);
+    const saved = recentDouban.get(isbn);
     if (saved && Date.now() - saved.at < TWELVE_HOURS) return saved.output;
     const gate = options?.gate ?? doubanGate;
-    const http: Http = {
-      async text(url, headers) {
-        return gate.run(signal, async () => {
-          const response = await fetcher(url, {
-            headers, redirect: "manual", signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)])
-          });
-          const now = Date.now();
-          const cooldown = () => gate.pauseUntil(Math.max(now + DOUBAN_COOLDOWN,
-            retryAfterTime(response.headers.get("retry-after"), now) || 0));
-          if ([403, 418, 429, 503].includes(response.status) || (response.status >= 300 && response.status < 400)) {
+    const fetchDoubanPage = async (url: string, now: number) => {
+      const response = await fetcher(url, {
+        headers: DOUBAN_HEADERS,
+        redirect: "manual",
+        signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)])
+      });
+      const cooldown = () => gate.pauseUntil(Math.max(
+        now + DOUBAN_COOLDOWN,
+        retryAfterTime(response.headers.get("retry-after"), now) || 0
+      ));
+      if ([403, 418, 429, 503].includes(response.status)) {
+        cooldown();
+        await response.body?.cancel().catch(() => undefined);
+        throw new BlockedError(response.status);
+      }
+      return { response, cooldown };
+    };
+    try {
+      const { finalUrl, text } = await gate.run(signal, async () => {
+        const now = Date.now();
+        const entryUrl = `https://book.douban.com/isbn/${isbn}/`;
+        let currentUrl = entryUrl;
+        let { response, cooldown } = await fetchDoubanPage(entryUrl, now);
+        if (response.status >= 300 && response.status < 400) {
+          const nextUrl = isAllowedDoubanSubjectRedirect(response.headers.get("location"));
+          await response.body?.cancel().catch(() => undefined);
+          if (!nextUrl) {
+            cooldown();
+            throw new BlockedError(response.status);
+          }
+          currentUrl = nextUrl;
+          ({ response, cooldown } = await fetchDoubanPage(nextUrl, now));
+          if (response.status >= 300 && response.status < 400) {
             cooldown();
             await response.body?.cancel().catch(() => undefined);
             throw new BlockedError(response.status);
           }
-          const text = await readSmallText(response, 2_000_000);
-          if (/<title>[^<]*(?:安全验证|访问受限|验证码)/.test(text) || searchPageError(text)) {
-            cooldown();
-            throw new BlockedError(429);
-          }
-          return { status: response.status, url, text };
-        }, settings.doubanIntervalSeconds * 1000);
-      },
-      async bytes() { throw new Error("书目补全无需下载封面"); }
-    };
-    try {
-      const db = doubanDb();
-      const match = await searchKeyword(db, http, query, "site");
-      const found = match.list.filter((item) => /^\d+$/.test(item.id)).slice(0, 3);
-      const first = found[0];
-      // Only read a detail page if the search identifies a single candidate.
-      const detail = !options?.seriesQuery && found.length === 1 && first ? await detailOf(db, http, first.id) : null;
-      const output = found.map((item) => ({
-        url: "https://book.douban.com/subject/" + item.id + "/", title: item.title,
-        text: smallText(JSON.stringify({ authors: item.authors, year: item.year, publisher: item.publisher,
-          edition: detail?.id === item.id ? detail.info : undefined }), 1600)
-      }));
+        }
+        if (response.status === 404) {
+          await response.body?.cancel().catch(() => undefined);
+          return { finalUrl: currentUrl, text: "" };
+        }
+        if (response.status !== 200) {
+          await response.body?.cancel().catch(() => undefined);
+          throw new Error(`豆瓣 ISBN 页面返回 HTTP ${response.status}`);
+        }
+        const html = await readSmallText(response, 2_000_000);
+        if (/<title>[^<]*(?:安全验证|访问受限|验证码)/.test(html)) {
+          cooldown();
+          throw new BlockedError(429);
+        }
+        return { finalUrl: currentUrl, text: html };
+      }, settings.doubanIntervalSeconds * 1000);
+
+      if (!text) return { error: "豆瓣未收录该 ISBN" };
+      const subjectId = subjectIdOf(text);
+      const subject = parseSubject(text, subjectId);
+      const tags = extractDoubanTags(text);
+      if (!subject.title && !Object.keys(subject.info).length) {
+        return { error: "未能从豆瓣页面解析到书目详情" };
+      }
+      const canonicalUrl = subjectId
+        ? `https://book.douban.com/subject/${subjectId}/`
+        : finalUrl;
+      const output: Evidence[] = [{
+        url: canonicalUrl,
+        title: subject.title || `ISBN ${isbn}`,
+        text: smallText(JSON.stringify({
+          isbn,
+          title: subject.title,
+          authors: subject.authors,
+          publisher: subject.publisher,
+          publishDate: subject.year,
+          info: subject.info,
+          tags
+        }), 2400)
+      }];
       if (recentDouban.size >= 128) recentDouban.delete(recentDouban.keys().next().value!);
-      recentDouban.set(key, { at: Date.now(), output });
+      recentDouban.set(isbn, { at: Date.now(), output });
       return output;
     } catch (error) {
       if (error instanceof RequestCooldownError) return { error: "豆瓣正在冷却，请使用其他来源" };
@@ -190,15 +279,23 @@ export function lookupTools(settings: Pick<BookAiSettings, "wiki" | "douban" | "
       return url ? [{ url, title: smallText(row.title), text: smallText(row.text, 1600) }] : [];
     });
   }));
-  const tools = [...(settings.wiki ? [searchWiki, readWiki] : []), ...custom, ...(settings.douban ? [douban] : [])];
-  return { tools, links, evidence, async fallback(query: string, signal: AbortSignal) {
-    const jobs = [...(settings.wiki ? LANGS.map((lang) => searchWiki.run({ query, lang }, signal)) : []),
-      ...custom.map((entry) => entry.run({ query }, signal))];
-    const results = (await Promise.allSettled(jobs)).flatMap((r) => r.status === "fulfilled" && Array.isArray(r.value) ? r.value : []);
-    if (results.length === 0 && settings.douban) {
-      const found = await douban.run({ query }, signal).catch(() => null);
-      if (Array.isArray(found)) return found;
+  const tools = [...(settings.wiki ? [searchWiki, readWiki] : []), ...custom, ...(settings.douban ? [doubanIsbn] : [])];
+  return {
+    tools,
+    links,
+    evidence,
+    async fallback(query: string, signal: AbortSignal, fallbackOptions?: { editionIsbn?: string }) {
+      options?.onTool?.({ phase: "fallback", name: "fallback_search", args: query || fallbackOptions?.editionIsbn || "", summary: "转为客户端自动检索" });
+      const jobs: Promise<unknown>[] = [];
+      if (query) {
+        if (settings.wiki) jobs.push(...LANGS.map((lang) => searchWiki.run({ query, lang }, signal)));
+        jobs.push(...custom.map((entry) => entry.run({ query }, signal)));
+      }
+      const isbn = normIsbn(fallbackOptions?.editionIsbn || "");
+      if (settings.douban && isbn) {
+        jobs.push(doubanIsbn.run({ isbn }, signal).catch(() => []));
+      }
+      return (await Promise.allSettled(jobs)).flatMap((r) => r.status === "fulfilled" && Array.isArray(r.value) ? r.value : []);
     }
-    return results;
-  } };
+  };
 }

@@ -9,6 +9,7 @@ import ColumnResizeHandle from "./ColumnResizeHandle";
 import { ColumnPanel } from "./ToolPanels";
 import { fitColumn, seriesSheet, useFrozenColumns, useSheetLayout } from "./sheetLayout";
 import { useSheet } from "./useSheet";
+import BookAiDialog from "./BookAiDialog";
 import BookAiOutput, { useBookAiOutput } from "./BookAiOutput";
 
 type Row = { id: string; include: boolean; volume: SeriesVolume; sources?: BookAiSource[]; inferredVolume?: boolean };
@@ -40,6 +41,7 @@ export default function SeriesCompletionDialog({ initialSeriesId, fields, cats, 
   const [error, setError] = useState("");
   const job = useRef<string>();
   const stream = useBookAiOutput();
+  const [inspectAi, setInspectAi] = useState(false);
   const [manage, setManage] = useState(false);
   const choice = series?.find(({ id }) => id === selected);
   const shown = series?.filter(({ name }) => name.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase())) ?? [];
@@ -216,7 +218,7 @@ export default function SeriesCompletionDialog({ initialSeriesId, fields, cats, 
     <div className="mask on" onClick={() => { if (!saving) onClose(); }} />
     <section ref={panel} className="cadmin vp series-completion" role="dialog" aria-modal="true" aria-label="批量补全系列"
       onKeyDown={(event) => {
-        if (event.key === "Escape" && !event.nativeEvent.isComposing && !saving) {
+        if (event.key === "Escape" && !event.nativeEvent.isComposing && !saving && !inspectAi) {
           event.stopPropagation();
           onClose();
         }
@@ -241,6 +243,7 @@ export default function SeriesCompletionDialog({ initialSeriesId, fields, cats, 
         <div className="settings-actions series-completion-toolbar">
           <button className="mini primary" type="button" disabled={!choice || !members || busy || saving} onClick={() => void fill()}>AI 补全</button>
           {busy ? <button className="mini" type="button" onClick={() => { cancelJob(); setBusy(false); setNotice("已取消查询"); }}>取消查询</button> : null}
+          <button className="mini" type="button" disabled={!busy && !stream.meta && !stream.output} onClick={() => setInspectAi(true)}>查看输入与 Skill</button>
           <button className="mini" type="button" disabled={!members || saving || rows.length >= 100}
             onClick={() => updateRows((items) => [...items, newRow()])}>新增行</button>
           <button className="mini" type="button" onClick={() => setManage(true)}>管理列</button>
@@ -288,5 +291,20 @@ export default function SeriesCompletionDialog({ initialSeriesId, fields, cats, 
     {sheet.dialog}
     {manage && <div className="sheet-manage"><ColumnPanel fields={available} hidden={[]} viewId={seriesSheet}
       onChange={() => {}} onClose={() => setManage(false)} pos={{ x: Math.max(8, innerWidth / 2 - 175), y: 86 }} /></div>}
+    <BookAiDialog
+      open={inspectAi}
+      onClose={() => setInspectAi(false)}
+      title={choice?.name || ""}
+      author={members?.[0]?.authors.join("、") || ""}
+      categoriesCount={knownCategories.length}
+      seriesSummary={choice ? `${choice.name}（已入库 ${members?.length ?? 0} 卷）` : undefined}
+      running={busy}
+      message={error || notice}
+      meta={stream.meta}
+      tools={stream.tools}
+      output={stream.output}
+      round={stream.round}
+      onCancel={() => { cancelJob(); setBusy(false); setNotice("已取消查询"); }}
+    />
   </>, document.body);
 }

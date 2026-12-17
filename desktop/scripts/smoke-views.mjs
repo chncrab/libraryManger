@@ -1054,7 +1054,67 @@ fs.watchFile(closeRequest, { interval: 100, persistent: false }, (stat) => {
     await setSearch("");
     await until("验证新增前书目加载", async () => (await count(BOOK_ROWS)) === 11);
     assert(await namedButton(".toolbar", "新增书目"));
-    await until("新增书目打开统一抽屉", () => query(".new-book-drawer .book-ai-draft"));
+    await until("新增书目打开统一抽屉", () => query(".new-book-drawer.catalog-detail .book-ai-draft"));
+    check("新增书目使用统一详情侧栏区块与库存栏", await run(() => {
+      const root = document.querySelector(".new-book-drawer.catalog-detail");
+      if (!root) return false;
+      const sections = [...root.querySelectorAll(".catalog-section")].map((s) => s.getAttribute("data-section"));
+      return !!root.querySelector(".dtop .catalog-inventory") &&
+        ["basic", "publication", "inventory", "tags", "history"].every((id) => sections.includes(id));
+    }));
+    assert(await namedButton(".new-book-drawer", "AI 补全"));
+    await until("点击 AI 补全弹出详情框", () => query(".book-ai-dialog"));
+    check("AI 补全弹窗展示我的输入、Skill 与实时输出", await run(() => {
+      const dlg = document.querySelector(".book-ai-dialog");
+      const mask = document.querySelector(".book-ai-mask");
+      if (!dlg || !mask) return false;
+      const rect = dlg.getBoundingClientRect();
+      const centerHit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+      const text = dlg.textContent || "";
+      return Number(getComputedStyle(dlg).zIndex) > Number(getComputedStyle(mask).zIndex) &&
+        !!centerHit && dlg.contains(centerHit) &&
+        !!dlg.querySelector('[data-ai-section="input"]') &&
+        !!dlg.querySelector('input[aria-label="原版 ISBN"]') &&
+        !!dlg.querySelector('input[aria-label="藏书 ISBN"]') &&
+        !!dlg.querySelector('[data-ai-section="skill"]') &&
+        !!dlg.querySelector('[data-ai-section="output"]') &&
+        text.includes("我的输入") && text.includes("Skill") && text.includes("AI 实时输出");
+    }));
+    check("检索工具默认开启维基、关闭豆瓣，填入藏书 ISBN 后自动开启并支持手动切换", await run(() => {
+      const dlg = document.querySelector(".book-ai-dialog");
+      if (!dlg) return false;
+      const buttons = [...dlg.querySelectorAll(".book-ai-tool-toggle")];
+      const wikiBtn = buttons.find((b) => b.textContent?.includes("维基检索"));
+      const doubanBtn = buttons.find((b) => b.textContent?.includes("豆瓣 ISBN 检索"));
+      const editionInput = dlg.querySelector('input[aria-label="藏书 ISBN"]');
+      if (!wikiBtn || !doubanBtn || !editionInput) return false;
+      if (wikiBtn.getAttribute("aria-pressed") !== "true" || doubanBtn.getAttribute("aria-pressed") !== "false") return false;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(editionInput, "9787513358347");
+      editionInput.dispatchEvent(new Event("input", { bubbles: true }));
+      return true;
+    }));
+    await until("填写藏书 ISBN 自动打开豆瓣 ISBN 检索", () => run(() => {
+      const btn = [...document.querySelectorAll(".book-ai-dialog .book-ai-tool-toggle")]
+        .find((b) => b.textContent?.includes("豆瓣 ISBN 检索"));
+      return btn?.getAttribute("aria-pressed") === "true";
+    }));
+    assert(await run(() => {
+      const buttons = [...document.querySelectorAll(".book-ai-dialog .book-ai-tool-toggle")];
+      const wikiBtn = buttons.find((b) => b.textContent?.includes("维基检索"));
+      const doubanBtn = buttons.find((b) => b.textContent?.includes("豆瓣 ISBN 检索"));
+      if (!wikiBtn || !doubanBtn) return false;
+      wikiBtn.click();
+      doubanBtn.click();
+      return true;
+    }));
+    await until("可手动点击关闭/打开维基和豆瓣检索工具", () => run(() => {
+      const buttons = [...document.querySelectorAll(".book-ai-dialog .book-ai-tool-toggle")];
+      const wikiBtn = buttons.find((b) => b.textContent?.includes("维基检索"));
+      const doubanBtn = buttons.find((b) => b.textContent?.includes("豆瓣 ISBN 检索"));
+      return wikiBtn?.getAttribute("aria-pressed") === "false" && doubanBtn?.getAttribute("aria-pressed") === "false";
+    }));
+    assert(await namedButton(".book-ai-dialog", "关闭"));
+    await until("关闭 AI 补全弹窗后保留新增抽屉", async () => !(await query(".book-ai-dialog")) && !!(await query(".new-book-drawer")));
     assert(await namedButton(".new-book-drawer", "取消"));
     check("取消新增书目不插表格行", (await count(BOOK_ROWS)) === 11);
     assert(await namedButton(".toolbar", "新增行"));

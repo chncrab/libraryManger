@@ -268,9 +268,12 @@ button.quick-branch { font-weight: 650; justify-content: flex-start; }
 /* 详情栏美学调整：阅读/想读并排、分组标题层级、标签统一色系 */
 .catalog-summary .catalog-actions { display: flex; align-items: stretch; gap: 6px; margin-top: auto; }
 .catalog-actions .mini { justify-content: center; min-width: 0; min-height: 34px; padding-inline: 8px; border-radius: 7px; font-size: 13px; text-align: center; white-space: nowrap; }
-.catalog-actions .mini.catalog-read-cta { order: -1; flex: 1 1 auto; }
-.catalog-actions .mini:not(.catalog-read-cta) { flex: 0 0 auto; color: var(--fg2); background: transparent; }
-.catalog-actions .mini:not(.catalog-read-cta):hover:not(:disabled) { color: var(--fg); background: var(--bg3); }
+.catalog-actions .mini.catalog-read-cta,
+.catalog-actions .book-ai-draft { order: -1; flex: 1 1 auto; }
+.catalog-actions .mini.catalog-ai-cta { flex: 1 1 auto; background: var(--acc); border-color: var(--acc2); color: var(--acc-fg); font-weight: 600; }
+.catalog-actions .mini.catalog-ai-cta:hover:not(:disabled) { background: var(--acc2); border-color: var(--acc2); color: var(--acc-fg); }
+.catalog-actions .mini:not(.catalog-read-cta):not(.catalog-ai-cta) { flex: 0 0 auto; color: var(--fg2); background: transparent; }
+.catalog-actions .mini:not(.catalog-read-cta):not(.catalog-ai-cta):hover:not(:disabled) { color: var(--fg); background: var(--bg3); }
 .catalog-actions .mini.catalog-wish-cta[aria-pressed=true] {
   --wish-bg: #fae7b6;
   --wish-bg-hover: #f5dda1;

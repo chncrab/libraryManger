@@ -76,7 +76,7 @@ export default function SettingsBookAiTab() {
         <label><input type="checkbox" checked={settings.wiki} disabled={busy}
           onChange={(e) => setSettings({ ...settings, wiki: e.target.checked })} /> 维基百科检索</label>
         <label><input type="checkbox" checked={settings.douban} disabled={busy}
-          onChange={(e) => setSettings({ ...settings, douban: e.target.checked })} /> 豆瓣书目查询</label>
+          onChange={(e) => setSettings({ ...settings, douban: e.target.checked })} /> 豆瓣 ISBN 检索</label>
       </div>
       <label>豆瓣请求间隔（秒）
         <input className="vp-in" type="number" min={MIN_INTERVAL_SECONDS} max={MAX_INTERVAL_SECONDS} step={1}

@@ -228,7 +228,7 @@ export default function DetailPanel({ id, fields, cats, flushRef, onClose, onSav
   );
 }
 
-interface DetailLayout {
+export interface DetailLayout {
   width?: number;
   pinned?: boolean;
   order?: string[];
@@ -238,8 +238,8 @@ interface DetailLayout {
   tagOrder?: string[];
 }
 
-const editableFieldGroups = ["publication", "basic", "history"];
-const defaultSectionOrder = ["basic", "publication", "inventory", "tags", "history", "readingAxis", "authorWorks", "review"];
+export const editableFieldGroups = ["publication", "basic", "history"];
+export const defaultSectionOrder = ["basic", "publication", "inventory", "tags", "history", "readingAxis", "authorWorks", "review"];
 
 function fitTitleFont(width: number, min: number, max: number, measure: (fontSize: number) => number): number {
   if (!Number.isFinite(width) || width <= 0 || measure(max) <= width) return max;
@@ -254,7 +254,7 @@ function fitTitleFont(width: number, min: number, max: number, measure: (fontSiz
   return low;
 }
 
-function DetailTitle({ title }: { title: string }) {
+export function DetailTitle({ title }: { title: string }) {
   const heading = useRef<HTMLHeadingElement>(null);
   const [size, setSize] = useState(28);
   useLayoutEffect(() => {

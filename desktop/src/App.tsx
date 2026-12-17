@@ -2362,6 +2362,8 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
         onForward={bookSelection.forward?.length ? forwardToBook : undefined} returnView={bookSelection.returnView} />
       {page === "library" && newDraft ? (
         <NewBookDrawer initial={newDraft} fields={fields} cats={cats} nas={nas} canCreateCategory={canAddDraftCategory}
+          appearance={catalogAppearance} scope={libraryScope} modern={quickFacetsSupported}
+          readingFeatures={readingFeatures} canRecordReading={canRead} canEditField={canEditField}
           onSave={saveNewBook} onClose={() => setNewDraft(null)} />
       ) : null}
       {batchAdd ? <SeriesCompletionDialog initialSeriesId={batchAdd.seriesId} fields={fields} cats={cats}
