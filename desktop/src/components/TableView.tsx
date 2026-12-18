@@ -26,7 +26,7 @@ interface Props {
   hidden: string[];
   onSelect: (id: string, multi?: boolean) => void;
   onCtx: (e: React.MouseEvent, b: BookRow, cell: BookFilterCell) => void;
-  onPatch: (id: string, p: BookPatch, expected?: BookRow) => void;
+  onPatch: (id: string, p: BookPatch, expected?: BookRow) => void | Promise<BookRow | null | void>;
   nas?: boolean;
   offline?: boolean;
   canEditField?: (field: FieldDef) => boolean;

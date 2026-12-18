@@ -35,7 +35,8 @@ export function bookAssets(book: BookRow, fields: FieldDef[]): BookRow {
       custom[field.key] = custom[field.key].map(resource).filter(Boolean);
     }
   }
-  return { ...withCover(book), custom };
+  const editions = book.editions?.map((ed) => ({ ...ed, cover: resource(ed.cover || "") }));
+  return { ...withCover(book), ...(editions ? { editions } : {}), custom };
 }
 
 type CoverContent = { etag: string; bytes: Buffer; type: string };

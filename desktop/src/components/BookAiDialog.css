@@ -96,6 +96,16 @@
   color: var(--fg2);
 }
 
+.book-ai-field-full {
+  grid-column: 1 / -1;
+}
+
+.book-ai-isbn-area {
+  resize: vertical;
+  min-height: 76px;
+  line-height: 1.45;
+}
+
 .book-ai-meta-line {
   display: flex;
   flex-wrap: wrap;
@@ -177,7 +187,8 @@
   font-size: 12px;
 }
 
-.book-ai-trace-list {
+.book-ai-trace-list,
+.book-ai-series-result-list {
   list-style: none;
   margin: 0;
   padding: 0;
@@ -185,7 +196,8 @@
   gap: 6px;
 }
 
-.book-ai-trace-item {
+.book-ai-trace-item,
+.book-ai-series-result-item {
   display: grid;
   gap: 3px;
   padding: 6px 8px;

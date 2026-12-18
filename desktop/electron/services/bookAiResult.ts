@@ -2,6 +2,7 @@ import {
   BOOK_AI_GROUPS, BOOK_AI_TEXT_FIELDS,
   type BookAiCandidate, type BookAiCategory, type BookAiEdition, type BookAiSource
 } from "../../shared/bookAi";
+import { normalizeDoubanSubject } from "../../shared/isbn";
 import { normalizeIsbn } from "../../shared/isbnCore";
 import { normalizePublicationDate } from "../../shared/publicationDate";
 
@@ -81,6 +82,9 @@ export function parseBookAiReply(content: string, links: ReadonlySet<string>, se
       if (normalized) candidate.firstEditionIsbn = normalized;
     }
     const rawEdition = object(entry.edition);
+    const subjectFromSources = sources
+      .map((s) => normalizeDoubanSubject(s.url))
+      .find((id): id is string => Boolean(id));
     if (known.has("edition") && rawEdition) {
       const name = smallText(rawEdition.name, 120);
       const publisher = smallText(rawEdition.publisher, 200);
@@ -88,12 +92,14 @@ export function parseBookAiReply(content: string, links: ReadonlySet<string>, se
       const rawDate = smallText(rawEdition.publishDate, 40);
       const publishDate = normalizePublicationDate(rawDate) || rawDate;
       const isbn = normalizeIsbn(smallText(rawEdition.isbn, 60)) || undefined;
+      const normalizedSubject = normalizeDoubanSubject(smallText(rawEdition.doubanSubject, 240)) || subjectFromSources || undefined;
       const edition: BookAiEdition = {
         ...(name ? { name } : {}),
         ...(publishDate ? { publishDate } : {}),
         ...(publisher ? { publisher } : {}),
         ...(isbn ? { isbn } : {}),
-        ...(boxSet ? { boxSet } : {})
+        ...(boxSet ? { boxSet } : {}),
+        ...(normalizedSubject ? { doubanSubject: normalizedSubject } : {})
       };
       if (Object.keys(edition).length) candidate.edition = edition;
     }

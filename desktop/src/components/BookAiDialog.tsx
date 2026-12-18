@@ -54,6 +54,7 @@ export type BookAiRunInput = {
   author: string;
   firstEditionIsbn: string;
   editionIsbn: string;
+  overwrite: boolean;
   toolsOverride: BookAiToolsOverride;
 };
 
@@ -125,9 +126,19 @@ export default function BookAiDialog({
   const dialogRef = useRef<HTMLElement>(null);
   const titleRef = useRef<HTMLInputElement>(null);
   const preRef = useRef<HTMLPreElement>(null);
+  const wasOpenRef = useRef(false);
+  const hasRunRef = useRef(Boolean(onRun));
+  hasRunRef.current = Boolean(onRun);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      wasOpenRef.current = false;
+      return;
+    }
+    if (wasOpenRef.current) return;
+    wasOpenRef.current = true;
     setInputTitle(title);
     setInputAuthor(author);
     setInputFirstIsbn(firstEditionIsbn);
@@ -150,21 +161,21 @@ export default function BookAiDialog({
   useEffect(() => {
     if (!open) return;
     const focusTimer = window.setTimeout(() => {
-      if (onRun && titleRef.current) titleRef.current.focus();
+      if (hasRunRef.current && titleRef.current) titleRef.current.focus();
       else dialogRef.current?.focus();
     }, 0);
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.isComposing) return;
       event.preventDefault();
       event.stopPropagation();
-      onClose();
+      onCloseRef.current();
     };
     window.addEventListener("keydown", onKey, true);
     return () => {
       window.clearTimeout(focusTimer);
       window.removeEventListener("keydown", onKey, true);
     };
-  }, [open, onClose, onRun]);
+  }, [open]);
 
   useEffect(() => {
     if (preRef.current) preRef.current.scrollTop = output?.final ? 0 : preRef.current.scrollHeight;
@@ -237,6 +248,7 @@ export default function BookAiDialog({
       author: inputAuthor.trim(),
       firstEditionIsbn: f,
       editionIsbn: e,
+      overwrite: Boolean(output || rows.length > 0),
       toolsOverride: currentToolsOverride()
     });
   };
@@ -254,7 +266,7 @@ export default function BookAiDialog({
         className="cadmin vp book-ai-dialog"
         role="dialog"
         aria-modal="true"
-        aria-label="AI 书目补全"
+        aria-label={seriesSummary ? "AI 系列补全" : "AI 书目补全"}
         onKeyDown={(event) => {
           if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
           event.preventDefault();
@@ -263,7 +275,7 @@ export default function BookAiDialog({
         }}
       >
         <header className="cad-h">
-          <h3>AI 书目补全</h3>
+          <h3>{seriesSummary ? "AI 系列补全" : "AI 书目补全"}</h3>
           <div className="book-ai-dialog-head-meta">
             <span className={"book-ai-pill" + (running ? " running" : statusText === "失败" ? " error" : "")}>
               {statusText}
@@ -299,14 +311,14 @@ export default function BookAiDialog({
             {onRun ? (
               <div className="book-ai-input-grid">
                 <label>
-                  <span>书名</span>
+                  <span>{seriesSummary ? "系列名" : "书名"}</span>
                   <input
                     ref={titleRef}
                     className="vp-in"
-                    aria-label="补全书名"
+                    aria-label={seriesSummary ? "补全系列名" : "补全书名"}
                     value={inputTitle}
                     disabled={running}
-                    placeholder="输入书名（或直接填下方 ISBN）"
+                    placeholder={seriesSummary ? "输入系列名（或直接填下方 ISBN）" : "输入书名（或直接填下方 ISBN）"}
                     onChange={(event) => setInputTitle(event.target.value)}
                     onKeyDown={(event) => {
                       if (event.key === "Enter" && !event.nativeEvent.isComposing && canStart) {
@@ -351,31 +363,57 @@ export default function BookAiDialog({
                     }}
                   />
                 </label>
-                <label>
-                  <span>藏书 ISBN（可选）</span>
-                  <input
-                    className="vp-in tabular"
-                    aria-label="藏书 ISBN"
-                    inputMode="numeric"
-                    value={inputEditionIsbn}
-                    disabled={running}
-                    placeholder="填写后自动开启豆瓣 ISBN 检索"
-                    onChange={(event) => {
-                      const next = event.target.value;
-                      const wasNonEmpty = Boolean(inputEditionIsbn.trim());
-                      const nowNonEmpty = Boolean(next.trim());
-                      setInputEditionIsbn(next);
-                      if (wasNonEmpty !== nowNonEmpty) {
-                        setDoubanManual(undefined);
-                      }
-                    }}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter" && !event.nativeEvent.isComposing && canStart) {
-                        event.preventDefault();
-                        triggerRun();
-                      }
-                    }}
-                  />
+                <label className={seriesSummary ? "book-ai-field-full" : undefined}>
+                  <span>{seriesSummary ? "现版书 ISBN（每卷一行，可选）" : "藏书 ISBN（可选）"}</span>
+                  {seriesSummary ? (
+                    <textarea
+                      className="vp-in tabular book-ai-isbn-area"
+                      aria-label="藏书 ISBN"
+                      rows={4}
+                      value={inputEditionIsbn}
+                      disabled={running}
+                      placeholder="每行输入一个现版书 ISBN（可附卷号如「2: 978...」，也会自动同步每卷表格里的现版 ISBN）；填写后自动开启豆瓣 ISBN 检索"
+                      onChange={(event) => {
+                        const next = event.target.value;
+                        const wasNonEmpty = Boolean(inputEditionIsbn.trim());
+                        const nowNonEmpty = Boolean(next.trim());
+                        setInputEditionIsbn(next);
+                        if (wasNonEmpty !== nowNonEmpty) {
+                          setDoubanManual(undefined);
+                        }
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" && event.ctrlKey && !event.nativeEvent.isComposing && canStart) {
+                          event.preventDefault();
+                          triggerRun();
+                        }
+                      }}
+                    />
+                  ) : (
+                    <input
+                      className="vp-in tabular"
+                      aria-label="藏书 ISBN"
+                      inputMode="numeric"
+                      value={inputEditionIsbn}
+                      disabled={running}
+                      placeholder="填写后自动开启豆瓣 ISBN 检索"
+                      onChange={(event) => {
+                        const next = event.target.value;
+                        const wasNonEmpty = Boolean(inputEditionIsbn.trim());
+                        const nowNonEmpty = Boolean(next.trim());
+                        setInputEditionIsbn(next);
+                        if (wasNonEmpty !== nowNonEmpty) {
+                          setDoubanManual(undefined);
+                        }
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" && !event.nativeEvent.isComposing && canStart) {
+                          event.preventDefault();
+                          triggerRun();
+                        }
+                      }}
+                    />
+                  )}
                 </label>
               </div>
             ) : (
@@ -384,10 +422,10 @@ export default function BookAiDialog({
                 {author ? <span>作者：{author}</span> : null}
                 {firstEditionIsbn ? <span>原版 ISBN：{firstEditionIsbn}</span> : null}
                 {editionIsbn ? <span>藏书 ISBN：{editionIsbn}</span> : null}
-                {seriesSummary ? <span>系列：{seriesSummary}</span> : null}
               </div>
             )}
             <div className="book-ai-meta-line">
+              {seriesSummary ? <span>系列：{seriesSummary}</span> : null}
               <span>库内已知分类：{categoriesCount} 个</span>
               {meta?.query ? <span>检索词：{meta.query}</span> : null}
               {(meta?.baseUrl || settings?.baseUrl) ? <span>接口：{meta?.baseUrl || settings?.baseUrl}</span> : null}
@@ -616,12 +654,61 @@ export default function BookAiDialog({
               ) : null}
             </section>
           ) : null}
+          {rows.length > 0 && !onApplyCandidate ? (
+            <section className="book-ai-sec book-ai-candidates" data-ai-section="results">
+              <div className="book-ai-sec-head">
+                <h4>补全结果与来源</h4>
+                <span className="dim">共 {rows.length} 卷，已合并至批量补全草稿</span>
+              </div>
+              <ul className="book-ai-series-result-list">
+                {rows.map((row, index) => {
+                  const heading = [
+                    row.seriesIndex != null ? `卷 ${row.seriesIndex}${row.inferredVolume ? "（推定）" : ""}` : "",
+                    row.title,
+                    row.originalTitle ? `（${row.originalTitle}）` : ""
+                  ].filter(Boolean).join(" · ");
+                  const editionText = row.edition
+                    ? [
+                        row.edition.name,
+                        row.edition.publisher,
+                        row.edition.publishDate,
+                        row.edition.isbn ? `ISBN ${row.edition.isbn}` : "",
+                        row.edition.boxSet ? `套装 ${row.edition.boxSet}` : ""
+                      ].filter(Boolean).join(" · ")
+                    : "";
+                  const details = [
+                    row.publishDate ? `首发 ${row.publishDate}` : "",
+                    row.firstEditionPublisher ? `初版 ${row.firstEditionPublisher}` : "",
+                    row.firstEditionIsbn ? `原版 ISBN ${row.firstEditionIsbn}` : "",
+                    editionText ? `藏本 ${editionText}` : "",
+                    row.categories.length ? `分类 ${row.categories.map(({ name }) => name).join("、")}` : ""
+                  ].filter(Boolean).join(" · ");
+                  return (
+                    <li key={index} className="book-ai-series-result-item">
+                      <strong>{heading}</strong>
+                      {details ? <span className="dim">{details}</span> : null}
+                      {row.note ? <span className="dim">{row.note}</span> : null}
+                      {row.sources.length ? (
+                        <div className="book-ai-trace-links">
+                          {row.sources.map((source, sIdx) => (
+                            <a key={sIdx} href={source.url} target="_blank" rel="noreferrer">
+                              {FIELD_LABEL[source.field] || source.field}来源{source.note ? ` · ${source.note}` : ""}
+                            </a>
+                          ))}
+                        </div>
+                      ) : null}
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          ) : null}
         </div>
 
         <div className="cad-foot book-ai-dialog-foot">
           <span className="dim book-ai-status" role="status">{message}</span>
           <button type="button" className="mini primary" onClick={onClose}>
-            {selected ? "完成并回到草稿" : "关闭"}
+            {selected || rows.length > 0 ? "完成并回到草稿" : "关闭"}
           </button>
         </div>
       </section>

@@ -489,5 +489,32 @@ export const MIGRATIONS: Migration[] = [
       updated_at     TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_book_editions_book ON book_editions(book_id, ord);
+  ` },
+  { version: 25, name: "edition_covers_and_douban_subject", sql: `
+    ALTER TABLE book_editions ADD COLUMN cover_file TEXT NOT NULL DEFAULT '';
+    ALTER TABLE book_editions ADD COLUMN douban_subject TEXT NOT NULL DEFAULT '';
+    ALTER TABLE books ADD COLUMN default_edition_id TEXT NOT NULL DEFAULT '';
+    UPDATE book_editions
+       SET cover_file = (
+         SELECT b.cover_file FROM books b WHERE b.id = book_editions.book_id
+       )
+     WHERE TRIM(COALESCE(cover_file, '')) = ''
+       AND EXISTS (
+         SELECT 1 FROM books b
+          WHERE b.id = book_editions.book_id
+            AND TRIM(COALESCE(b.cover_file, '')) <> ''
+       )
+       AND (
+         SELECT COUNT(*) FROM book_editions e2 WHERE e2.book_id = book_editions.book_id
+       ) = 1;
+    UPDATE books
+       SET default_edition_id = COALESCE((
+         SELECT e.id FROM book_editions e WHERE e.book_id = books.id LIMIT 1
+       ), '')
+     WHERE TRIM(COALESCE(cover_file, '')) <> ''
+       AND (
+         SELECT COUNT(*) FROM book_editions e2
+          WHERE e2.book_id = books.id AND e2.cover_file = books.cover_file
+       ) = 1;
   ` }
 ];

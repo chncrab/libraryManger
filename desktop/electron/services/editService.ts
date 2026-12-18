@@ -172,7 +172,7 @@ export function updateBook(db: DB, id: string, p: BookPatch, coversDir = ""): Bo
       saveReadingWish(db, "local", id, null);
     } else if (p.wishDay !== undefined) saveReadingWish(db, "local", id, p.wishDay);
     if (validatedEditions !== undefined) {
-      saveBookEditions(db, id, validatedEditions);
+      saveBookEditions(db, id, validatedEditions, coversDir);
       if (!sets.length) put("updated_at", now());
     }
     if (sets.length) {
@@ -310,29 +310,37 @@ export function copyBook(db: DB, id: string, coversDir = "",
     db.prepare(
       `INSERT INTO books (id, title, subtitle, original_title, original_subtitle, media_type, series_id, series_index,
          series_original_override, country, is_mystery, publish_date, publish_year, first_edition_publisher, is_read, is_reading, read_start, read_date,
-         rating, ebook_state, note, cover_file, source, created_at, updated_at, first_edition_isbn, first_edition_isbn_source,
+         rating, ebook_state, note, cover_file, default_edition_id, source, created_at, updated_at, first_edition_isbn, first_edition_isbn_source,
          current_edition_isbn, current_edition_isbn_source)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       nid, nameCopy(db, src.title), src.subtitle, src.original_title, src.original_subtitle, src.media_type,
       src.series_id, src.series_index, src.series_original_override, src.country, src.is_mystery, src.publish_date, src.publish_year,
       src.first_edition_publisher || "",
-      src.is_read, src.is_reading, src.read_start, src.read_date, src.rating, src.ebook_state, src.note, src.cover_file,
+      src.is_read, src.is_reading, src.read_start, src.read_date, src.rating, src.ebook_state, src.note, src.cover_file, "",
       "local", now(), now(), src.first_edition_isbn, src.first_edition_isbn_source, src.current_edition_isbn, src.current_edition_isbn_source
     );
     const srcEditions = db.prepare(
-      `SELECT ord, name, publish_date, publisher, part_count, isbns_json, box_set, shelf_location, source_json
+      `SELECT id, ord, name, publish_date, publisher, part_count, isbns_json, box_set, shelf_location, cover_file, douban_subject, source_json
        FROM book_editions WHERE book_id = ? ORDER BY ord, created_at, id`
     ).all(id) as any[];
     if (srcEditions.length) {
       const insEd = db.prepare(
         `INSERT INTO book_editions (
-           id, book_id, ord, name, publish_date, publisher, part_count, isbns_json, box_set, shelf_location, source_json, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+           id, book_id, ord, name, publish_date, publisher, part_count, isbns_json, box_set, shelf_location, cover_file, douban_subject, source_json, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
       const copyAt = now();
+      let copiedDefaultEditionId = "";
       for (const ed of srcEditions) {
-        insEd.run(randomUUID(), nid, ed.ord, ed.name, ed.publish_date, ed.publisher, ed.part_count, ed.isbns_json, ed.box_set, ed.shelf_location, ed.source_json, copyAt, copyAt);
+        const newEdId = randomUUID();
+        if (src.default_edition_id && String(ed.id) === String(src.default_edition_id)) {
+          copiedDefaultEditionId = newEdId;
+        }
+        insEd.run(newEdId, nid, ed.ord, ed.name, ed.publish_date, ed.publisher, ed.part_count, ed.isbns_json, ed.box_set, ed.shelf_location, ed.cover_file || "", ed.douban_subject || "", ed.source_json, copyAt, copyAt);
+      }
+      if (copiedDefaultEditionId) {
+        db.prepare("UPDATE books SET default_edition_id = ? WHERE id = ?").run(copiedDefaultEditionId, nid);
       }
     }
     db.prepare("INSERT OR IGNORE INTO book_authors (book_id, author_id, role, ord) SELECT ?, author_id, role, ord FROM book_authors WHERE book_id = ?").run(nid, id);
@@ -488,6 +496,9 @@ function completeSeries(db: DB, { seriesId, volumes }: NewBookInput): NewBookRes
         title, seriesIndex, seriesId, mediaType: series.media_type,
         originalTitle: clean(volume.originalTitle), subtitle: clean(volume.subtitle),
         originalSubtitle: clean(volume.originalSubtitle), publishDate: clean(volume.publishDate, 10),
+        ...(volume.firstEditionPublisher !== undefined ? { firstEditionPublisher: clean(volume.firstEditionPublisher, 200) } : {}),
+        ...(volume.firstEditionIsbn !== undefined ? { firstEditionIsbn: volume.firstEditionIsbn } : {}),
+        ...(volume.editions !== undefined ? { editions: volume.editions } : {}),
         country: clean(volume.country) || inherited?.country || "", authors: Array.isArray(volume.authors) && volume.authors.length
           ? volume.authors.slice(0, 8).map((value) => clean(value)).filter(Boolean) : authors,
         note: clean(volume.note, 20_000),

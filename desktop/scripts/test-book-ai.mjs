@@ -7,13 +7,14 @@ const { lookupTools, BOOK_AI_DOUBAN_GAP } = require("../dist-electron/electron/s
 const { createRequestGate } = require("../dist-electron/electron/services/requestGate.js");
 const { parseBookAiReply } = require("../dist-electron/electron/services/bookAiResult.js");
 const { openLibraryDb } = require("../dist-electron/electron/db/index.js");
+const { getBook } = require("../dist-electron/electron/services/bookService.js");
 const { createDraftBook, createBooks } = require("../dist-electron/electron/services/editService.js");
 const { DEFAULT_BOOK_AI_PROMPT } = require("../dist-electron/shared/bookAi.js");
 const { parseIntervalSeconds } = require("../dist-electron/shared/intervalSeconds.js");
 
 const signal = AbortSignal.timeout(45_000);
 const settings = {
-  baseUrl: "http://127.0.0.1:25754/v1", model: "group/deepseek", wiki: true, douban: false, doubanIntervalSeconds: 60, tools: [],
+  baseUrl: "http://127.0.0.1:25754/v1", model: "group/deepseek", wiki: true, douban: false, doubanIntervalSeconds: 3, tools: [],
   prompt: DEFAULT_BOOK_AI_PROMPT
 };
 const fixtureUrl = "https://ja.wikipedia.org/wiki/Synthetic_fixture";
@@ -145,40 +146,48 @@ const simulatedDouban = async (url) => {
     if (href.includes("9780000000002")) {
       return new Response("", { status: 302, headers: { location: "https://sec.douban.com/challenge" } });
     }
+    if (href.includes("9780306406157")) {
+      return new Response(doubanHtml("777777", "第三本 ISBN"), { status: 200 });
+    }
     return new Response("", { status: 429, headers: { "retry-after": "120" } });
   }
   assert.equal(href, "https://book.douban.com/subject/123456/");
   return new Response(doubanHtml("123456", "豆瓣 ISBN 测试书"), { status: 200 });
 };
-const douban = (seconds = 60) => lookupTools({
+const sharedDouban = (seconds = 3, maxDoubanCalls = 4) => lookupTools({
   wiki: false, douban: true, doubanIntervalSeconds: seconds, tools: []
-}, simulatedDouban, { gate }).tools[0];
-assert.equal(parseIntervalSeconds(undefined), 60);
+}, simulatedDouban, { gate, maxDoubanCalls }).tools[0];
+assert.equal(parseIntervalSeconds(undefined), 3);
+assert.equal(parseIntervalSeconds(2), 2);
 assert.equal(parseIntervalSeconds(" 95 "), 95);
 assert.equal(parseIntervalSeconds(3600), 3600);
-for (const invalid of [59, 3601, "", "1e2", null, true, 90.5, Infinity]) assert.equal(parseIntervalSeconds(invalid), undefined);
-const hit1 = await douban().run({ isbn: "978-7-5133-5834-7" }, signal);
+for (const invalid of [1, 3601, "", "1e2", null, true, 90.5, Infinity]) assert.equal(parseIntervalSeconds(invalid), undefined);
+const douban = sharedDouban(3, 4);
+const hit1 = await douban.run({ isbn: "978-7-5133-5834-7" }, signal);
 assert.equal(hit1.length, 1);
 assert.equal(hit1[0].url, "https://book.douban.com/subject/123456/");
 assert.match(hit1[0].text, /新星出版社/);
 assert.match(hit1[0].text, /午夜文库/);
 assert.match(hit1[0].text, /推理/);
-const hit1Cached = await douban().run({ isbn: "9787513358347" }, signal);
+assert.equal(JSON.parse(hit1[0].text).doubanSubject, "123456");
+const hit1Cached = await douban.run({ isbn: "9787513358347" }, signal);
 assert.equal(hit1Cached.length, 1);
 assert.equal(doubanCalls, 1);
-const hit2 = await douban(95).run({ isbn: "9784062756372" }, signal);
+const hit2 = await sharedDouban(5, 4).run({ isbn: "9784062756372" }, signal);
 assert.equal(hit2[0].url, "https://book.douban.com/subject/654321/");
-assert.match((await douban().run({ isbn: "9780000000002" }, signal)).error, /限制访问/);
-assert.match((await douban().run({ isbn: "9780306406157" }, signal)).error, /冷却/);
+assert.match((await sharedDouban(3, 4).run({ isbn: "9780000000002" }, signal)).error, /限制访问/);
+assert.match((await douban.run({ isbn: "9780306406157" }, signal)).error, /冷却/);
 assert.equal(doubanCalls, 3);
-assert.equal(doubanTimes[1] - doubanTimes[0], 95_000);
-assert.equal(doubanTimes[2] - doubanTimes[1], 60_000);
+assert.equal(doubanTimes[1] - doubanTimes[0], 5_000);
+assert.equal(doubanTimes[2] - doubanTimes[1], 3_000);
 
-const isolatedGate = createRequestGate({ gapMs: BOOK_AI_DOUBAN_GAP });
-const [singleDouban] = lookupTools({ wiki: false, douban: true, doubanIntervalSeconds: 60, tools: [] }, async () =>
-  new Response(doubanHtml("90", "单次限制测试"), { status: 200 }), { gate: isolatedGate }).tools;
-assert.equal((await singleDouban.run({ isbn: "9787111111115" }, signal)).length, 1);
-assert.match((await singleDouban.run({ isbn: "9787222222221" }, signal)).error, /次数/);
+const isolatedGate = createRequestGate({ gapMs: 0 });
+const [multiDouban] = lookupTools({ wiki: false, douban: true, doubanIntervalSeconds: 2, tools: [] }, async (url) =>
+  new Response(doubanHtml(String(url).includes("111") ? "90" : String(url).includes("222") ? "91" : "92", "多次查询测试"), { status: 200 }),
+  { gate: isolatedGate, maxDoubanCalls: 2 }).tools;
+assert.equal((await multiDouban.run({ isbn: "9787111111115" }, signal)).length, 1);
+assert.equal((await multiDouban.run({ isbn: "9787222222221" }, signal)).length, 1);
+assert.match((await multiDouban.run({ isbn: "9787559670557" }, signal)).error, /次数/);
 
 const existing = { title: "测试卷一", seriesIndex: 1 };
 const resultWithTitle = (title, seriesIndex) => ({ ...result, title, seriesIndex,
@@ -193,6 +202,43 @@ const seriesFill = await fillBookAi(settings, "", seriesRequest, signal, async (
 });
 assert.deepEqual(seriesFill.map(({ title, seriesIndex }) => [title, seriesIndex]), [["缺卷", 2]]);
 
+const multiSeriesEvents = [];
+const multiIsbnA = "9784041026120";
+const multiIsbnB = "9784041026137";
+let multiStep = 0;
+const multiSeriesFill = await fillBookAi(
+  { ...settings, wiki: false, douban: true, doubanIntervalSeconds: 2 },
+  "",
+  { ...seriesRequest, editionIsbns: [multiIsbnA, multiIsbnB] },
+  signal,
+  async (url, init) => {
+    const href = String(url);
+    if (href.includes("book.douban.com/isbn/")) {
+      const id = href.includes(multiIsbnA) ? "88001" : "88002";
+      const title = href.includes(multiIsbnA) ? "译名二卷" : "译名三卷";
+      return new Response(doubanHtml(id, title), { status: 200 });
+    }
+    const body = JSON.parse(init.body);
+    multiStep++;
+    if (multiStep === 1) {
+      assert.deepEqual(JSON.parse(body.messages.at(-1).content).editionIsbns, [multiIsbnA, multiIsbnB]);
+      return Response.json({ choices: [{ message: { role: "assistant", tool_calls: [
+        { id: "db-1", type: "function", function: { name: "douban_isbn_lookup", arguments: JSON.stringify({ isbn: multiIsbnA }) } },
+        { id: "db-2", type: "function", function: { name: "douban_isbn_lookup", arguments: JSON.stringify({ isbn: multiIsbnB }) } }
+      ] } }] });
+    }
+    return answer(JSON.stringify({ candidates: [
+      { title: "译名二卷", authors: ["测试作者"], seriesIndex: 2, edition: { isbn: multiIsbnA, publisher: "新星出版社" },
+        sources: [{ field: "title", url: "https://book.douban.com/subject/88001/" }, { field: "edition", url: "https://book.douban.com/subject/88001/" }] },
+      { title: "译名三卷", authors: ["测试作者"], seriesIndex: 3, edition: { isbn: multiIsbnB, publisher: "新星出版社" },
+        sources: [{ field: "title", url: "https://book.douban.com/subject/88002/" }, { field: "edition", url: "https://book.douban.com/subject/88002/" }] }
+    ] }));
+  },
+  (event) => multiSeriesEvents.push(event)
+);
+assert.deepEqual(multiSeriesFill.map((item) => [item.title, item.edition?.isbn]), [["译名二卷", multiIsbnA], ["译名三卷", multiIsbnB]]);
+assert.equal(multiSeriesEvents.some((e) => e.type === "tool" && e.error && e.error.includes("次数")), false);
+
 let boundedSearchCalls = 0;
 const bounded = await fillBookAi(settings, "", seriesRequest, signal, async (url, init) => {
   if (String(url).includes("wikipedia.org")) { boundedSearchCalls++; return fixture(); }
@@ -201,7 +247,7 @@ const bounded = await fillBookAi(settings, "", seriesRequest, signal, async (url
     assert.match(body.messages.at(-1).content, /Synthetic_fixture/);
     return answer(JSON.stringify({ candidates: [resultWithTitle("预算结束后的缺卷", 3)] }));
   }
-  const calls = body.messages.some(({ role }) => role === "tool") ? 5 : 1;
+  const calls = body.messages.some(({ role }) => role === "tool") ? 12 : 1;
   return Response.json({ choices: [{ message: { role: "assistant", tool_calls: Array.from({ length: calls }, (_, index) => ({
     id: "budget-" + index, type: "function", function: { name: "wiki_search", arguments: '{"query":"测试卷","lang":"ja"}' }
   })) } }] });
@@ -259,7 +305,15 @@ try {
   const seriesId = Number(db.prepare("INSERT INTO series (name, media_type) VALUES (?, ?)").run("合成系列", "漫画").lastInsertRowid);
   assert.ok(createDraftBook(db, { seriesId, title: "原有首卷", seriesIndex: 1, authors: ["原有作者"] }).ok);
   const batch = { mode: "series-complete", seriesId, volumes: [
-    { title: "原有首卷译名", seriesIndex: 1 }, { title: "合成二卷", seriesIndex: 2, publishDate: "1932-08" },
+    { title: "原有首卷译名", seriesIndex: 1 }, {
+      title: "合成二卷", seriesIndex: 2, publishDate: "1932-08",
+      firstEditionPublisher: "講談社",
+      firstEditionIsbn: { isbn: "9784062755511" },
+      editions: [{
+        name: "中文版", publishDate: "2024-05-01", publisher: "新星出版社",
+        partCount: 1, isbns: [{ label: "", isbn: "9787513358347" }], boxSet: "系列套装", shelfLocation: ""
+      }]
+    },
     { title: "合成二卷重复", seriesIndex: 2 }
   ] };
   const completed = createBooks(db, batch);
@@ -269,6 +323,12 @@ try {
   assert.deepEqual(createBooks(db, batch), { ok: true, ids: [], skipped: 3 });
   assert.deepEqual(db.prepare("SELECT title, media_type, publish_date FROM books WHERE series_id = ? AND series_index = 2").get(seriesId),
     { title: "合成二卷", media_type: "漫画", publish_date: "1932-08" });
+  const createdSeriesBook = getBook(db, completed.ids[0]);
+  assert.equal(createdSeriesBook?.firstEditionPublisher, "講談社");
+  assert.equal(createdSeriesBook?.firstEditionIsbn?.isbn, "9784062755511");
+  assert.equal(createdSeriesBook?.editions?.[0]?.publisher, "新星出版社");
+  assert.equal(createdSeriesBook?.editions?.[0]?.boxSet, "系列套装");
+  assert.equal(createdSeriesBook?.editions?.[0]?.isbns?.[0]?.isbn, "9787513358347");
   assert.equal(createBooks(db, { mode: "series-complete", seriesId,
     volumes: [{ title: "先写后回滚", seriesIndex: 4 }, { title: "" }] }).ok, false);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM books WHERE title = '先写后回滚'").get().n, 0);

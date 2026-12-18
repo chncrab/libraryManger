@@ -24,6 +24,7 @@ process.env.LIBRARY_DB = file;
 const { openDb } = require("../dist-electron/electron/db/index.js");
 const { listBooks, getBook } = require("../dist-electron/electron/services/bookService.js");
 const { updateBook } = require("../dist-electron/electron/services/editService.js");
+const cs = require("../dist-electron/electron/services/coverService.js");
 const cf = require("../dist-electron/electron/services/coverFetch.js");
 
 const db = openDb(file);
@@ -500,7 +501,12 @@ console.log("\n[9] 待确认队列");
 
 console.log("\n[10] 批量");
 {
-  const missing = cf.booksWithoutCover(db);
+  let missing = cf.booksWithoutCover(db);
+  if (!missing.length) {
+    const sample = listBooks(db, { limit: 5 }).rows.at(-1);
+    if (sample) cs.resetCover(db, sample.id, coversDir);
+    missing = cf.booksWithoutCover(db);
+  }
   t("挑出缺封面的书", missing.length > 0, missing.length + " 本");
   t("挑出来的都没有封面", missing.every((b) => !db.prepare("SELECT cover_file FROM books WHERE id = ?").get(b.id).cover_file));
   t("带着作者与年份", missing.every((b) => Array.isArray(b.authors)));
@@ -526,6 +532,78 @@ console.log("\n[10] 批量");
     threw = String(e.message || e);
   }
   t("限速抛给上层去停整批", threw.includes("429"), threw);
+}
+
+console.log("\n[11] 藏本独立封面、默认封面切换、Subject/ISBN 抓取与批量多藏本");
+{
+  const edBook = listBooks(db, { limit: 20 }).rows[2];
+  cs.resetCover(db, edBook.id, coversDir);
+  const edUpdated = updateBook(db, edBook.id, {
+    editions: [
+      {
+        name: "简体版",
+        publishDate: "2023-01",
+        publisher: "新星出版社",
+        partCount: 1,
+        isbns: [{ label: "", isbn: "9787513306775" }],
+        boxSet: "",
+        shelfLocation: "",
+        doubanSubject: "777"
+      },
+      {
+        name: "繁体版",
+        publishDate: "2024-02",
+        publisher: "獨步文化",
+        partCount: 1,
+        isbns: [{ label: "", isbn: "9787513348379" }],
+        boxSet: "",
+        shelfLocation: ""
+      }
+    ]
+  });
+  const ed1Id = edUpdated.editions[0].id;
+  const ed2Id = edUpdated.editions[1].id;
+  const { http } = stub();
+
+  const batchResult = await cf.batchFetchBookCovers(db, http, {
+    id: edBook.id,
+    title: edBook.title,
+    authors: edBook.authors,
+    year: "",
+    hasCover: false,
+    firstEditionIsbn: "",
+    editions: edUpdated.editions.map((ed) => ({
+      id: ed.id,
+      name: ed.name,
+      doubanSubject: ed.doubanSubject || "",
+      isbns: ed.isbns.map((x) => x.isbn).filter(Boolean),
+      cover: ed.cover || ""
+    }))
+  }, { coversDir, backfill: false });
+  t("批量多藏本按 Subject/ISBN 抓取成功", batchResult.outcome === "applied", batchResult.outcome);
+
+  const afterBatch = getBook(db, edBook.id);
+  t("两本藏本都各自挂上了封面", Boolean(afterBatch.editions[0].cover) && Boolean(afterBatch.editions[1].cover));
+  t("两本藏本封面文件名互不冲突", afterBatch.editions[0].cover !== afterBatch.editions[1].cover);
+  t("第一本成功藏本自动设为全书默认封面", afterBatch.defaultEditionId === ed1Id && afterBatch.cover === afterBatch.editions[0].cover);
+  t("第二本藏本自动回填豆瓣 subject 号", afterBatch.editions[1].doubanSubject === "777", afterBatch.editions[1].doubanSubject || "");
+
+  const sw = cs.setDefaultEditionCover(db, edBook.id, ed2Id, coversDir);
+  const afterSwitch = getBook(db, edBook.id);
+  t("切换默认藏本封面成功", sw.ok === true && afterSwitch.defaultEditionId === ed2Id && afterSwitch.cover === afterBatch.editions[1].cover);
+  t("切换默认封面不删原藏本图片文件", fs.existsSync(path.join(coversDir, afterBatch.editions[0].cover)));
+
+  const rmEd2 = cs.resetCover(db, edBook.id, coversDir, ed2Id);
+  const afterRmEd2 = getBook(db, edBook.id);
+  t("移除当前默认藏本封面后自动回退到其余藏本", rmEd2.ok === true && afterRmEd2.defaultEditionId === ed1Id && afterRmEd2.cover === afterBatch.editions[0].cover);
+  t("被清除的藏本图片文件从磁盘删除", !fs.existsSync(path.join(coversDir, afterBatch.editions[1].cover)));
+
+  const reFetch = await cf.fetchEditionCover(db, http, edBook.id, ed2Id, coversDir);
+  t("单藏本 fetchEditionCover 支持按 Subject 抓回封面", reFetch.ok === true && !!reFetch.cover);
+
+  /* 清掉默认封面（不删另一藏本独立文件） */
+  const rmBook = cs.resetCover(db, edBook.id, coversDir);
+  t("多藏本移除全书默认封面时保留另一藏本图片", rmBook.ok === true && fs.existsSync(path.join(coversDir, getBook(db, edBook.id).editions[1].cover)));
 }
 
 /* ---------- 收尾 ---------- */

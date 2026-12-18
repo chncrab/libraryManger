@@ -616,7 +616,8 @@ async function sendNasCommand<T = unknown>(name: string, args: unknown[], expect
     if (cacheKey && current.cacheEpoch === cacheEpoch && data.value !== undefined) {
       writeNasCache(scope, cacheKey, { value: data.value });
     }
-    if (versioned || name === "covers:upload" || name === "covers:reset" || name === "covers:apply") current.books.delete(id);
+    if (versioned || name === "covers:upload" || name === "covers:reset" || name === "covers:apply" ||
+        name === "covers:setDefaultEdition" || name === "covers:fetchEdition") current.books.delete(id);
     if (name === "backup:restore") current.books.clear();
     if (!NAS_READ_COMMANDS.has(name) && !/^(files:|reviews:flush)/.test(name)) current.synced = false;
     rememberBooks(current, data.value);

@@ -1289,14 +1289,15 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
   };
 
   /* 表格里就地改字段走这条，落库后统一刷新，滚动位置由 keep 还原 */
-  const patchBook = async (id: string, p: BookPatch, expected?: BookRow) => {
-    if (nas && expected) { await bookDrafts.save(expected, p); return; }
+  const patchBook = async (id: string, p: BookPatch, expected?: BookRow): Promise<BookRow | null> => {
+    if (nas && expected) return await bookDrafts.save(expected, p);
     try {
       const nb = await api.updateBook(id, p);
-      if (!nb) { say("保存失败"); return; }
+      if (!nb) { say("保存失败"); return null; }
       updateNewRow(nb);
       bump();
-    } catch (error) { say(error instanceof Error ? error.message : "保存失败"); }
+      return nb;
+    } catch (error) { say(error instanceof Error ? error.message : "保存失败"); return null; }
   };
 
   const [finishMenu, setFinishMenu] = useState<{

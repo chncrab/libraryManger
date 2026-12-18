@@ -1,10 +1,11 @@
-export const MIN_INTERVAL_SECONDS = 60;
+export const MIN_INTERVAL_SECONDS = 2;
+export const DEFAULT_INTERVAL_SECONDS = 3;
 export const MAX_INTERVAL_SECONDS = 3600;
 
 export function parseIntervalSeconds(value: unknown): number | undefined {
-  // Backward compatibility: missing value falls back to the minimum interval.
+  // Backward compatibility: missing value falls back to the default interval.
   if (value === undefined) {
-    return MIN_INTERVAL_SECONDS;
+    return DEFAULT_INTERVAL_SECONDS;
   }
 
   let seconds: number;

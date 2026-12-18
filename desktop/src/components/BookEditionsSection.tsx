@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import type { BookEdition, EditionIsbnItem } from "../../shared/isbn";
+import api from "../api";
+import { doubanSubjectUrl, normalizeDoubanSubject, type BookEdition, type EditionIsbnItem } from "../../shared/isbn";
 import { normalizeIsbn } from "../../shared/isbnCore";
 import type { BookPatch } from "../../shared/types";
 import Confirm from "./Confirm";
@@ -47,6 +48,7 @@ export function countEmptyEditionFields(editions: BookEdition[]): number {
     if (!ed.publishDate?.trim()) empty += 1;
     if (!ed.publisher?.trim()) empty += 1;
     if (!ed.isbns?.some((item) => item.isbn?.trim())) empty += 1;
+    if (!ed.doubanSubject?.trim()) empty += 1;
     if (!ed.boxSet?.trim()) empty += 1;
     if (!ed.shelfLocation?.trim()) empty += 1;
   }
@@ -203,13 +205,28 @@ function EditionReadCard({
   const hasAnyIsbn = items.some((item) => Boolean(item.isbn?.trim()));
   const hasDate = Boolean(edition.publishDate?.trim());
   const hasPub = Boolean(edition.publisher?.trim());
+  const hasSubject = Boolean(edition.doubanSubject?.trim());
+  const doubanUrl = doubanSubjectUrl(edition.doubanSubject);
   const hasBox = Boolean(edition.boxSet?.trim());
   const hasShelf = Boolean(edition.shelfLocation?.trim());
 
   return (
     <section className="edition-card">
       <header className="edition-card-head">
-        <h4>{title}</h4>
+        <div className="edition-card-title-group">
+          <h4>{title}</h4>
+          {doubanUrl ? (
+            <button
+              type="button"
+              className="edition-douban-tag"
+              title="在浏览器打开豆瓣条目"
+              aria-label={`打开${title}豆瓣页面`}
+              onClick={() => void api.openIsbnSource(doubanUrl)}
+            >
+              豆瓣
+            </button>
+          ) : null}
+        </div>
         {editable && (
           <div className="edition-card-actions">
             <button
@@ -262,6 +279,7 @@ function EditionReadCard({
           </>
         ))}
         {(hasBox || showEmpty) && appendPairDisplay("套装", edition.boxSet)}
+        {(!hasSubject && showEmpty) && appendPairDisplay("豆瓣 Subject", "")}
         {(hasShelf || showEmpty) && appendPairDisplay("书架位置", edition.shelfLocation)}
       </dl>
     </section>
@@ -286,6 +304,7 @@ function EditionEditorCard({
   const [name, setName] = useState(existing?.name || "");
   const [publishDate, setPublishDate] = useState(existing?.publishDate || "");
   const [publisher, setPublisher] = useState(existing?.publisher || "");
+  const [doubanSubject, setDoubanSubject] = useState(existing?.doubanSubject || "");
   const [boxSet, setBoxSet] = useState(existing?.boxSet || "");
   const [partCountText, setPartCountText] = useState(() => {
     const initial = existing?.partCount || (existing?.isbns?.length && existing.isbns.length > 1 ? existing.isbns.length : 1);
@@ -422,6 +441,12 @@ function EditionEditorCard({
       ? [{ label: "", isbn: cleanedRows[0]?.isbn || "" }]
       : cleanedRows;
 
+    const normalizedSubject = normalizeDoubanSubject(doubanSubject);
+    if (normalizedSubject === null) {
+      setError("豆瓣 Subject 编号格式无效，请填写纯数字或豆瓣条目链接");
+      return;
+    }
+
     onSave({
       ...(existing?.id ? { id: existing.id } : {}),
       name: name.trim().slice(0, 120),
@@ -431,6 +456,8 @@ function EditionEditorCard({
       isbns,
       boxSet: boxSet.trim().slice(0, 200),
       shelfLocation: existing?.shelfLocation || "",
+      doubanSubject: normalizedSubject,
+      ...(existing?.cover ? { cover: existing.cover } : {}),
       ...(existing?.evidence ? { evidence: existing.evidence } : {})
     });
   };
@@ -574,6 +601,17 @@ function EditionEditorCard({
             placeholder="1"
             value={partCountText}
             onChange={(e) => handlePartCountChange(e.target.value)}
+          />
+        </label>
+        <label>
+          <span>豆瓣 Subject</span>
+          <input
+            type="text"
+            name="doubanSubject"
+            maxLength={200}
+            placeholder="Subject 编号或豆瓣链接"
+            value={doubanSubject}
+            onChange={(e) => { setError(""); setDoubanSubject(e.target.value); }}
           />
         </label>
         <label>

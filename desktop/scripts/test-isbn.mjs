@@ -8,6 +8,7 @@ const { copyBook, updateBook } = require("../dist-electron/electron/services/edi
 const { isbnMatches } = require("../dist-electron/electron/services/isbnStorage.js");
 const { lookupIsbn } = require("../dist-electron/electron/services/isbnLookup.js");
 const { normalizeIsbn, classifyIsbnLanguage } = require("../dist-electron/shared/isbnCore.js");
+const { normalizeDoubanSubject } = require("../dist-electron/shared/isbn.js");
 
 for (const [input, expected] of [
   ["ISBN-10: 0-8044-2957-X", "9780804429573"],
@@ -41,7 +42,38 @@ try {
   assert.equal(updateBook(db, "a", { currentEditionIsbn: null }).currentEditionIsbn, null);
   assert.equal(getBook(db, "a").firstEditionIsbn.isbn, "9784062836630");
 
-  // Migration v24: firstEditionPublisher + book_editions multi-copy & multi-volume ISBNs
+  assert.equal(normalizeDoubanSubject("37154973"), "37154973");
+  assert.equal(normalizeDoubanSubject("https://book.douban.com/subject/37154973/"), "37154973");
+  assert.equal(normalizeDoubanSubject("invalid-subject"), null);
+
+  // Migration v24/v25: firstEditionPublisher + book_editions multi-copy & douban_subject & A1 single-edition cover bind
+  db.prepare("UPDATE books SET cover_file = '作者-合成书乙.jpg' WHERE id = 'b'").run();
+  const singleCoverBound = updateBook(db, "b", {
+    editions: [{
+      name: "简体版",
+      publishDate: "2024-01",
+      publisher: "新星出版社",
+      partCount: 1,
+      isbns: [{ label: "", isbn: "9787513306775" }],
+      boxSet: "",
+      shelfLocation: "",
+      doubanSubject: "https://book.douban.com/subject/36999999/"
+    }]
+  });
+  assert.equal(singleCoverBound.editions[0].cover, "作者-合成书乙.jpg");
+  assert.equal(singleCoverBound.editions[0].doubanSubject, "36999999");
+  assert.equal(singleCoverBound.defaultEditionId, singleCoverBound.editions[0].id);
+  const singleReSaved = updateBook(db, "b", {
+    editions: [{
+      ...singleCoverBound.editions[0],
+      cover: "spoofed-should-be-ignored.jpg"
+    }]
+  });
+  assert.equal(singleReSaved.editions[0].cover, "作者-合成书乙.jpg");
+  assert.throws(() => updateBook(db, "b", {
+    editions: [{ ...singleCoverBound.editions[0], doubanSubject: "not-a-subject" }]
+  }), /Subject/);
+
   const edSingle = {
     name: "",
     publishDate: "2012-05-01",
@@ -49,7 +81,8 @@ try {
     partCount: 1,
     isbns: [{ label: "", isbn: "978-7-5133-0677-5" }],
     boxSet: "",
-    shelfLocation: ""
+    shelfLocation: "",
+    doubanSubject: "1234567"
   };
   const edMulti = {
     name: "珍藏版",
@@ -61,7 +94,8 @@ try {
       { label: "下册", isbn: "9787559670557" }
     ],
     boxSet: "测试套装",
-    shelfLocation: ""
+    shelfLocation: "",
+    doubanSubject: "1234567"
   };
   const edNoIsbn = {
     name: "",
@@ -70,7 +104,8 @@ try {
     partCount: 1,
     isbns: [{ label: "", isbn: "" }],
     boxSet: "",
-    shelfLocation: ""
+    shelfLocation: "",
+    doubanSubject: "1234567"
   };
   const withEditions = updateBook(db, "a", {
     firstEditionPublisher: "講談社",
@@ -94,6 +129,7 @@ try {
   const copied = copyBook(db, "a");
   assert.equal(copied.firstEditionPublisher, "講談社");
   assert.equal(copied.editions.length, 3);
+  assert.equal(copied.editions[1].doubanSubject, "1234567");
   assert.notEqual(copied.editions[0].id, withEditions.editions[0].id);
   assert.throws(() => updateBook(db, "a", {
     editions: [{ ...edSingle, isbns: [{ label: "", isbn: "9787513306770" }] }]

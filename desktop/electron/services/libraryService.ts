@@ -99,7 +99,7 @@ export interface AppConfig {
   backupKeep?: number;
   viewPreferences?: ViewPreferences;
   desktopPreferencesMigrated?: boolean;
-  bookAi?: { settings: BookAiSettings; encrypted?: string };
+  bookAi?: { settings: BookAiSettings; encrypted?: string; doubanIntervalMigrated?: boolean };
 }
 
 export function clampBackupKeep(v: unknown): number {

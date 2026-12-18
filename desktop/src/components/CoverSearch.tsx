@@ -7,17 +7,31 @@ interface Props {
   bookId: string;
   bookTitle: string;
   bookAuthors: string[];
+  defaultQuery?: string;
+  targetEditionId?: string;
+  targetEditionName?: string;
   onApplied: (r: CoverApplyResult) => void;
   onClose: () => void;
 }
 
 /**
- * 搜封面。输入框吃书名、作者、ISBN 三种，十三位数字走 ISBN 那条，
- * 其余当关键词。候选铺成网格，点一张就落盘，落盘仍走换封面那条老路，
+ * 搜封面。输入框吃豆瓣条目链接、ISBN、书名、作者，
+ * 候选铺成网格，点一张就落盘（支持写入整本书或指定藏本），
  * 命名与换图都还是原来那套。
  */
-export default function CoverSearch({ bookId, bookTitle, bookAuthors, onApplied, onClose, canBackfill = true }: Props) {
-  const [q, setQ] = useState(bookTitle);
+export default function CoverSearch({
+  bookId,
+  bookTitle,
+  bookAuthors,
+  defaultQuery,
+  targetEditionId,
+  targetEditionName,
+  onApplied,
+  onClose,
+  canBackfill = true
+}: Props) {
+  const initialQuery = (defaultQuery || "").trim() || bookTitle;
+  const [q, setQ] = useState(initialQuery);
   const [list, setList] = useState<CoverCandidate[]>([]);
   const [thumbs, setThumbs] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
@@ -43,13 +57,13 @@ export default function CoverSearch({ bookId, bookTitle, bookAuthors, onApplied,
     }
   };
 
-  /* 打开就用手头的书名搜一遍，多半直接有结果，省一次点击 */
+  /* 打开就用默认查询（优先 Subject/ISBN，其次书名）搜一遍，省一次点击 */
   useEffect(() => {
     if (firstRun.current) {
       firstRun.current = false;
-      void run(bookTitle);
+      void run(initialQuery);
     }
-  }, [bookTitle]);
+  }, [initialQuery]);
 
   /* 缩略图逐张去主进程取，取到一张填一张，不必等全部回来 */
   useEffect(() => {
@@ -78,7 +92,7 @@ export default function CoverSearch({ bookId, bookTitle, bookAuthors, onApplied,
     setApplying(c.id);
     setMsg("");
     try {
-      const r = await api.applyCover(bookId, c, canBackfill && backfill);
+      const r = await api.applyCover(bookId, c, canBackfill && backfill, targetEditionId);
       if (!r.ok) {
         setMsg(r.msg || "没换成");
         return;
@@ -94,7 +108,7 @@ export default function CoverSearch({ bookId, bookTitle, bookAuthors, onApplied,
       <div className="mask on" onClick={onClose} />
       <div className="csrch">
         <div className="cad-h">
-          <h3>找封面</h3>
+          <h3>{targetEditionName ? `找封面 · ${targetEditionName}` : "找封面"}</h3>
           <span className="dim">
             {bookTitle}
             {bookAuthors.length ? " · " + bookAuthors.join("、") : ""}
@@ -108,7 +122,7 @@ export default function CoverSearch({ bookId, bookTitle, bookAuthors, onApplied,
         <div className="csrch-q">
           <input
             autoFocus
-            placeholder="书名、作者、ISBN，或者豆瓣条目链接"
+            placeholder="ISBN、豆瓣条目链接、书名或作者"
             value={q}
             onChange={(e) => setQ(e.target.value)}
             onKeyDown={(e) => {

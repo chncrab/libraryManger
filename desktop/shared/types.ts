@@ -141,6 +141,7 @@ export interface BookRow {
   firstEditionIsbn?: EditionIsbn | null;
   currentEditionIsbn?: EditionIsbn | null;
   editions?: BookEdition[];
+  defaultEditionId?: string;
   isRead: boolean;
   /** 是否正在阅读。与 isRead 互斥，勾一个会清掉另一个 */
   isReading: boolean;
@@ -708,6 +709,7 @@ export interface CoverSearchResult {
 export interface CoverApplyResult {
   ok: boolean;
   cover?: string;
+  doubanSubject?: string;
   filled?: string[];
   skipped?: string[];
   msg?: string;
@@ -865,8 +867,10 @@ export interface BooklibApi {
   moveReviewToBook(kind: string, id: number, bookId: string): Promise<RvResult>;
 
   /** 换封面与移除封面，走主进程的文件对话框 */
-  pickCover(bookId: string): Promise<{ ok: boolean; cover?: string; msg?: string }>;
-  resetCover(bookId: string): Promise<{ ok: boolean; cover?: string; msg?: string }>;
+  pickCover(bookId: string, editionId?: string): Promise<{ ok: boolean; cover?: string; msg?: string }>;
+  resetCover(bookId: string, editionId?: string): Promise<{ ok: boolean; cover?: string; msg?: string }>;
+  setDefaultEditionCover(bookId: string, editionId: string): Promise<{ ok: boolean; cover?: string; msg?: string }>;
+  fetchEditionCover(bookId: string, editionId: string): Promise<CoverApplyResult>;
 
   /** 书评导入导出。目录固定是书库里的 reviews，会自动同步 */
   importReviewFiles(): Promise<ReviewIoSummary | null>;
@@ -925,7 +929,7 @@ export interface BooklibApi {
   /** 候选缩略图。图片站认 Referer，界面直连会被挡，由主进程取回转成 data URL */
   coverThumb(url: string): Promise<string>;
   /** 把选中的候选下下来落盘，backfill 为真时顺带补空着的书目字段 */
-  applyCover(bookId: string, hit: CoverCandidate, backfill: boolean): Promise<CoverApplyResult>;
+  applyCover(bookId: string, hit: CoverCandidate, backfill: boolean, editionId?: string): Promise<CoverApplyResult>;
   /** 批量识别缺封面的书，backfill 为真时顺手补空着的书目字段，进度用 onCoverProgress 推 */
   startCoverBatch(backfill: boolean): Promise<CoverBatchState>;
   stopCoverBatch(): Promise<CoverBatchState>;

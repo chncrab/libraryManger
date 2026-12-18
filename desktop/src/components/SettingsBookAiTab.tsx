@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
 import { DEFAULT_BOOK_AI_PROMPT, type BookAiPublicSettings } from "../../shared/bookAi";
-import { MAX_INTERVAL_SECONDS, MIN_INTERVAL_SECONDS, parseIntervalSeconds } from "../../shared/intervalSeconds";
+import { DEFAULT_INTERVAL_SECONDS, MAX_INTERVAL_SECONDS, MIN_INTERVAL_SECONDS, parseIntervalSeconds } from "../../shared/intervalSeconds";
 
 export default function SettingsBookAiTab() {
   const [settings, setSettings] = useState<BookAiPublicSettings>();
   const [key, setKey] = useState("");
-  const [interval, setInterval] = useState(String(MIN_INTERVAL_SECONDS));
+  const [interval, setInterval] = useState(String(DEFAULT_INTERVAL_SECONDS));
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
   useEffect(() => {
@@ -81,7 +81,7 @@ export default function SettingsBookAiTab() {
       <label>豆瓣请求间隔（秒）
         <input className="vp-in" type="number" min={MIN_INTERVAL_SECONDS} max={MAX_INTERVAL_SECONDS} step={1}
           value={interval} onChange={(e) => setInterval(e.target.value)} disabled={busy} />
-        <span className="dim">默认 60 秒。遇到访问限制时另行冷却。</span>
+        <span className="dim">默认 {DEFAULT_INTERVAL_SECONDS} 秒（最小 {MIN_INTERVAL_SECONDS} 秒）。豆瓣 ISBN 页面支持短时少量访问，遇到访问限制时自动冷却。</span>
       </label>
       <div className="settings-sec-h"><b>自定义检索工具</b></div>
       {settings.tools.length ? <p className="dim">工具接收 POST 的 query 字段，返回 results 列表，每条含 title、url 和 text。</p> : null}

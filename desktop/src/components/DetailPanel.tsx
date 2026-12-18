@@ -3,8 +3,10 @@ import api, { coverUrl } from "../api";
 import type { BookPatch, BookRow, CatNode, FieldDef } from "../../shared/types";
 import { gradeIcon } from "./GridView";
 import { FieldCell, FieldEditor, patchOf, valuesOf, valuesText } from "./FieldRenderer";
+import CoverPickerDialog from "./CoverPickerDialog";
 import CoverSearch from "./CoverSearch";
 import CoverViewer from "./CoverViewer";
+import { doubanSubjectUrl } from "../../shared/isbn";
 import Confirm from "./Confirm";
 import CategoryTagDialog from "./CategoryTagDialog";
 import CtxMenu from "./CtxMenu";
@@ -390,7 +392,8 @@ function Body({
   const [focusedEdit, setFocusedEdit] = useState<string>();
   const [editingTag, setEditingTag] = useState<CatNode | null>(null);
   const [msg, setMsg] = useState("");
-  const [finding, setFinding] = useState(false);
+  const [coverPickerOpen, setCoverPickerOpen] = useState(false);
+  const [coverSearchTarget, setCoverSearchTarget] = useState<{ editionId?: string; editionName?: string; defaultQuery: string } | null>(null);
   const [askCover, setAskCover] = useState(false);
   const [coverMenu, setCoverMenu] = useState<{ x: number; y: number } | null>(null);
   const dragKind = useRef<"section" | "field" | "tag" | null>(null);
@@ -797,17 +800,18 @@ function Body({
     window.clearTimeout(msgTimer.current);
   }, [!!saveNasBook]);
 
-  const changeCover = async () => {
-    if (!await flush()) return;
-    const r = await api.pickCover(b.id);
-    if (!r.ok) {
-      flash(r.msg || "没有更换");
-      return;
-    }
-    const d = await api.getBook(b.id);
-    if (d) onPatched(d.book);
-    onSaved();
-    flash("封面已更换");
+  const defaultCoverSearchQuery = (book: BookRow, editionId?: string): string => {
+    const eds = book.editions ?? [];
+    const target = editionId
+      ? eds.find((item) => item.id === editionId)
+      : (book.defaultEditionId ? eds.find((item) => item.id === book.defaultEditionId) : eds[0]) || eds[0];
+    const subjectUrl = doubanSubjectUrl(target?.doubanSubject);
+    if (subjectUrl) return subjectUrl;
+    const edIsbn = target?.isbns?.find((item) => item.isbn?.trim())?.isbn?.trim();
+    if (edIsbn) return edIsbn;
+    const firstIsbn = book.firstEditionIsbn?.isbn?.trim();
+    if (firstIsbn) return firstIsbn;
+    return book.title;
   };
 
   /* 删封面会把图片一起删掉，跟删书一样先问一句 */
@@ -1408,8 +1412,8 @@ function Body({
             { key: "remove", label: "移除", danger: true, disabled: !b.cover }
           ]}
           onPick={(key) => {
-            if (key === "change") void changeCover();
-            if (key === "search") void Promise.resolve(flush()).then((ok) => { if (ok) setFinding(true); });
+            if (key === "change") void Promise.resolve(flush()).then((ok) => { if (ok) setCoverPickerOpen(true); });
+            if (key === "search") void Promise.resolve(flush()).then((ok) => { if (ok) setCoverSearchTarget({ defaultQuery: defaultCoverSearchQuery(b) }); });
             if (key === "remove") setAskCover(true);
           }}
           onClose={() => setCoverMenu(null)}
@@ -1427,15 +1431,40 @@ function Body({
         />
       ) : null}
 
-      {finding ? (
+      {coverPickerOpen ? (
+        <CoverPickerDialog
+          book={b}
+          onClose={() => setCoverPickerOpen(false)}
+          onChanged={async () => {
+            const d = await api.getBook(b.id);
+            if (d) onPatched(d.book);
+            onSaved();
+          }}
+          onOpenSearch={(target) => {
+            setCoverPickerOpen(false);
+            setCoverSearchTarget(target
+              ? { editionId: target.editionId, editionName: target.editionName, defaultQuery: target.defaultQuery }
+              : { defaultQuery: defaultCoverSearchQuery(b) });
+          }}
+          onRequestRemoveDefault={() => {
+            setCoverPickerOpen(false);
+            setAskCover(true);
+          }}
+        />
+      ) : null}
+
+      {coverSearchTarget ? (
         <CoverSearch
           canBackfill={canManageLibrary}
           bookId={b.id}
           bookTitle={b.title}
           bookAuthors={b.authors || []}
-          onClose={() => setFinding(false)}
+          defaultQuery={coverSearchTarget.defaultQuery}
+          targetEditionId={coverSearchTarget.editionId}
+          targetEditionName={coverSearchTarget.editionName}
+          onClose={() => setCoverSearchTarget(null)}
           onApplied={(r) => {
-            setFinding(false);
+            setCoverSearchTarget(null);
             void api.getBook(b.id).then((d) => {
               if (d) onPatched(d.book);
             });

@@ -20,6 +20,7 @@ export default function BookAiDraft({ draft, current, cats, canCreateCategory, c
   const [running, setRunning] = useState(false);
   const [message, setMessage] = useState("");
   const job = useRef<{ id: string; key: string }>();
+  const lastOverwriteRef = useRef(false);
   const identity = JSON.stringify([draft.title?.trim() ?? "", draft.authors ?? []]);
 
   function cancel() {
@@ -42,26 +43,26 @@ export default function BookAiDraft({ draft, current, cats, canCreateCategory, c
     return parent !== undefined && cats.some((cat) => cat.parentId === parent && cat.name === name);
   };
 
-  function apply(candidate: BookAiCandidate) {
+  function apply(candidate: BookAiCandidate, overwrite = false) {
     const original = current();
     const patch: DraftBookInput = {};
-    if (!original.title?.trim() && candidate.title) patch.title = candidate.title;
+    if (candidate.title && (overwrite || !original.title?.trim())) patch.title = candidate.title;
     for (const field of BOOK_AI_TEXT_FIELDS) {
       if (field === "mediaType") {
-        if (candidate.mediaType && (!original.mediaType || (original.mediaType === "小说" && candidate.mediaType === "漫画"))) {
+        if (candidate.mediaType && (overwrite || !original.mediaType || (original.mediaType === "小说" && candidate.mediaType === "漫画"))) {
           patch.mediaType = candidate.mediaType;
         }
         continue;
       }
-      if (!original[field] && candidate[field]) patch[field] = candidate[field];
+      if (candidate[field] && (overwrite || !original[field])) patch[field] = candidate[field];
     }
-    if (!original.authors?.length && candidate.authors.length) patch.authors = candidate.authors;
-    if (original.seriesIndex == null && candidate.seriesIndex !== undefined) patch.seriesIndex = candidate.seriesIndex;
-    if (candidate.seriesName && original.seriesName && original.seriesName !== candidate.seriesName) {
+    if (candidate.authors.length && (overwrite || !original.authors?.length)) patch.authors = candidate.authors;
+    if (candidate.seriesIndex !== undefined && (overwrite || original.seriesIndex == null)) patch.seriesIndex = candidate.seriesIndex;
+    if (!overwrite && candidate.seriesName && original.seriesName && original.seriesName !== candidate.seriesName) {
       delete patch.seriesOriginal;
       delete patch.seriesIndex;
     }
-    if (!original.firstEditionIsbn && candidate.firstEditionIsbn) {
+    if (candidate.firstEditionIsbn && (overwrite || !original.firstEditionIsbn)) {
       patch.firstEditionIsbn = { isbn: candidate.firstEditionIsbn };
     }
     if (candidate.edition) {
@@ -75,7 +76,8 @@ export default function BookAiDraft({ draft, current, cats, canCreateCategory, c
           partCount: 1,
           isbns: ed.isbn ? [{ label: "", isbn: ed.isbn }] : [],
           boxSet: ed.boxSet || "",
-          shelfLocation: ""
+          shelfLocation: "",
+          ...(ed.doubanSubject ? { doubanSubject: ed.doubanSubject } : {})
         };
         patch.editions = [created];
       } else {
@@ -85,17 +87,20 @@ export default function BookAiDraft({ draft, current, cats, canCreateCategory, c
         const target = existing[idx];
         const updated: BookEdition = {
           ...target,
-          name: target.name || ed.name || "",
-          publishDate: target.publishDate || ed.publishDate || "",
-          publisher: target.publisher || ed.publisher || "",
-          boxSet: target.boxSet || ed.boxSet || "",
-          isbns: target.isbns.some((item) => item.isbn) ? target.isbns : (ed.isbn ? [{ label: "", isbn: ed.isbn }] : target.isbns)
+          name: overwrite && ed.name ? ed.name : (target.name || ed.name || ""),
+          publishDate: overwrite && ed.publishDate ? ed.publishDate : (target.publishDate || ed.publishDate || ""),
+          publisher: overwrite && ed.publisher ? ed.publisher : (target.publisher || ed.publisher || ""),
+          boxSet: overwrite && ed.boxSet ? ed.boxSet : (target.boxSet || ed.boxSet || ""),
+          doubanSubject: overwrite && ed.doubanSubject ? ed.doubanSubject : (target.doubanSubject || ed.doubanSubject || ""),
+          isbns: ed.isbn && (overwrite || !target.isbns.some((item) => item.isbn))
+            ? [{ label: target.isbns[0]?.label || "", isbn: ed.isbn }]
+            : target.isbns
         };
         existing[idx] = updated;
         patch.editions = existing;
       }
     }
-    if (!original.categories?.length) {
+    if (overwrite || !original.categories?.length) {
       const names = candidate.categories.filter(sameCategory).map(({ name }) => name);
       if (names.length) patch.categories = names;
     }
@@ -140,6 +145,7 @@ export default function BookAiDraft({ draft, current, cats, canCreateCategory, c
     }
 
     cancel();
+    lastOverwriteRef.current = Boolean(params?.overwrite);
     const id = crypto.randomUUID();
     const key = JSON.stringify([nextTitle, nextAuthors]);
     job.current = { id, key };
@@ -168,7 +174,7 @@ export default function BookAiDraft({ draft, current, cats, canCreateCategory, c
       job.current = undefined;
       if (!result.ok) { setMessage(result.message); return; }
       setRows(result.value);
-      if (result.value.length === 1) apply(result.value[0]);
+      if (result.value.length === 1) apply(result.value[0], lastOverwriteRef.current);
       else setMessage(result.value.length ? "找到多个候选，请选择对应作品或卷册" : "没有找到可确认的书目");
     } catch {
       if (job.current?.id === id) setMessage("AI 补全失败，草稿已保留");
@@ -239,7 +245,7 @@ export default function BookAiDraft({ draft, current, cats, canCreateCategory, c
         cats={cats}
         canCreateCategory={canCreateCategory}
         sameCategory={sameCategory}
-        onApplyCandidate={apply}
+        onApplyCandidate={(candidate) => apply(candidate, lastOverwriteRef.current)}
         onChangeDraft={change}
         onChooseNewCategory={chooseCategory}
       />

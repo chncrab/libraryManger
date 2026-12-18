@@ -171,7 +171,7 @@ export function libraryFiles(D: () => DB, paths: LibraryPaths, configRoot: strin
   }
 
   return {
-    "covers:upload": (bookId: string, file: Upload) => {
+    "covers:upload": (bookId: string, file: Upload, editionId?: string) => {
       const bytes = uploaded(file, 12 * 1024 * 1024);
       const type = imageMime(bytes);
       if (!type) throw new CommandError(400, "请选择支持的图片文件");
@@ -179,7 +179,7 @@ export function libraryFiles(D: () => DB, paths: LibraryPaths, configRoot: strin
       try {
         const source = path.join(dir, "cover." + type.split("/")[1]);
         fs.writeFileSync(source, bytes);
-        return setCoverFromFile(D(), bookId, source, paths.coverDir);
+        return setCoverFromFile(D(), bookId, source, paths.coverDir, typeof editionId === "string" && editionId ? editionId : undefined);
       } finally { fs.rmSync(dir, { recursive: true, force: true }); }
     },
     "fields:uploadImage": (field: string, bookId: string, file: Upload) => {

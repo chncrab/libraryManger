@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import type { DB } from "../db";
 import type { CoverCandidate, CoverDetail, CoverQueueItem } from "../../shared/types";
+import { normalizeDoubanSubject } from "../../shared/isbn";
 import { setCoverFromFile } from "./coverService";
 import { updateBook } from "./editService";
 import { createField, listFields, restoreField } from "./fieldService";
@@ -328,10 +329,13 @@ export function normIsbn(q: string): string {
   return "";
 }
 
-/** 粘的是豆瓣条目链接时把号拆出来，省得让人再去找 ISBN */
+/** 粘的是豆瓣条目链接或 subject:12345 时把号拆出来，省得让人再去找 ISBN */
 export function subjectIdFromUrl(q: string): string {
-  const m = String(q || "").match(/book\.douban\.com\/subject\/(\d+)/i);
-  return m ? m[1] : "";
+  const s = String(q || "").trim();
+  const byUrl = s.match(/book\.douban\.com\/subject\/(\d+)/i);
+  if (byUrl) return byUrl[1];
+  const byPrefix = s.match(/^(?:subject|douban)\s*[:：]\s*(\d{1,15})$/i);
+  return byPrefix ? byPrefix[1] : "";
 }
 
 /** 十三位数字当 ISBN，带横杠、带 isbn 前缀的也认。其余当关键词 */
@@ -417,6 +421,45 @@ const rawIsbn = (http: Http, isbn: string) =>
   fromSubjectPage(http, "https://book.douban.com/isbn/" + isbn.replace(/[-\s]/g, "") + "/");
 
 const rawSubject = (http: Http, id: string) => fromSubjectPage(http, "https://book.douban.com/subject/" + id + "/");
+
+/** 直接按 Subject 编号或 ISBN 列表查找单本候选（不走关键词搜索，避开高风控接口） */
+export async function lookupEditionCandidate(
+  db: DB,
+  http: Http,
+  opts: { doubanSubject?: string; isbns?: string[]; allowSiteFallback?: boolean }
+): Promise<CoverCandidate | null> {
+  const sid = normalizeDoubanSubject(opts.doubanSubject || "");
+  if (sid) {
+    const hit = cacheGet(db, "subject", sid);
+    if (Array.isArray(hit) && hit[0]) return hit[0] as CoverCandidate;
+    const one = await rawSubject(http, sid);
+    if (one) {
+      cacheSet(db, "subject", sid, [one]);
+      return one;
+    }
+  }
+  const seen = new Set<string>();
+  for (const rawCode of opts.isbns || []) {
+    const isbn = normIsbn(rawCode);
+    if (!isbn || seen.has(isbn)) continue;
+    seen.add(isbn);
+    const hit = cacheGet(db, "isbn", isbn);
+    if (Array.isArray(hit) && hit[0]) return hit[0] as CoverCandidate;
+    const one = await rawIsbn(http, isbn);
+    if (one) {
+      cacheSet(db, "isbn", isbn, [one]);
+      return one;
+    }
+    if (opts.allowSiteFallback) {
+      const alt = await rawSite(http, isbn);
+      if (alt.length) {
+        cacheSet(db, "isbn", isbn, alt);
+        return alt[0];
+      }
+    }
+  }
+  return null;
+}
 
 /** 关键词搜。结果缓存一份，手动搜与批量共用 */
 export async function searchKeyword(db: DB, http: Http, kw: string, mode: "auto" | "site" = "auto"): Promise<{ list: CoverCandidate[]; cached: boolean }> {
@@ -614,11 +657,12 @@ export function backfill(
 export interface ApplyOptions {
   coversDir: string;
   backfill?: boolean;
+  editionId?: string;
 }
 
 /**
  * 落盘：下大图 → 交给 setCoverFromFile（命名与旧图清理全复用，不另写一套）。
- * 临时文件用完就删，不管成败。
+ * 临时文件用完就删，不管成败。同时有空的话回填藏本的 douban_subject。
  */
 export async function applyCandidate(
   db: DB,
@@ -626,7 +670,7 @@ export async function applyCandidate(
   bookId: string,
   hit: CoverCandidate,
   opts: ApplyOptions
-): Promise<{ ok: boolean; cover?: string; filled?: string[]; skipped?: string[]; msg?: string }> {
+): Promise<{ ok: boolean; cover?: string; doubanSubject?: string; filled?: string[]; skipped?: string[]; msg?: string }> {
   const url = hit.image || hit.pic;
   if (!url) return { ok: false, msg: "这张候选没有图片" };
 
@@ -634,8 +678,23 @@ export async function applyCandidate(
   try {
     const got = await downloadImage(http, url);
     tmp = got.file;
-    const r = setCoverFromFile(db, bookId, tmp, opts.coversDir);
+    const r = setCoverFromFile(db, bookId, tmp, opts.coversDir, opts.editionId);
     if (!r.ok) return { ok: false, msg: r.msg };
+
+    const hitSubject = /^\d{1,15}$/.test(String(hit.id || "").trim()) ? String(hit.id).trim() : "";
+    if (hitSubject) {
+      const t = new Date().toISOString();
+      if (opts.editionId) {
+        db.prepare(
+          "UPDATE book_editions SET douban_subject = ?, updated_at = ? WHERE id = ? AND book_id = ? AND TRIM(COALESCE(douban_subject, '')) = ''"
+        ).run(hitSubject, t, opts.editionId, bookId);
+      } else {
+        const editions = db.prepare("SELECT id, douban_subject FROM book_editions WHERE book_id = ?").all(bookId) as any[];
+        if (editions.length === 1 && !String(editions[0].douban_subject || "").trim()) {
+          db.prepare("UPDATE book_editions SET douban_subject = ?, updated_at = ? WHERE id = ?").run(hitSubject, t, editions[0].id);
+        }
+      }
+    }
 
     let filled: string[] = [];
     let skipped: string[] = [];
@@ -647,7 +706,7 @@ export async function applyCandidate(
         skipped = out.skipped;
       }
     }
-    return { ok: true, cover: r.cover, filled, skipped };
+    return { ok: true, cover: r.cover, ...(hitSubject ? { doubanSubject: hitSubject } : {}), filled, skipped };
   } catch (e: any) {
     return { ok: false, msg: e?.message || String(e) };
   } finally {
@@ -659,6 +718,40 @@ export async function applyCandidate(
       }
     }
   }
+}
+
+/** 按某个藏本自身的豆瓣 Subject / ISBN 直取封面并写入该藏本 */
+export async function fetchEditionCover(
+  db: DB,
+  http: Http,
+  bookId: string,
+  editionId: string,
+  coversDir: string
+): Promise<{ ok: boolean; cover?: string; doubanSubject?: string; msg?: string }> {
+  const ed = db
+    .prepare("SELECT id, douban_subject, isbns_json FROM book_editions WHERE id = ? AND book_id = ?")
+    .get(editionId, bookId) as { id: string; douban_subject: string; isbns_json: string } | undefined;
+  if (!ed) return { ok: false, msg: "找不到对应的藏本版本" };
+
+  let isbns: string[] = [];
+  try {
+    const parsed = JSON.parse(ed.isbns_json || "[]");
+    if (Array.isArray(parsed)) {
+      isbns = parsed.map((item) => String(item?.isbn || "").trim()).filter(Boolean);
+    }
+  } catch {
+    isbns = [];
+  }
+  const doubanSubject = String(ed.douban_subject || "").trim();
+  if (!doubanSubject && !isbns.length) {
+    return { ok: false, msg: "该藏本未填写豆瓣 Subject 或 ISBN" };
+  }
+
+  const hit = await lookupEditionCandidate(db, http, { doubanSubject, isbns, allowSiteFallback: true });
+  if (!hit || !(hit.image || hit.pic)) {
+    return { ok: false, msg: "豆瓣未找到该藏本的封面" };
+  }
+  return applyCandidate(db, http, bookId, hit, { coversDir, editionId });
 }
 
 /* ---------------- 待确认队列 ---------------- */
@@ -708,18 +801,63 @@ export function listQueue(db: DB): CoverQueueItem[] {
 
 /* ---------------- 批量 ---------------- */
 
+export interface BatchEdition {
+  id: string;
+  name: string;
+  doubanSubject: string;
+  isbns: string[];
+  cover: string;
+}
+
 export interface BatchBook {
   id: string;
   title: string;
   authors: string[];
   year: string;
+  hasCover?: boolean;
+  firstEditionIsbn?: string;
+  editions?: BatchEdition[];
+}
+
+function loadBatchEditionsMap(db: DB, bookIds: string[]): Map<string, BatchEdition[]> {
+  const map = new Map<string, BatchEdition[]>();
+  if (!bookIds.length) return map;
+  for (let i = 0; i < bookIds.length; i += 400) {
+    const chunk = bookIds.slice(i, i + 400);
+    const marks = chunk.map(() => "?").join(",");
+    const rows = db
+      .prepare(
+        `SELECT id, book_id, name, douban_subject, isbns_json, cover_file
+           FROM book_editions WHERE book_id IN (${marks}) ORDER BY book_id, ord, created_at, id`
+      )
+      .all(...chunk) as any[];
+    for (const r of rows) {
+      let isbns: string[] = [];
+      try {
+        const arr = JSON.parse(String(r.isbns_json || "[]"));
+        if (Array.isArray(arr)) isbns = arr.map((x) => String(x?.isbn || "").trim()).filter(Boolean);
+      } catch {
+        isbns = [];
+      }
+      const list = map.get(String(r.book_id)) ?? [];
+      list.push({
+        id: String(r.id),
+        name: String(r.name || ""),
+        doubanSubject: String(r.douban_subject || "").trim(),
+        isbns,
+        cover: String(r.cover_file || "").trim()
+      });
+      map.set(String(r.book_id), list);
+    }
+  }
+  return map;
 }
 
 /** 缺封面的书，按书名排，方便照着看进度 */
 export function booksWithoutCover(db: DB): BatchBook[] {
   const rows = db
     .prepare(
-      `SELECT b.id, b.title, b.publish_date,
+      `SELECT b.id, b.title, b.publish_date, b.cover_file, b.first_edition_isbn,
               (SELECT GROUP_CONCAT(a.name, '|') FROM book_authors ba JOIN authors a ON a.id = ba.author_id
                 WHERE ba.book_id = b.id) AS authors
          FROM books b
@@ -727,11 +865,51 @@ export function booksWithoutCover(db: DB): BatchBook[] {
         ORDER BY b.title`
     )
     .all() as any[];
+  const editionsMap = loadBatchEditionsMap(db, rows.map((r) => String(r.id)));
   return rows.map((r) => ({
     id: String(r.id),
     title: String(r.title || ""),
     authors: String(r.authors || "").split("|").filter(Boolean),
-    year: yearOf(String(r.publish_date || ""))
+    year: yearOf(String(r.publish_date || "")),
+    hasCover: Boolean(String(r.cover_file || "").trim()),
+    firstEditionIsbn: String(r.first_edition_isbn || "").trim(),
+    editions: editionsMap.get(String(r.id)) || []
+  }));
+}
+
+/** 批量匹配封面待处理书目：缺默认封面的书，或仍有带 Subject/ISBN 藏本尚未补图的书 */
+export function booksForCoverBatch(db: DB): BatchBook[] {
+  const rows = db
+    .prepare(
+      `SELECT b.id, b.title, b.publish_date, b.cover_file, b.first_edition_isbn,
+              (SELECT GROUP_CONCAT(a.name, '|') FROM book_authors ba JOIN authors a ON a.id = ba.author_id
+                WHERE ba.book_id = b.id) AS authors
+         FROM books b
+        WHERE b.deleted_at IS NULL
+          AND (
+            b.cover_file IS NULL OR b.cover_file = ''
+            OR EXISTS (
+              SELECT 1 FROM book_editions e
+               WHERE e.book_id = b.id
+                 AND TRIM(COALESCE(e.cover_file, '')) = ''
+                 AND (
+                   TRIM(COALESCE(e.douban_subject, '')) <> ''
+                   OR REPLACE(e.isbns_json, '"isbn":""', '') LIKE '%"isbn":"%'
+                 )
+            )
+          )
+        ORDER BY b.title`
+    )
+    .all() as any[];
+  const editionsMap = loadBatchEditionsMap(db, rows.map((r) => String(r.id)));
+  return rows.map((r) => ({
+    id: String(r.id),
+    title: String(r.title || ""),
+    authors: String(r.authors || "").split("|").filter(Boolean),
+    year: yearOf(String(r.publish_date || "")),
+    hasCover: Boolean(String(r.cover_file || "").trim()),
+    firstEditionIsbn: String(r.first_edition_isbn || "").trim(),
+    editions: editionsMap.get(String(r.id)) || []
   }));
 }
 
@@ -768,4 +946,70 @@ export async function bestHit(db: DB, http: Http, book: BatchBook): Promise<Batc
     }
   }
   return { book, best, score: bestScore };
+}
+
+/**
+ * 批量获取单本书封面：优先按各藏本 Subject / ISBN 直取并落到对应藏本（首张成功自动设默认封面）；
+ * 若无藏本直取命中且全书仍缺封面，再回退原版 ISBN 或书名/作者关键词匹配。
+ */
+export async function batchFetchBookCovers(
+  db: DB,
+  http: Http,
+  book: BatchBook,
+  opts: { coversDir: string; backfill: boolean }
+): Promise<{ outcome: "applied" | "queued" | "failed" | "skipped" }> {
+  let appliedCount = 0;
+  let hadFailure = false;
+
+  const missingEditions = (book.editions || []).filter(
+    (ed) => !ed.cover && (Boolean(ed.doubanSubject) || ed.isbns.length > 0)
+  );
+  for (const ed of missingEditions) {
+    const hit = await lookupEditionCandidate(db, http, {
+      doubanSubject: ed.doubanSubject,
+      isbns: ed.isbns,
+      allowSiteFallback: false
+    });
+    if (hit && (hit.image || hit.pic)) {
+      const applied = await applyCandidate(db, http, book.id, hit, {
+        coversDir: opts.coversDir,
+        backfill: opts.backfill && appliedCount === 0,
+        editionId: ed.id
+      });
+      if (applied.ok) appliedCount++;
+      else hadFailure = true;
+    }
+  }
+
+  if (appliedCount > 0) return { outcome: "applied" };
+  if (book.hasCover) return { outcome: hadFailure ? "failed" : "skipped" };
+
+  if (book.firstEditionIsbn) {
+    const firstHit = await lookupEditionCandidate(db, http, {
+      isbns: [book.firstEditionIsbn],
+      allowSiteFallback: false
+    });
+    if (firstHit && (firstHit.image || firstHit.pic)) {
+      const applied = await applyCandidate(db, http, book.id, firstHit, {
+        coversDir: opts.coversDir,
+        backfill: opts.backfill
+      });
+      if (applied.ok) return { outcome: "applied" };
+      enqueue(db, book.id, firstHit, 80);
+      return { outcome: "failed" };
+    }
+  }
+
+  const tick = await bestHit(db, http, book);
+  if (tick.best && tick.score >= MIN_SCORE) {
+    const r = await applyCandidate(db, http, book.id, tick.best, {
+      coversDir: opts.coversDir,
+      backfill: opts.backfill
+    });
+    if (r.ok) return { outcome: "applied" };
+    enqueue(db, book.id, tick.best, tick.score);
+    return { outcome: "failed" };
+  }
+  enqueue(db, book.id, tick.best, tick.score);
+  return { outcome: "queued" };
 }

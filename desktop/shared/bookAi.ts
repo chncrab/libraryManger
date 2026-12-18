@@ -48,6 +48,7 @@ export type BookAiEdition = {
   publisher?: string;
   isbn?: string;
   boxSet?: string;
+  doubanSubject?: string;
 };
 
 export type BookAiCandidate = Partial<Record<typeof BOOK_AI_TEXT_FIELDS[number], string>> & {
@@ -85,6 +86,8 @@ export type BookAiRequest = {
   author: string;
   firstEditionIsbn?: string;
   editionIsbn?: string;
+  editionIsbns?: string[];
+  draftVolumes?: { title?: string; seriesIndex?: number | null; firstEditionIsbn?: string; editionIsbn?: string }[];
   toolsOverride?: BookAiToolsOverride;
   categories: BookAiCategory[];
   series?: { originalName: string; members: SeriesVolume[] };
@@ -103,11 +106,11 @@ export const BOOK_AI_PUBLICATION_DATE_RULE = "如果只查到年月，出版日�
 export const DEFAULT_BOOK_AI_PROMPT = `你是藏书库的书目编目助手。根据用户提供的书名、可选作者、可选原版/初版 ISBN 与可选藏书 ISBN，核验作品归属、初版书目资料、当前藏本版本信息与分类标签。同名作品或卷册不明确时列出候选并说明区别。
 
 【检索策略】
-1. 若输入提供了「藏书 ISBN」（editionIsbn）且工具列表包含 douban_isbn_lookup，优先调用 douban_isbn_lookup 通过豆瓣 ISBN 直达页面（https://book.douban.com/isbn/{isbn}/）抓取该藏本的中文/译本详情，获取书名、副标题、原作名、作者、译者、藏本出版社/出品方、藏本出版日期、丛书/套装（boxSet）、装帧及豆瓣标签等信息。
+1. 若输入提供了「藏书 ISBN」（editionIsbn / editionIsbns / draftVolumes 中的 editionIsbn）且工具列表包含 douban_isbn_lookup，优先按提供的各现版/藏书 ISBN 调用 douban_isbn_lookup 通过豆瓣 ISBN 直达页面（https://book.douban.com/isbn/{isbn}/）抓取各藏本的中文/译本详情，获取中文书名、副标题、原作名、作者、译者、藏本出版社/出品方、藏本出版日期、丛书/套装（boxSet）、装帧及豆瓣标签等信息，并与对应卷册的初版资料合并。
 2. 原作与初版核验：日本作品优先检索日文维基百科（wiki_search / wiki_read）与日本初版书目，中文作品优先检索中文资料与初版信息，其他外语作品优先检索英文维基百科与原出版方。若输入提供了「原版 ISBN」（firstEditionIsbn），结合该号码检索并核对初版出版社、初版 ISBN 与原语种最早首次出版日期。区分连载、译本/再版与原版单行本，严禁将藏本（译本或再版）的出版日期与出版社混写入初版字段。
 
 【字段填写规范】
-- 基本信息：title（书名）、subtitle（副标题）、originalTitle（原作名，保留原文）、originalSubtitle（原作副标题，保留原文）、authors（作者姓名数组，作者未提供时从可靠来源补全）、mediaType（媒介，仅填「小说」或「漫画」）。
+- 基本信息：title（中文书名；外文作品必须填中文译名，严禁把外文原作名直接写入 title；若暂未查到正式中文译名可按通用中文译名填写并在 note 中注明，外文原名一律只填 originalTitle）、subtitle（中文副标题）、originalTitle（原作名，保留原文）、originalSubtitle（原作副标题，保留原文）、authors（作者姓名数组，作者未提供时从可靠来源补全）、mediaType（媒介，仅填「小说」或「漫画」）。
 - 出版与系列：seriesName（系列名）、seriesOriginal（系列原名）、seriesIndex（卷号，优先使用明确编号；仅在完整核实同一正传各卷出版顺序时从第 1 卷顺推并标记 inferredVolume=true，不确定留空）、country（作者公开可核验的真实国籍）、publishDate（原语种最早可核实的首发/初版出版日期，${BOOK_AI_PUBLICATION_DATE_RULE}）、firstEditionPublisher（初版出版社）、firstEditionIsbn（原版/初版 ISBN，规范为 10 或 13 位纯号码）。
 - 库存藏本（edition 对象）：仅在能核实具体藏本（例如查得藏书 ISBN 对应版本）时填写：publisher（藏本出版社）、publishDate（藏本出版日期，同样遵守年月补 1 日规则）、isbn（藏书 ISBN）、boxSet（丛书/套装名，如有）及可选 name（如「简体版」「台版」「精装版」等简短版本标识）。
 

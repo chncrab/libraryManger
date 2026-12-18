@@ -26,11 +26,12 @@ import {
   search as coverSearch,
   detailOf,
   applyCandidate,
+  fetchEditionCover,
   enqueue,
   dequeue,
   listQueue,
-  booksWithoutCover,
-  bestHit,
+  booksForCoverBatch,
+  batchFetchBookCovers,
   BlockedError,
   MIN_SCORE,
   GAP_MS
@@ -818,7 +819,7 @@ async function runCoverBatch(backfill: boolean): Promise<void> {
   if (!lib) return;
   const dir = lib.coverDir;
   const conn = requireDb();
-  const books = booksWithoutCover(conn);
+  const books = booksForCoverBatch(conn);
 
   batchStopWant = false;
   batchState = {
@@ -848,18 +849,15 @@ async function runCoverBatch(backfill: boolean): Promise<void> {
     emitBatch();
 
     try {
-      const tick = await bestHit(conn, http, b);
-      if (tick.best && tick.score >= MIN_SCORE) {
-        const r = await applyCandidate(conn, http, b.id, tick.best, { coversDir: dir, backfill });
-        if (r.ok) {
-          batchState = { ...batchState, applied: batchState.applied + 1, done: batchState.done + 1 };
-        } else {
-          enqueue(conn, b.id, tick.best, tick.score);
-          batchState = { ...batchState, failed: batchState.failed + 1, queued: batchState.queued + 1, done: batchState.done + 1 };
-        }
-      } else {
-        enqueue(conn, b.id, tick.best, tick.score);
+      const res = await batchFetchBookCovers(conn, http, b, { coversDir: dir, backfill });
+      if (res.outcome === "applied") {
+        batchState = { ...batchState, applied: batchState.applied + 1, done: batchState.done + 1 };
+      } else if (res.outcome === "queued") {
         batchState = { ...batchState, queued: batchState.queued + 1, done: batchState.done + 1 };
+      } else if (res.outcome === "failed") {
+        batchState = { ...batchState, failed: batchState.failed + 1, queued: batchState.queued + 1, done: batchState.done + 1 };
+      } else {
+        batchState = { ...batchState, done: batchState.done + 1 };
       }
     } catch (e) {
       if (e instanceof BlockedError) {
@@ -1262,7 +1260,7 @@ function registerIpc(): void {
     return { ok: true, name };
   });
 
-  handle("covers:pick", async (_e, bookId: string) => {
+  handle("covers:pick", async (_e, bookId: string, editionId?: string) => {
     const r = await dialog.showOpenDialog(win!, {
       title: "选择封面图片",
       properties: ["openFile"],
@@ -1270,7 +1268,7 @@ function registerIpc(): void {
     });
     if (r.canceled || !r.filePaths[0] || !lib) return { ok: false, msg: "没有选择图片" };
     try {
-      return setCoverFromFile(D(), bookId, r.filePaths[0], lib.coverDir);
+      return setCoverFromFile(D(), bookId, r.filePaths[0], lib.coverDir, editionId || undefined);
     } catch (e) {
       return err(e);
     }
@@ -1315,11 +1313,21 @@ function registerIpc(): void {
     }
   });
 
-  handle("covers:apply", async (_e, bookId: string, hit: CoverCandidate, backfill: boolean) => {
+  handle("covers:apply", async (_e, bookId: string, hit: CoverCandidate, backfill: boolean, editionId?: string) => {
     if (!lib) return { ok: false, msg: "还没有打开书库" };
     try {
-      return await applyCandidate(D(), http, bookId, hit, { coversDir: lib.coverDir, backfill: !!backfill });
+      return await applyCandidate(D(), http, bookId, hit, { coversDir: lib.coverDir, backfill: !!backfill, editionId: editionId || undefined });
     } catch (e) {
+      return err(e);
+    }
+  });
+
+  handle("covers:fetchEdition", async (_e, bookId: string, editionId: string) => {
+    if (!lib) return { ok: false, msg: "还没有打开书库" };
+    try {
+      return await fetchEditionCover(D(), http, bookId, editionId, lib.coverDir);
+    } catch (e) {
+      if (e instanceof BlockedError) return { ok: false, msg: blockMsg(e) };
       return err(e);
     }
   });
