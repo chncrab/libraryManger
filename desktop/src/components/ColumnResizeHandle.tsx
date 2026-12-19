@@ -46,6 +46,7 @@ export default function ColumnResizeHandle({ label, width, onResize }: {
       aria-valuemin={MIN_WIDTH}
       aria-valuemax={MAX_WIDTH}
       aria-valuenow={width}
+      onClick={(e) => e.stopPropagation()}
       onPointerDown={(e) => {
         if (!e.isPrimary || e.button !== 0) return;
         e.preventDefault();

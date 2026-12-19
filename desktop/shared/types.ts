@@ -2,7 +2,7 @@
 
 import type { BookSearchField } from "./bookSearch";
 import type { BookFilterGroup, BookFilterRule } from "./filterRules";
-import type { CatalogFacetRule, ReadingFacet } from "./catalogFacets";
+import type { CatalogFacetJoins, CatalogFacetRule, ReadingFacet } from "./catalogFacets";
 import type { NewBookInput, NewBookOptions, NewBookResult } from "./bookCreation";
 import type { SkinInstallResult, SkinListResult } from "./skins";
 import type { ViewPreferenceKey, ViewPreferences } from "./viewPreferences";
@@ -198,7 +198,9 @@ export type ReadFilter = "all" | ReadingFacet;
 
 export interface BookQuery {
   quickFacets?: CatalogFacetRule[];
+  quickFacetJoins?: CatalogFacetJoins;
   presetQuickFacets?: CatalogFacetRule[];
+  presetQuickFacetJoins?: CatalogFacetJoins;
   presetAdvanced?: AdvFilter;
   presetExcludeCategories?: string[];
   /** 当前录入的书目临时排到表格顶部，后续仍按视图顺序排列。 */
@@ -241,7 +243,9 @@ export interface ListResult {
  */
 export interface SeriesQuery {
   quickFacets?: CatalogFacetRule[];
+  quickFacetJoins?: CatalogFacetJoins;
   presetQuickFacets?: CatalogFacetRule[];
+  presetQuickFacetJoins?: CatalogFacetJoins;
   presetAdvanced?: AdvFilter;
   presetExcludeCategories?: string[];
   media?: string;
@@ -274,6 +278,7 @@ export type ViewLayout = "shelf" | "table";
 /** 视图保存下来的预筛选。进视图后的临时条件在它之上再与一层 */
 export interface LibraryViewFilter {
   quickFacets?: CatalogFacetRule[];
+  quickFacetJoins?: CatalogFacetJoins;
   excludeCategories?: string[];
   advanced?: AdvFilter;
   /** 空串表示全媒介 */

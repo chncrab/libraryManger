@@ -1,9 +1,12 @@
 import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { EMPTY_ADV, type AdvFilter, type FieldDef } from "../../shared/types";
 import { FILTER_OPS, filterOpsFor, isActiveBookRule, ruleHasValue, type BookFilterGroup, type BookFilterRule, type FilterOp } from "../../shared/filterRules";
 import { DEFAULT_HIDDEN } from "../columns";
 import { seriesSheet, useSheetLayout } from "./sheetLayout";
 import "./sheet.css";
+
+export type ToolPanelPos = { x: number; y: number; right?: number };
 
 /** 工具栏下方浮出的面板，列设置与高级筛选共用外壳 */
 export function ToolPanel({
@@ -18,16 +21,31 @@ export function ToolPanel({
   children: React.ReactNode;
   width?: number;
   /** 锚在触发按钮下方，跟着按钮走，不压住左侧栏 */
-  pos?: { x: number; y: number } | null;
+  pos?: ToolPanelPos | null;
 }) {
-  return (
+  const [vp, setVp] = useState(() => ({ w: window.innerWidth, h: window.innerHeight }));
+  useEffect(() => {
+    const onResize = () => setVp({ w: window.innerWidth, h: window.innerHeight });
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  const effectiveWidth = Math.min(width, Math.max(240, vp.w - 16));
+  let left: number;
+  if (pos) {
+    if (pos.x + effectiveWidth <= vp.w - 8) left = Math.max(8, pos.x);
+    else if (pos.right != null) left = Math.max(8, Math.min(pos.right - effectiveWidth, vp.w - effectiveWidth - 8));
+    else left = Math.max(8, vp.w - effectiveWidth - 8);
+  } else {
+    left = Math.max(8, Math.min(250, vp.w - effectiveWidth - 8));
+  }
+  const top = pos ? Math.max(8, Math.min(pos.y, vp.h - 160)) : 86;
+  const maxHeight = Math.max(140, vp.h - top - 12);
+
+  return createPortal(
     <>
       <div className="tp-mask" onClick={onClose} />
-      <div className="tpanel" style={{
-        width,
-        left: pos ? `min(${pos.x}px, calc(100vw - ${width + 8}px))` : undefined,
-        top: pos?.y
-      }}>
+      <div className="tpanel" style={{ width: effectiveWidth, left, top, maxHeight }}>
         <div className="tp-h">
           <b>{title}</b>
           <span className="spacer" />
@@ -37,7 +55,8 @@ export function ToolPanel({
         </div>
         <div className="tp-b">{children}</div>
       </div>
-    </>
+    </>,
+    document.body
   );
 }
 
@@ -55,7 +74,7 @@ export function ColumnPanel({
   hidden: string[];
   onChange: (h: string[]) => void;
   onClose: () => void;
-  pos?: { x: number; y: number } | null;
+  pos?: ToolPanelPos | null;
 }) {
   const list = fields.filter(f => !f.deletedAt && (viewId === seriesSheet || f.inTable));
   const { sorted, excluded, layout, resize, move, update } = useSheetLayout(viewId, list, hidden);
@@ -132,7 +151,7 @@ export function AdvPanel({
   onClearAll?: () => void;
   hasActiveFilters?: boolean;
   onClose: () => void;
-  pos?: { x: number; y: number } | null;
+  pos?: ToolPanelPos | null;
 }) {
   const [draft, setDraft] = useState<AdvFilter>(() => cloneAdv(adv));
   useEffect(() => {

@@ -234,6 +234,7 @@ async function start(): Promise<void> {
         presetCategories: preset?.categories,
         presetExcludeCategories: preset?.excludeCategories,
         presetQuickFacets: preset?.quickFacets,
+        presetQuickFacetJoins: preset?.quickFacetJoins,
         presetAdvanced: preset?.advanced,
         presetRead: preset?.read
       },

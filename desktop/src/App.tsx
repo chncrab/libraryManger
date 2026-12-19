@@ -4,7 +4,7 @@ import BookSearchInput from "./components/BookSearchInput";
 import Sidebar, { EMPTY_FILTER, type FilterState } from "./components/Sidebar";
 import QuickSidebar, { applyFacetAction, facetRuleActions, quickFacetLabel } from "./components/QuickSidebar";
 import { initialCatalogAppearance } from "./components/CatalogAppearance";
-import { catalogFacetKey, READING_FACETS, type CatalogFacetRule } from "../shared/catalogFacets";
+import { catalogFacetKey, READING_FACETS, type CatalogFacetJoins, type CatalogFacetRule } from "../shared/catalogFacets";
 import { localReadingDay } from "../shared/readingFeatures";
 import "./components/catalogAppearance.css";
 import FinishDialog, { type RequestFinish } from "./components/FinishDialog";
@@ -66,7 +66,7 @@ import AiWorkbenchModal from "./components/AiWorkbenchModal";
 import useTableZoom from "./components/TableZoom";
 import { copyText } from "./clip";
 import { loadJson, loadStr, removePref, saveJson, saveStr } from "./store";
-import { DEFAULT_HIDDEN, sortablesOf } from "./columns";
+import { DEFAULT_HIDDEN, defaultBookSortDir, sortKeyForColumn, sortablesOf } from "./columns";
 import { EMPTY_ADV, EMPTY_VIEW_FILTER, FIXED_VIEW_ID } from "../shared/types";
 import { loadViews, saveViews } from "./viewBridge";
 import { FILTER_OPS, isActiveBookRule, type BookFilterRule } from "../shared/filterRules";
@@ -112,6 +112,7 @@ interface TempState {
   /** 暂时隐藏的旧版高级筛选键，组规则的隐藏记在规则自己的 paused 上 */
   pausedAdv: string[];
   quickFacets?: CatalogFacetRule[];
+  quickFacetJoins?: CatalogFacetJoins;
 }
 
 const makeTemp = (): TempState => ({
@@ -124,14 +125,16 @@ const makeTemp = (): TempState => ({
 
 const EMPTY_TEMP = makeTemp();
 
-type SerSort = "n" | "name" | "rating" | "updated";
+type SerSort = "n" | "name" | "original" | "read" | "rating" | "updated";
 const SERIES_SORTS = [
   { key: "n", label: "册数" },
   { key: "name", label: "系列名" },
+  { key: "original", label: "原名" },
+  { key: "read", label: "已读" },
   { key: "rating", label: "均分" },
   { key: "updated", label: "最近改动" }
 ];
-const seriesSortDirection = (key: string): 1 | -1 => key === "name" ? 1 : -1;
+const seriesSortDirection = (key: string): 1 | -1 => key === "name" || key === "original" ? 1 : -1;
 
 interface CtxState {
   x: number;
@@ -340,7 +343,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [colOpen, setColOpen] = useState(false);
   const [advOpen, setAdvOpen] = useState(false);
-  const [panelPos, setPanelPos] = useState<{ x: number; y: number } | null>(null);
+  const [panelPos, setPanelPos] = useState<{ x: number; y: number; right?: number } | null>(null);
 
   const [editor, setEditor] = useState<{ view: LibraryView | null; presetKeywords?: string[] } | null>(null);
   const [delView, setDelView] = useState<LibraryView | null>(null);
@@ -348,7 +351,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
   /* 浮层挂在触发按钮正下方，按钮在哪它就在哪 */
   const anchor = (e: React.MouseEvent) => {
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    setPanelPos({ x: Math.min(r.left, window.innerWidth - 320), y: r.bottom + 6 });
+    setPanelPos({ x: r.left, right: r.right, y: r.bottom + 6 });
   };
   const [ask, setAsk] = useState<{ text: string; onOk: () => void } | null>(null);
   const [toast, setToast] = useState("");
@@ -776,7 +779,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
   };
 
   const clearFilters = () => setTemp({ q: "", qNow: "", filter: { ...EMPTY_FILTER }, adv: { ...EMPTY_ADV, fvals: [] },
-    contextFilter: undefined, pausedAdv: [], quickFacets: [] });
+    contextFilter: undefined, pausedAdv: [], quickFacets: [], quickFacetJoins: undefined });
   const clearSearch = () => setTemp({ q: "", qNow: "" });
 
   const activeCategories = temp.filter.categories.filter((name) => !temp.filter.pausedCategories.includes(name));
@@ -804,7 +807,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
   };
 
   const presetKey = JSON.stringify(currentView.filter);
-  const tempKey = JSON.stringify({ q: temp.qNow, filter: temp.filter, adv: effectiveAdv, quickFacets: temp.quickFacets });
+  const tempKey = JSON.stringify({ q: temp.qNow, filter: temp.filter, adv: effectiveAdv, quickFacets: temp.quickFacets, quickFacetJoins: temp.quickFacetJoins });
   const resultScope = JSON.stringify([libraryScope, unit]) + "|";
   const seriesKey = resultScope + JSON.stringify(viewId) + "|" + presetKey + "|" + tempKey;
   const bookKey = seriesKey + "|" + JSON.stringify(sorts);
@@ -826,7 +829,9 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
       presetRead: preset.read !== "all" ? preset.read : undefined,
       presetCategories: preset.categories.length ? preset.categories : undefined,
       quickFacets: quickFacetsSupported ? temp.quickFacets : undefined,
+      quickFacetJoins: quickFacetsSupported ? temp.quickFacetJoins : undefined,
       presetQuickFacets: quickFacetsSupported ? preset.quickFacets : undefined,
+      presetQuickFacetJoins: quickFacetsSupported ? preset.quickFacetJoins : undefined,
       presetAdvanced: quickFacetsSupported ? preset.advanced : undefined,
       presetExcludeCategories: quickFacetsSupported ? preset.excludeCategories : undefined,
       read: temp.filter.read !== "all" ? temp.filter.read : undefined,
@@ -852,7 +857,9 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
       media: preset.media || temp.filter.media || undefined,
       presetCategories: preset.categories.length ? preset.categories : undefined,
       quickFacets: quickFacetsSupported ? temp.quickFacets : undefined,
+      quickFacetJoins: quickFacetsSupported ? temp.quickFacetJoins : undefined,
       presetQuickFacets: quickFacetsSupported ? preset.quickFacets : undefined,
+      presetQuickFacetJoins: quickFacetsSupported ? preset.quickFacetJoins : undefined,
       presetAdvanced: quickFacetsSupported ? preset.advanced : undefined,
       presetExcludeCategories: quickFacetsSupported ? preset.excludeCategories : undefined,
       categories: includeCategories.length ? includeCategories : undefined,
@@ -1946,6 +1953,8 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
     const cmp: Record<SerSort, (a: SeriesInfo, b: SeriesInfo) => number> = {
       n: (a, b) => a.n - b.n,
       name: (a, b) => a.label.localeCompare(b.label, "zh"),
+      original: (a, b) => String(a.original && a.original !== a.label ? a.original : "").localeCompare(String(b.original && b.original !== b.label ? b.original : ""), "zh"),
+      read: (a, b) => a.read - b.read,
       rating: (a, b) => (a.avg ?? -1) - (b.avg ?? -1),
       updated: (a, b) => String(a.updatedAt).localeCompare(String(b.updatedAt))
     };
@@ -1954,6 +1963,11 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
       for (const { key, dir } of serSorts) {
         if (!Object.hasOwn(cmp, key)) continue;
         if (key === "rating" && (a.avg == null) !== (b.avg == null)) return a.avg == null ? 1 : -1;
+        if (key === "original") {
+          const ao = a.original && a.original !== a.label ? a.original : "";
+          const bo = b.original && b.original !== b.label ? b.original : "";
+          if (!ao !== !bo) return ao ? -1 : 1;
+        }
         const compared = cmp[key as SerSort](a, b);
         if (compared) return compared * dir;
       }
@@ -1995,7 +2009,15 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
     );
   }
 
-  const sidebar = quickFacetsSupported ? <QuickSidebar facets={facets ?? null} pending={!facetsCurrent && nasStatus !== "offline"} rules={temp.quickFacets || []} unit={unit}
+  const sidebar = quickFacetsSupported ? <QuickSidebar facets={facets ?? null} pending={!facetsCurrent && nasStatus !== "offline"} rules={temp.quickFacets || []}
+    joins={temp.quickFacetJoins}
+    onToggleJoin={(kind) => {
+      const next: CatalogFacetJoins = { ...(temp.quickFacetJoins || {}) };
+      if (next[kind] === "and") delete next[kind];
+      else next[kind] = "and";
+      setTemp({ quickFacetJoins: Object.keys(next).length ? next : undefined });
+    }}
+    unit={unit}
     scope={libraryScope} view={viewId} onChange={quickFacets => setTemp({ quickFacets })}
     onManageCats={canManageLibrary ? () => setCadmin(true) : undefined} /> : (
     <Sidebar
@@ -2010,23 +2032,40 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
   );
 
   const currentSorts = unit === "series" ? serSorts : sorts;
-  const captureView = () => setEditor({ presetKeywords: currentView.filter.keywords, view: {
-    id: crypto.randomUUID(), name: "", unit, layout, ord: views.length, personal: true,
-    display: { sorts: currentSorts, hidden },
-    filter: {
-      ...currentView.filter,
-      keywords: [...currentView.filter.keywords, ...temp.qNow.split(/\s+/).filter(Boolean)],
-      categories: [...currentView.filter.categories, ...includeCategories],
-      quickFacets: [...(currentView.filter.quickFacets || []), ...(temp.quickFacets || [])],
-      excludeCategories: [...(currentView.filter.excludeCategories || []), ...excludeCategories],
-      advanced: advCount ? effectiveAdv : currentView.filter.advanced
-    }
-  } });
+  const captureView = () => {
+    const mergedJoins: CatalogFacetJoins = { ...(currentView.filter.quickFacetJoins || {}), ...(temp.quickFacetJoins || {}) };
+    setEditor({ presetKeywords: currentView.filter.keywords, view: {
+      id: crypto.randomUUID(), name: "", unit, layout, ord: views.length, personal: true,
+      display: { sorts: currentSorts, hidden },
+      filter: {
+        ...currentView.filter,
+        keywords: [...currentView.filter.keywords, ...temp.qNow.split(/\s+/).filter(Boolean)],
+        categories: [...currentView.filter.categories, ...includeCategories],
+        quickFacets: [...(currentView.filter.quickFacets || []), ...(temp.quickFacets || [])],
+        ...(Object.keys(mergedJoins).length ? { quickFacetJoins: mergedJoins } : {}),
+        excludeCategories: [...(currentView.filter.excludeCategories || []), ...excludeCategories],
+        advanced: advCount ? effectiveAdv : currentView.filter.advanced
+      }
+    } });
+  };
   const availableSorts = unit === "series" ? SERIES_SORTS : sortables;
   const changeSorts = (next: SortSpec[]) => {
     setNewRows(null);
     if (unit === "series") setSerSorts(next);
     else setSorts(next);
+  };
+  const toggleHeaderSort = (key: string) => {
+    const dirOf = unit === "series" ? seriesSortDirection : defaultBookSortDir;
+    const cur = currentSorts;
+    const normalized = unit === "series" ? key : sortKeyForColumn(key);
+    const idx = cur.findIndex((s) => (unit === "series" ? s.key : sortKeyForColumn(s.key)) === normalized);
+    if (idx === 0) {
+      changeSorts([{ key: normalized, dir: cur[0].dir === 1 ? -1 : 1 }, ...cur.slice(1)]);
+    } else if (idx > 0) {
+      changeSorts([{ key: normalized, dir: cur[idx].dir }, ...cur.filter((_, i) => i !== idx)]);
+    } else {
+      changeSorts([{ key: normalized, dir: dirOf(normalized) }, ...cur]);
+    }
   };
   const renderChip = (chip: Chip) => {
     if (chip.quick) {
@@ -2428,7 +2467,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
                           nas={nas} offline={nasStatus === "offline"} />
                       </section>
                     ) : null}
-                      <SeriesTable key={"st-" + viewPrefsGen} list={shownSeries} onOpen={setSerPanel} />
+                      <SeriesTable key={"st-" + viewPrefsGen} list={shownSeries} sorts={currentSorts} onSort={toggleHeaderSort} onOpen={setSerPanel} />
                     </>
                   ) : (
                     <SeriesGrid key={"sg-" + viewPrefsGen} list={shownSeries} onOpen={setSerPanel} appearance={catalogAppearance} />
@@ -2467,6 +2506,8 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
                         fields={fields}
                         cats={cats}
                         hidden={hidden}
+                        sorts={currentSorts}
+                        onSort={toggleHeaderSort}
                         onSelect={pickBook}
                         onCtx={openCtx}
                         onPatch={patchBook}

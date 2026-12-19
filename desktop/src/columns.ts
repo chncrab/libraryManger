@@ -27,6 +27,23 @@ export function colsFromFields(fields: FieldDef[], hidden: string[]): ColDef[] {
   return cols;
 }
 
+const DESC_FIRST_SORTS = new Set([
+  "rating",
+  "read",
+  "readDate",
+  "readStart",
+  "wish",
+  "wishDate",
+  "reading",
+  "publishDate",
+  "year",
+  "updated"
+]);
+
+export const sortKeyForColumn = (key: string): string => (key === "authors" ? "author" : key);
+
+export const defaultBookSortDir = (key: string): 1 | -1 => (DESC_FIRST_SORTS.has(key) ? -1 : 1);
+
 /** 排序键与标签。长文本与图片排不了，其余都能 */
 export function sortablesOf(fields: FieldDef[]): { key: string; label: string }[] {
   const extra = [
@@ -34,9 +51,14 @@ export function sortablesOf(fields: FieldDef[]): { key: string; label: string }[
     { key: "updated", label: "最近改动" },
     { key: "year", label: "出版年" }
   ];
-  const mine = fields
-    .filter((f) => !f.deletedAt && f.type !== "longtext" && f.type !== "image")
-    .map((f) => ({ key: f.key, label: f.label }));
-  const seen = new Set(mine.map((m) => m.key));
+  const seen = new Set<string>();
+  const mine: { key: string; label: string }[] = [];
+  for (const f of fields) {
+    if (f.deletedAt || f.type === "longtext" || f.type === "image") continue;
+    const key = sortKeyForColumn(f.key);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    mine.push({ key, label: f.label });
+  }
   return [...mine, ...extra.filter((e) => !seen.has(e.key))];
 }

@@ -6,6 +6,20 @@
 .table th[draggable]:active { cursor: grabbing; }
 .table th.col-dragging { opacity: 0.45; }
 .table th.col-over { box-shadow: inset 2px 0 0 var(--acc); }
+.table th.col-sortable { cursor: pointer; }
+.table th.col-sortable:hover { color: var(--fg); background: color-mix(in srgb, var(--bg4) 65%, var(--bg3)); }
+.table th.col-sorted { color: var(--fg2); }
+.table th.col-sorted-primary { color: var(--acc2); }
+.table th .col-sort-ind {
+  display: inline-block;
+  margin-left: 4px;
+  font-size: 10.5px;
+  opacity: 0.65;
+}
+.table th.col-sorted-primary .col-sort-ind {
+  color: var(--acc);
+  opacity: 1;
+}
 .table thead .col-resize { cursor: col-resize; }
 
 /* 详情行：专用的六点拖柄放在最左侧，不跟单元格里的输入抢拖动 */

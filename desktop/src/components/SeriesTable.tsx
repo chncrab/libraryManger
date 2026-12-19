@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import type { SeriesInfo } from "../../shared/types";
+import type { SeriesInfo, SortSpec } from "../../shared/types";
 import ColumnResizeHandle, { useColumnWidths } from "./ColumnResizeHandle";
 import { useFieldOrder } from "./useFieldOrder";
 import "./fieldOrder.css";
@@ -12,11 +12,29 @@ const COLUMNS = [
   { key: "avg", label: "均分", width: 84 }
 ];
 
+const SORT_KEY: Record<string, string> = {
+  label: "name",
+  original: "original",
+  n: "n",
+  read: "read",
+  avg: "rating"
+};
+
 /* 数字列按 key 判，不依赖列位置 */
 const NUMERIC = new Set(["n", "read", "avg"]);
 
 /** 系列表格：一行一个系列。册数、已读、均分与系列卡一致，点行开系列详情 */
-export default function SeriesTable({ list, onOpen }: { list: SeriesInfo[]; onOpen: (s: SeriesInfo) => void }) {
+export default function SeriesTable({
+  list,
+  sorts,
+  onSort,
+  onOpen
+}: {
+  list: SeriesInfo[];
+  sorts?: SortSpec[];
+  onSort?: (key: string) => void;
+  onOpen: (s: SeriesInfo) => void;
+}) {
   const { widthFor, resize } = useColumnWidths("seriesColumnWidths");
   const { order, move } = useFieldOrder("seriesFieldOrder", COLUMNS.map((c) => c.key));
   const byKey = new Map(COLUMNS.map((c) => [c.key, c]));
@@ -27,6 +45,7 @@ export default function SeriesTable({ list, onOpen }: { list: SeriesInfo[]; onOp
   const [dragging, setDragging] = useState<string | null>(null);
   const [over, setOver] = useState<string | null>(null);
   const noDrag = useRef(false);
+  const suppressClick = useRef(false);
 
   const cellFor = (key: string, s: SeriesInfo) => {
     const value =
@@ -46,19 +65,37 @@ export default function SeriesTable({ list, onOpen }: { list: SeriesInfo[]; onOp
       <colgroup>{columns.map((c) => <col key={c.key} style={{ width: c.width }} />)}</colgroup>
       <thead>
         <tr>
-          {columns.map((c) => (
+          {columns.map((c) => {
+            const sortKey = SORT_KEY[c.key];
+            const sortable = !!onSort && !!sortKey;
+            const sortIndex = sortable && sorts ? sorts.findIndex((s) => s.key === sortKey) : -1;
+            const activeSort = sortIndex >= 0 ? sorts![sortIndex] : undefined;
+            return (
             <th
               key={c.key}
               data-col={c.key}
+              aria-sort={sortable ? (sortIndex === 0 && activeSort ? (activeSort.dir === 1 ? "ascending" : "descending") : "none") : undefined}
+              title={sortable ? "点击按「" + c.label + "」排序；拖动调整列顺序" : undefined}
               className={[
                 NUMERIC.has(c.key) ? "sertable-num" : "",
+                sortable ? "col-sortable" : "",
+                activeSort ? (sortIndex === 0 ? "col-sorted col-sorted-primary" : "col-sorted") : "",
                 dragging === c.key ? "col-dragging" : "",
                 over === c.key && dragging !== c.key ? "col-over" : ""
               ].filter(Boolean).join(" ") || undefined}
               draggable
+              onClick={(e) => {
+                if (!sortable) return;
+                if (suppressClick.current || (e.target instanceof Element && e.target.closest(".col-resize"))) {
+                  suppressClick.current = false;
+                  return;
+                }
+                onSort!(sortKey);
+              }}
               onPointerDown={(e) => {
                 /* 从列宽手柄按下时不发起整列拖动 */
                 noDrag.current = e.target instanceof Element && !!e.target.closest(".col-resize");
+                suppressClick.current = noDrag.current;
               }}
               onPointerUp={() => { noDrag.current = false; }}
               onDragStart={(e) => {
@@ -66,6 +103,7 @@ export default function SeriesTable({ list, onOpen }: { list: SeriesInfo[]; onOp
                   e.preventDefault();
                   return;
                 }
+                suppressClick.current = true;
                 e.dataTransfer.effectAllowed = "move";
                 e.dataTransfer.setData("text/plain", c.key);
                 setDragging(c.key);
@@ -88,12 +126,19 @@ export default function SeriesTable({ list, onOpen }: { list: SeriesInfo[]; onOp
                 noDrag.current = false;
                 setDragging(null);
                 setOver(null);
+                window.setTimeout(() => { suppressClick.current = false; }, 0);
               }}
             >
-              {c.label}
+              <span className="th-label">{c.label}</span>
+              {activeSort ? (
+                <span className="col-sort-ind" aria-hidden="true">
+                  {activeSort.dir === 1 ? "↑" : "↓"}
+                </span>
+              ) : null}
               <ColumnResizeHandle label={c.label} width={c.width} onResize={(width, save) => resize(c.key, width, save)} />
             </th>
-          ))}
+            );
+          })}
         </tr>
       </thead>
       <tbody>
