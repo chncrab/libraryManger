@@ -4,6 +4,7 @@ import { BOOK_SEARCH_FIELDS, parseBookSearch, type BookSearchField } from "../..
 interface Props {
   value: string;
   onChange: (value: string) => void;
+  onClear?: () => void;
   suggest: (field: BookSearchField, prefix: string, remaining: string) => Promise<string[]>;
   label: string;
   placeholder: string;
@@ -39,7 +40,7 @@ function quoteValue(value: string): string {
   return /[\s"\\]/.test(value) ? '"' + value.replace(/\\/g, "\\\\").replace(/"/g, '""') + '"' : value;
 }
 
-export default forwardRef<HTMLInputElement, Props>(function BookSearchInput({ value, onChange, suggest, label, placeholder }, ref) {
+export default forwardRef<HTMLInputElement, Props>(function BookSearchInput({ value, onChange, onClear, suggest, label, placeholder }, ref) {
   const input = useRef<HTMLInputElement>(null);
   useImperativeHandle(ref, () => input.current!, []);
   const listId = useId();
@@ -96,7 +97,7 @@ export default forwardRef<HTMLInputElement, Props>(function BookSearchInput({ va
     <div className="book-search-box">
       <input
         ref={input}
-        className="search"
+        className={"search" + (value && onClear ? " has-clear" : "")}
         role="combobox"
         aria-label={label}
         aria-autocomplete="list"
@@ -136,6 +137,21 @@ export default forwardRef<HTMLInputElement, Props>(function BookSearchInput({ va
           }
         }}
       />
+      {value && onClear ? (
+        <button
+          type="button"
+          className="book-search-clear"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => {
+            onClear();
+            input.current?.focus();
+          }}
+          aria-label="清除内容"
+          title="清除内容"
+        >
+          ×
+        </button>
+      ) : null}
       {options.length > 0 ? (
         <div className="book-search-options" id={listId} role="listbox" aria-label={token?.field || "搜索字段"}>
           {options.map((option, index) => (

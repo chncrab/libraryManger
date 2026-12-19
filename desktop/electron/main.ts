@@ -470,10 +470,12 @@ interface SavedThemeState {
 
 const themeStateFile = () => path.join(userData(), "theme.json");
 
+let baseTitleBarSymbolColor = "#f0f0f2";
+
 function windowTitleBar(theme: "light" | "dark"): Electron.TitleBarOverlayOptions {
   return {
     height: 36,
-    color: theme === "light" ? "#ede5d5" : "#1b1b1e",
+    color: "#00000000",
     symbolColor: theme === "light" ? "#2b2620" : "#f0f0f2"
   };
 }
@@ -508,6 +510,7 @@ function saveThemeState(st: SavedThemeState): void {
 function createWindow(): void {
   const st = loadWinState();
   const ts = loadThemeState();
+  baseTitleBarSymbolColor = ts.symbolColor;
   winReady = false;
   const w = new BrowserWindow({
     width: st.width,
@@ -524,7 +527,7 @@ function createWindow(): void {
       ? {
           icon: path.join(app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), "build"), "icon.ico"),
           titleBarStyle: "hidden" as const,
-          titleBarOverlay: { height: 36, color: ts.color, symbolColor: ts.symbolColor }
+          titleBarOverlay: { height: 36, color: "#00000000", symbolColor: ts.symbolColor }
         }
       : {}),
     webPreferences: {
@@ -1055,7 +1058,17 @@ function registerIpc(): void {
       return;
     }
     saveThemeState(next);
-    if (process.platform === "win32") win.setTitleBarOverlay({ height: 36, color: next.color, symbolColor: next.symbolColor });
+    baseTitleBarSymbolColor = next.symbolColor;
+    if (process.platform === "win32") win.setTitleBarOverlay({ height: 36, color: "#00000000", symbolColor: next.symbolColor });
+  });
+
+  handle("app:titleBarSymbol", (_event, symbolColor: unknown) => {
+    if (!win || win.isDestroyed() || process.platform !== "win32") return;
+    if (typeof symbolColor === "string" && /^#[\da-f]{6}$/i.test(symbolColor)) {
+      win.setTitleBarOverlay({ height: 36, color: "#00000000", symbolColor });
+    } else if (symbolColor == null) {
+      win.setTitleBarOverlay({ height: 36, color: "#00000000", symbolColor: baseTitleBarSymbolColor });
+    }
   });
 
   handle("app:isMaximized", (event) => {

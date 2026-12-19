@@ -6,7 +6,7 @@ import { lookupTools, providerUrl } from "./bookAiTools";
 import { ChatToolLimitError, runChatToolLoop, type ChatTool } from "./chatToolLoop";
 import { readChatStream } from "./bookAiStream";
 
-const FORMAT = `返回一个 JSON 对象，不带 Markdown。格式为 {"candidates":[{"title":"书名","authors":["作者"],
+const FORMAT = `返回一个 JSON 对象，不带 Markdown。格式为 {"candidates":[{"title":"书名","authors":["作者"],"authorOriginals":["作者原名"],
 "originalTitle":"原作名","subtitle":"副标题","originalSubtitle":"原作副标题","mediaType":"小说",
 "seriesName":"系列名","seriesOriginal":"系列原名","seriesIndex":1,"inferredVolume":false,
 "country":"国籍","publishDate":"YYYY-MM-DD","firstEditionPublisher":"初版出版社","firstEditionIsbn":"原版ISBN",
@@ -90,9 +90,11 @@ export async function fillBookAi(settings: BookAiSettings, apiKey: string, reque
   const complete = client(settings, apiKey, signal, fetcher, series ? 8000 : 3000, output);
   const query = [series?.originalName || request.title, request.author].filter(Boolean).join(" ")
     || request.firstEditionIsbn || request.editionIsbn || allEditionIsbns[0] || "";
+  const maxDoubanCalls = Math.min(50, Math.max(series ? 15 : 4, allEditionIsbns.length + (series ? 4 : 2)));
+  const maxToolRuns = Math.min(64, Math.max(series ? 24 : 10, maxDoubanCalls + 10));
   const lookup = lookupTools(settings, fetcher, {
-    maxDoubanCalls: series ? 15 : 4,
-    maxToolRuns: series ? 24 : 10,
+    maxDoubanCalls,
+    maxToolRuns,
     onTool: (event) => output?.({ type: "tool", ...event })
   });
   const messages = [
@@ -118,8 +120,8 @@ export async function fillBookAi(settings: BookAiSettings, apiKey: string, reque
     userMessage: String(messages[1].content),
     tools: lookup.tools.map((t) => ({ name: t.name, description: t.description }))
   });
-  const maxRounds = series ? Math.max(6, Math.min(16, allEditionIsbns.length + 4)) : 6;
-  const maxToolCalls = series ? Math.max(10, Math.min(24, allEditionIsbns.length + 6)) : 10;
+  const maxRounds = series ? Math.max(6, Math.min(36, allEditionIsbns.length + 6)) : Math.max(6, Math.min(12, allEditionIsbns.length + 4));
+  const maxToolCalls = series ? Math.max(10, Math.min(64, maxDoubanCalls + 10)) : Math.max(10, Math.min(20, maxDoubanCalls + 6));
   let reply = "";
   try {
     reply = await runChatToolLoop({ messages, complete, tools: lookup.tools, signal, maxRounds, maxToolCalls });

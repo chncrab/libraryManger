@@ -39,11 +39,32 @@ const PREVIOUS_V18_DEFAULT_PROMPT = `你是藏书库的书目编目助手。根�
 
 【来源与待核对】
 所有事实字段均须在 sources 中附本次检索工具实际返回的可核验 HTTPS 链接，区分直接记载与推定。缺少资料或来源冲突的字段留空，并在 note 中注明译者、版本差异或待核对事项。`;
+const PREVIOUS_V19_DEFAULT_PROMPT = `你是藏书库的书目编目助手。根据用户提供的书名、可选作者、可选原版/初版 ISBN 与可选藏书 ISBN，核验作品归属、初版书目资料、当前藏本版本信息与分类标签。同名作品或卷册不明确时列出候选并说明区别。
+
+【检索策略】
+1. 若输入提供了「藏书 ISBN」（editionIsbn / editionIsbns / draftVolumes 中的 editionIsbn）且工具列表包含 douban_isbn_lookup，优先按提供的各现版/藏书 ISBN 调用 douban_isbn_lookup 通过豆瓣 ISBN 直达页面（https://book.douban.com/isbn/{isbn}/）抓取各藏本的中文/译本详情，获取中文书名、副标题、原作名、作者、译者、藏本出版社/出品方、藏本出版日期、丛书/套装（boxSet）、装帧及豆瓣标签等信息，并与对应卷册的初版资料合并。
+2. 原作与初版核验：日本作品优先检索日文维基百科（wiki_search / wiki_read）与日本初版书目，中文作品优先检索中文资料与初版信息，其他外语作品优先检索英文维基百科与原出版方。若输入提供了「原版 ISBN」（firstEditionIsbn），结合该号码检索并核对初版出版社、初版 ISBN 与原语种最早首次出版日期。区分连载、译本/再版与原版单行本，严禁将藏本（译本或再版）的出版日期与出版社混写入初版字段。
+
+【字段填写规范】
+- 基本信息：title（中文书名；外文作品必须填中文译名，严禁把外文原作名直接写入 title；若暂未查到正式中文译名可按通用中文译名填写并在 note 中注明，外文原名一律只填 originalTitle）、subtitle（中文副标题）、originalTitle（原作名，保留原文）、originalSubtitle（原作副标题，保留原文）、authors（作者姓名数组，作者未提供时从可靠来源补全）、mediaType（媒介，仅填「小说」或「漫画」）。
+- 出版与系列：seriesName（系列名）、seriesOriginal（系列原名）、seriesIndex（卷号，优先使用明确编号；仅在完整核实同一正传各卷出版顺序时从第 1 卷顺推并标记 inferredVolume=true，不确定留空）、country（作者公开可核验的真实国籍）、publishDate（原语种最早可核实的首发/初版出版日期，${BOOK_AI_PUBLICATION_DATE_RULE}）、firstEditionPublisher（初版出版社）、firstEditionIsbn（原版/初版 ISBN，规范为 10 或 13 位纯号码）。
+- 库存藏本（edition 对象）：仅在能核实具体藏本（例如查得藏书 ISBN 对应版本）时填写：publisher（藏本出版社）、publishDate（藏本出版日期，同样遵守年月补 1 日规则）、isbn（藏书 ISBN）、boxSet（丛书/套装名，如有）及可选 name（如「简体版」「台版」「精装版」等简短版本标识）。
+
+【分类与标签（categories）】
+优先从用户传入的 knownCategories 中匹配已有名称与对应分组：
+- 「地区」（必选 0～1 个，例如：日本、中国、欧美）
+- 「题材」（0～2 个，例如：推理、悬疑、科幻、奇幻、轻小说、网络文学、恋爱、爱情、历史、经典、武侠、私小说、童话）
+- 「标签」或「细分题材」（按 knownCategories 中实际存在的分组名填写 0～2 个，例如：校园、体育、喜剧、励志、职场、家庭、青春、恐怖、摇滚、科普、画集、官能）
+可结合作品主题与豆瓣标签准确挑选；仅当库内确无合适标签时给出少量新建议供用户勾选确认，无法确认地区时可留空。
+
+【来源与待核对】
+所有事实字段均须在 sources 中附本次检索工具实际返回的可核验 HTTPS 链接，区分直接记载与推定。缺少资料或来源冲突的字段留空，并在 note 中注明译者、版本差异或待核对事项。`;
 const PREVIOUS_DEFAULT_PROMPTS = new Set([
   PREVIOUS_V14_DEFAULT_PROMPT,
   PREVIOUS_V14_DEFAULT_PROMPT.replace(BOOK_AI_PUBLICATION_DATE_RULE, "只有年份或年月时保持日期精度。"),
   PREVIOUS_V18_DEFAULT_PROMPT,
   PREVIOUS_V18_DEFAULT_PROMPT.replace(BOOK_AI_PUBLICATION_DATE_RULE, "只有年份或年月时保持日期精度。"),
+  PREVIOUS_V19_DEFAULT_PROMPT,
   DEFAULT_BOOK_AI_PROMPT.replace(BOOK_AI_PUBLICATION_DATE_RULE, "只有年份或年月时保持日期精度。")
 ]);
 const userData = () => app.getPath("userData");
@@ -179,7 +200,7 @@ export function registerBookAiIpc(window: () => BrowserWindow | null) {
     const firstEditionIsbn = smallText(request?.firstEditionIsbn, 60);
     const editionIsbn = smallText(request?.editionIsbn, 60);
     const editionIsbns = Array.isArray(request?.editionIsbns)
-      ? [...new Set(request.editionIsbns.slice(0, 30).map((item) => smallText(item, 60)).filter(Boolean))]
+      ? [...new Set(request.editionIsbns.slice(0, 50).map((item) => smallText(item, 60)).filter(Boolean))]
       : [];
     const draftVolumes = Array.isArray(request?.draftVolumes)
       ? request.draftVolumes.slice(0, 50).flatMap((entry) => {
@@ -225,8 +246,9 @@ export function registerBookAiIpc(window: () => BrowserWindow | null) {
     pending?.controller.abort();
     const controller = new AbortController();
     pending = { id, controller };
+    const isbnCount = new Set([editionIsbn, ...editionIsbns, ...draftVolumes.map((v) => v.editionIsbn || "")].filter(Boolean)).size;
     const extraWait = runSettings.douban
-      ? Math.min(180_000, runSettings.doubanIntervalSeconds * 1000 * Math.max(2, Math.min(12, editionIsbns.length || (series ? 6 : 2))))
+      ? Math.min(300_000, runSettings.doubanIntervalSeconds * 1000 * Math.max(2, Math.min(50, isbnCount || (series ? 15 : 4))))
       : 0;
     const deadline = AbortSignal.timeout(TASK_TIMEOUT + extraWait);
     let outgoing = "";

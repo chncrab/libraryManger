@@ -158,6 +158,7 @@ export interface BookRow {
   /** 封面版本，取 books.updated_at。换封面后文件名多半不变，界面靠它换地址把旧图顶掉 */
   coverV: string;
   authors: string[];
+  authorOriginals: string[];
   categories: string[];
   states: string[];
   reviewGrade: string | null;
@@ -641,6 +642,7 @@ export interface BookPatch {
   seriesIndex?: number | null;
   coverFile?: string;
   authors?: string[];
+  authorOriginals?: string[];
   categories?: string[];
   states?: string[];
   /** 自定义字段的值，键是字段 key，空数组表示清空。传了哪个键就整组重写哪个 */
@@ -758,6 +760,7 @@ export interface BooklibApi {
   onStartupProgress(cb: (progress: StartupProgress) => void): () => void;
   info(): Promise<AppInfo>;
   setWindowTheme(theme: "light" | "dark" | { theme: "light" | "dark"; bg?: string; color?: string; symbolColor?: string }): Promise<void>;
+  setTitleBarSymbol?(symbolColor: string | null): Promise<void>;
   isWindowMaximized(): Promise<boolean>;
   onWindowMaximized(cb: (maximized: boolean) => void): () => void;
   onSaveDetailBeforeClose(cb: () => Promise<boolean>): () => void;

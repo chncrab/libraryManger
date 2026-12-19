@@ -28,7 +28,7 @@ const hasDraft = ({ volume }: Row) => Object.entries(volume).some(([key, value])
       key === "editions" ? Array.isArray(value) && value.some((ed) => hasEditionContent(ed as BookEdition)) :
         typeof value === "string" ? !!value.trim() : Array.isArray(value) ? value.length > 0 : value != null && value !== false);
 
-const inheritedFields = new Set(["seriesName", "seriesOriginal", "mediaType", "authors", "country"]);
+const inheritedFields = new Set(["seriesName", "seriesOriginal", "mediaType", "authors", "authorOriginals", "country"]);
 const inheritedLabels = /^(?:系列(?:名|原名)?|作者(?:名|原名|国籍)?|国籍|媒介)$/;
 const excludedFields = new Set(["note", "rating", "readStart", "readDate", "wishDay", "isReading", "isRead"]);
 const excludedLabels = /^(?:书评|备注|评分|阅读开始(?:时间)?|阅读结束(?:时间)?|想读(?:时间)?|在读|已读)$/;

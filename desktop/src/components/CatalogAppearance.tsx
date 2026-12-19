@@ -105,11 +105,11 @@ const toneCache = new Map<string, string | null>();
 export function useCoverTint(book: CoverBook, mode: CatalogAppearance["tint"], scope: string) {
   const url = coverUrl(book.cover, book.coverV);
   const key = scope + "\n" + url;
+  const cachedTone = mode !== "off" && url && toneCache.has(key) ? toneCache.get(key) ?? null : undefined;
   const [loaded, setLoaded] = useState<{ key: string; image: HTMLImageElement }>();
   const [sample, setSample] = useState<{ key: string; color: string | null }>();
   useEffect(() => {
-    if (mode === "off" || !url) return;
-    if (toneCache.has(key)) { setSample({ key, color: toneCache.get(key) ?? null }); return; }
+    if (mode === "off" || !url || toneCache.has(key)) return;
     if (loaded?.key !== key) return;
     let color: string | null = null;
     try {
@@ -125,6 +125,6 @@ export function useCoverTint(book: CoverBook, mode: CatalogAppearance["tint"], s
     toneCache.set(key, color);
     setSample({ key, color });
   }, [key, url, mode, loaded]);
-  const tone = mode === "off" ? null : !url ? placeholderTone(book) : sample?.key === key ? sample.color : null;
+  const tone = mode === "off" ? null : !url ? placeholderTone(book) : cachedTone !== undefined ? cachedTone : sample?.key === key ? sample.color : null;
   return { tone, onTone: (image: HTMLImageElement) => setLoaded({ key, image }) };
 }

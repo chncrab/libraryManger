@@ -36,8 +36,11 @@ import ViewTabs from "./components/ViewTabs";
 import ViewEditor from "./components/ViewEditor";
 import LibraryGate from "./components/LibraryGate";
 import SettingsDialog, {
+  DEFAULT_RATING_SCHEME,
+  normalizeRatingScheme,
   normalizeStartupView,
   normalizeTagScheme,
+  type RatingScheme,
   type StartupViewPref,
   type TagScheme
 } from "./components/SettingsDialog";
@@ -59,7 +62,7 @@ import {
 import type { InstalledSkinPack } from "../shared/skins";
 import type { ViewLocation } from "../shared/viewPreferences";
 import NewBookDrawer from "./components/NewBookDrawer";
-import SeriesCompletionDialog from "./components/SeriesCompletionDialog";
+import AiWorkbenchModal from "./components/AiWorkbenchModal";
 import useTableZoom from "./components/TableZoom";
 import { copyText } from "./clip";
 import { loadJson, loadStr, removePref, saveJson, saveStr } from "./store";
@@ -182,7 +185,27 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
   const [viewsLoaded, setViewsLoaded] = useState(false);
   const [viewId, setViewId] = useState(FIXED_VIEW_ID);
   const [newDraft, setNewDraft] = useState<DraftBookInput | null>(null);
-  const [batchAdd, setBatchAdd] = useState<{ seriesId?: number } | null>(null);
+  const [batchAdd, setBatchAdd] = useState<{ mode?: "single" | "series"; seriesId?: number; draft?: DraftBookInput } | null>(null);
+  const [pillPinned, setPillPinned] = useState(false);
+  const [ctaMenuOpen, setCtaMenuOpen] = useState(false);
+  const ctaMenuRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!ctaMenuOpen) return;
+    const onDown = (event: PointerEvent) => {
+      if (event.target instanceof Node && !ctaMenuRef.current?.contains(event.target)) {
+        setCtaMenuOpen(false);
+      }
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setCtaMenuOpen(false);
+    };
+    window.addEventListener("pointerdown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("pointerdown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [ctaMenuOpen]);
   const [newRows, setNewRows] = useState<{ key: string; rows: BookRow[] } | null>(null);
   const creatingBook = useRef(false);
 
@@ -221,6 +244,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
   const [skinsDir, setSkinsDir] = useState("");
   const [skinsLoaded, setSkinsLoaded] = useState(false);
   const [tagScheme, setTagScheme] = useState<TagScheme>(() => normalizeTagScheme(loadStr("tagScheme", "soft")));
+  const [ratingScheme, setRatingScheme] = useState<RatingScheme>(() => normalizeRatingScheme(loadStr("ratingScheme", DEFAULT_RATING_SCHEME)));
   const [startupView, setStartupView] = useState<StartupViewPref>(() => normalizeStartupView(loadStr("startupView", "last")));
   const nasViewKey = nasAccount ? JSON.stringify([nasAccount.address, nasAccount.id || nasAccount.username]) : "";
   const [confirmBookDelete, setConfirmBookDelete] = useState<boolean>(() => loadStr("confirmBookDelete", "1") !== "0");
@@ -679,6 +703,10 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
     document.documentElement.dataset.tagScheme = tagScheme;
     saveStr("tagScheme", tagScheme);
   }, [tagScheme]);
+  useEffect(() => {
+    document.documentElement.dataset.ratingScheme = ratingScheme;
+    saveStr("ratingScheme", ratingScheme);
+  }, [ratingScheme]);
 
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
@@ -1767,7 +1795,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
       if (r && !r.ok) say(r.msg || "已取消");
     }
     if (k === "covers") setCbatch(true);
-    if (k === "batchAdd") setBatchAdd({});
+    if (k === "batchAdd") setBatchAdd({ mode: "series" });
     if (k === "fields") setFadmin(true);
     if (k === "cats") setCadmin(true);
     if (k === "settings") setSettingsOpen(true);
@@ -2064,6 +2092,9 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
     );
   };
 
+  const pillActiveCount = advCount + (tempDirty ? 1 : 0) + (currentSorts.length > 1 ? 1 : 0);
+  const pillExpanded = pillPinned || advOpen || colOpen;
+
   const toolbar = (
     <div className="toolbar">
       <span>{unit === "series" ? "共 " + shownSeries.length + " 个系列" : "共 " + shownTotal + " 本"}</span>
@@ -2078,32 +2109,139 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
       </div>
       {(unit === "series" ? seriesLoading : loading) ? <span>读取中…</span> : null}
       <div className="toolbar-actions">
-        {batchActive && <>
-          <button type="button" className="mini danger" disabled={!canDelete || !batchIds.length || batchBusy} onClick={() => void deleteSelectedBooks()}>批量删除</button>
-          <button type="button" className="mini" disabled={!canAdd || !batchIds.length || batchBusy} onClick={() => void copySelectedBooks()}>批量拷贝</button>
-          <button type="button" className="mini" disabled={batchBusy} onClick={() => { setBatchIds([]); setBatchMode(false); }}>关闭批量选择</button>
-        </>}
-        <button type="button" className="mini" onClick={clearFilters} disabled={!tempDirty}>清除条件</button>
-        <SortAdd sorts={currentSorts} onChange={changeSorts} sortables={availableSorts}
-          defaultDir={unit === "series" ? seriesSortDirection : undefined} />
-        <button className={"mini" + (advCount ? " on" : "")} onClick={(e) => {
-          anchor(e);
-          setColOpen(false);
-          setAdvOpen(!advOpen);
-        }}>
-          高级筛选{advCount ? "（" + advCount + "）" : ""}
-        </button>
-        {layout === "table" && unit === "book" ? (
-          <button className="mini" onClick={(e) => {
-            anchor(e);
-            setAdvOpen(false);
-            setColOpen(!colOpen);
-          }}>
-            管理列
-          </button>
-        ) : null}
-        {canAdd && layout === "table" ? <button className="mini" onClick={() => void beginNewBook(true)} disabled={!fields.length}>新增行</button> : null}
-        {canAdd ? <button className="mini primary" onClick={() => void beginNewBook()} disabled={!fields.length}>新增书目</button> : null}
+        <div className={"pill-island-4c" + (!canAdd ? " no-cta" : "")}>
+          <div className={"pill-tools" + (pillExpanded ? " expanded" : "")}>
+            <div className="pill-drawer">
+              <SortAdd
+                iconOnly
+                sorts={currentSorts}
+                onChange={changeSorts}
+                sortables={availableSorts}
+                defaultDir={unit === "series" ? seriesSortDirection : undefined}
+              />
+              <button
+                type="button"
+                className={"pill-icon-btn" + (advCount || tempDirty ? " active" : "") + (advOpen ? " open" : "")}
+                aria-label="筛选"
+                aria-expanded={advOpen}
+                data-tip={advCount ? `筛选 · ${advCount}` : tempDirty ? "筛选 · 已启用" : "筛选"}
+                onClick={(e) => {
+                  anchor(e);
+                  setColOpen(false);
+                  setAdvOpen(!advOpen);
+                }}
+              >
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3" />
+                </svg>
+                {advCount || tempDirty ? <span className="pill-dot" aria-hidden="true" /> : null}
+              </button>
+              {layout === "table" && unit === "book" ? (
+                <button
+                  type="button"
+                  className={"pill-icon-btn" + (colOpen ? " open active" : "")}
+                  aria-label="隐藏列"
+                  aria-expanded={colOpen}
+                  data-tip="隐藏列"
+                  onClick={(e) => {
+                    anchor(e);
+                    setAdvOpen(false);
+                    setColOpen(!colOpen);
+                  }}
+                >
+                  <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                    <rect x="3" y="4" width="18" height="16" rx="2" />
+                    <path d="M9 4v16M15 4v16" />
+                  </svg>
+                </button>
+              ) : null}
+            </div>
+            <button
+              type="button"
+              className={"pill-trigger" + (pillExpanded ? " active" : "")}
+              aria-label="工具栏控制"
+              aria-pressed={pillPinned}
+              data-tip={pillPinned ? "收起工具" : "排序 · 筛选 · 隐藏列"}
+              onClick={() => {
+                setPillPinned((v) => {
+                  if (v) { setAdvOpen(false); setColOpen(false); }
+                  return !v;
+                });
+              }}
+            >
+              <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                <path d="M4 6h16M4 12h16M4 18h16" />
+                <circle cx="9" cy="6" r="2" fill="var(--bg2)" />
+                <circle cx="15" cy="12" r="2" fill="var(--bg2)" />
+                <circle cx="10" cy="18" r="2" fill="var(--bg2)" />
+              </svg>
+              {pillActiveCount ? <span className="pill-badge">{pillActiveCount}</span> : null}
+            </button>
+          </div>
+          {canAdd ? (
+            <div className="pill-cta-wrap" ref={ctaMenuRef}>
+              <button
+                type="button"
+                className="pill-cta-plus"
+                aria-label="新增书目"
+                data-tip="新增书目"
+                disabled={!fields.length}
+                onClick={() => {
+                  setCtaMenuOpen(false);
+                  void beginNewBook();
+                }}
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true">
+                  <path d="M12 5v14M5 12h14" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                className="pill-cta-caret"
+                aria-label="更多新增"
+                aria-expanded={ctaMenuOpen}
+                onClick={() => setCtaMenuOpen((v) => !v)}
+              >
+                ▾
+              </button>
+              {ctaMenuOpen ? (
+                <div className="pill-cta-pop" role="menu">
+                  {layout === "table" ? (
+                    <button
+                      type="button"
+                      className="pill-cta-item"
+                      role="menuitem"
+                      disabled={!fields.length}
+                      onClick={() => {
+                        setCtaMenuOpen(false);
+                        void beginNewBook(true);
+                      }}
+                    >
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                        <path d="M4 7h16M4 13h9M16 14v6M13 17h6" />
+                      </svg>
+                      <span>新增行</span>
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="pill-cta-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setCtaMenuOpen(false);
+                      setBatchAdd({ mode: "single" });
+                    }}
+                  >
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="m12 3 1.9 5.2L19 10l-5.1 1.8L12 17l-1.9-5.2L5 10l5.1-1.8Z" />
+                    </svg>
+                    <span>AI 录入</span>
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
       </div>
     </div>
   );
@@ -2121,15 +2259,16 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
         onMove={(from, to) => { if (canManageLibrary) moveView(from, to); }}
         addDisabled={!viewsLoaded || !canManageLibrary}
       />
-      <header className="topbar">
-        {page === "library" ? (
-          <div className="book-search-group">
+      <header className="topbar topbar-centered">
+        <div className="topbar-left">
+          {page === "library" ? (
             <BookSearchInput
               key="book-search"
               ref={searchRef}
               label={unit === "series" ? "搜索系列" : "搜索藏书"}
               value={temp.q}
               onChange={(q) => setTemp({ q })}
+              onClear={clearSearch}
               suggest={(field, prefix, remaining) => api.suggestBookField(
                 { ...(unit === "series" ? buildSeriesQuery() : buildBookQuery(0, PAGE)), q: remaining },
                 field,
@@ -2138,61 +2277,94 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
               )}
               placeholder={unit === "series" ? "搜系列名、原名（@ 选字段）" : "搜书名、作者、原名（@ 选字段）"}
             />
-            <button className="mini" onClick={clearSearch} disabled={!temp.q && !temp.qNow}>
-              清除内容
+          ) : page === "review" ? (
+            <div className="book-search-box">
+              <input
+                key="review-search"
+                ref={searchRef}
+                className={"search" + (reviewQuery ? " has-clear" : "")}
+                aria-label="搜索书评"
+                value={reviewQuery}
+                onChange={(e) => setReviewQuery(e.target.value)}
+                placeholder="搜书名或正文"
+              />
+              {reviewQuery ? (
+                <button
+                  type="button"
+                  className="book-search-clear"
+                  onClick={() => { setReviewQuery(""); searchRef.current?.focus(); }}
+                  aria-label="清除内容"
+                  title="清除内容"
+                >
+                  ×
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+        <div className="topbar-center">
+          <div className="seg">
+            <button className={page === "library" ? "on" : ""} onClick={() => {
+              if (page !== "library") setPicked([]);
+              setPage("library");
+            }}>
+              书库
+            </button>
+            <button className={page === "review" ? "on" : ""} onClick={() => setPage("review")}>
+              书评
+            </button>
+            <button className={page === "read" ? "on" : ""} onClick={() => setPage("read")}>
+              阅读记录
             </button>
           </div>
-        ) : page === "review" ? (
-          <input
-            key="review-search"
-            ref={searchRef}
-            className="search"
-            aria-label="搜索书评"
-            value={reviewQuery}
-            onChange={(e) => setReviewQuery(e.target.value)}
-            placeholder="搜书名或正文"
-          />
-        ) : null}
-        <span className="spacer" />
-        <div className="seg">
-          <button className={page === "library" ? "on" : ""} onClick={() => {
-            if (page !== "library") setPicked([]);
-            setPage("library");
-          }}>
-            书库
-          </button>
-          <button className={page === "review" ? "on" : ""} onClick={() => setPage("review")}>
-            书评
-          </button>
-          <button className={page === "read" ? "on" : ""} onClick={() => setPage("read")}>
-            阅读记录
-          </button>
         </div>
-        {nas ? (
-          <NasSyncIndicator
-            status={nasStatus}
-            activity={nasActivity}
-            account={nasAccount}
-            drafts={bookDrafts.items}
-            busyCount={bookDrafts.busyCount}
-            manualSyncing={manualSyncing}
-            onSync={async () => {
-              if (manualSyncing) return;
-              setManualSyncing(true);
-              try {
-                await detailFlush.current?.(true);
-                await bookDrafts.retryAll();
-                await window.nasApi.refresh();
-              } finally {
-                setManualSyncing(false);
-              }
-            }}
-            onOpenDraft={bookDrafts.openDraft}
-          />
-        ) : null}
-        <NasAccount account={nasAccount} status={nasStatus} items={moreItems} activity={nasActivity} clientVersion={info.version}
-          onPick={(key) => { void pickMore(key); }} connect={() => { void leaveAccount(true); }}
-          exit={() => { void leaveAccount(false); }} />
+        <div className="topbar-right">
+          <div className="top-pill-c2">
+            <NasSyncIndicator
+              nas={nas}
+              status={nasStatus}
+              activity={nasActivity}
+              account={nasAccount}
+              drafts={bookDrafts.items}
+              busyCount={bookDrafts.busyCount}
+              manualSyncing={manualSyncing}
+              onSync={async () => {
+                if (manualSyncing) return;
+                setManualSyncing(true);
+                try {
+                  await detailFlush.current?.(true);
+                  await bookDrafts.retryAll();
+                  await window.nasApi.refresh();
+                } finally {
+                  setManualSyncing(false);
+                }
+              }}
+              onOpenDraft={bookDrafts.openDraft}
+              connect={() => { void leaveAccount(true); }}
+              exit={() => { void leaveAccount(false); }}
+            />
+            <button
+              type="button"
+              className="mini top-pill-theme-btn"
+              title={theme === "dark" ? "切换至浅色模式（Ctrl+Shift+L）" : "切换至深色模式（Ctrl+Shift+L）"}
+              aria-label={theme === "dark" ? "切换至浅色模式" : "切换至深色模式"}
+              onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+            >
+              {theme === "dark" ? (
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" aria-hidden="true">
+                  <circle cx="12" cy="12" r="4" />
+                  <path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />
+                </svg>
+              ) : (
+                <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5Z" />
+                </svg>
+              )}
+            </button>
+            <NasAccount account={nasAccount} items={moreItems} clientVersion={info.version}
+              onPick={(key) => { void pickMore(key); }} />
+          </div>
+        </div>
       </header>
       {bookDrafts.render}
 
@@ -2239,7 +2411,8 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
               {catalogStatus}
 
               {advOpen ? (
-                <AdvPanel adv={temp.adv} fields={fields} categories={cats.map((c) => c.name)} onChange={setAdv} onClose={() => setAdvOpen(false)} pos={panelPos} />
+                <AdvPanel adv={temp.adv} fields={fields} categories={cats.map((c) => c.name)} onChange={setAdv}
+                  onClearAll={clearFilters} hasActiveFilters={tempDirty} onClose={() => setAdvOpen(false)} pos={panelPos} />
               ) : null}
 
               <div className={"scroll" + (tableZoomOn ? " table-zoom" : "")} ref={scrollRef}>
@@ -2274,7 +2447,8 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
                 <ColumnPanel viewId={layoutKey} fields={fields} hidden={hidden} onChange={setHidden} onClose={() => setColOpen(false)} pos={panelPos} />
               ) : null}
               {advOpen ? (
-                <AdvPanel adv={temp.adv} fields={fields} categories={cats.map((c) => c.name)} onChange={setAdv} onClose={() => setAdvOpen(false)} pos={panelPos} />
+                <AdvPanel adv={temp.adv} fields={fields} categories={cats.map((c) => c.name)} onChange={setAdv}
+                  onClearAll={clearFilters} hasActiveFilters={tempDirty} onClose={() => setAdvOpen(false)} pos={panelPos} />
               ) : null}
 
               <div className={"scroll" + (tableZoomOn ? " table-zoom" : "")} ref={scrollRef} onScroll={onScroll}>
@@ -2338,6 +2512,14 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
                   <div className="empty">{browseError || (loading || !booksCurrent ? "读取中…" : "没有符合条件的书")}</div>
                 )}
               </div>
+              {batchActive ? (
+                <div className="floating-batch-dock" role="region" aria-label="批量操作">
+                  <span className="dock-count">已选 {batchIds.length} 本</span>
+                  <button type="button" className="mini" disabled={!canAdd || !batchIds.length || batchBusy} onClick={() => void copySelectedBooks()}>批量拷贝</button>
+                  <button type="button" className="mini danger" disabled={!canDelete || !batchIds.length || batchBusy} onClick={() => void deleteSelectedBooks()}>批量删除</button>
+                  <button type="button" className="dock-close" disabled={batchBusy} onClick={() => { setBatchIds([]); setBatchMode(false); }} aria-label="关闭批量选择" title="关闭批量选择">×</button>
+                </div>
+              ) : null}
             </div>
           </>
         )}
@@ -2367,9 +2549,24 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
           readingFeatures={readingFeatures} canRecordReading={canRead} canEditField={canEditField}
           onSave={saveNewBook} onClose={() => setNewDraft(null)} />
       ) : null}
-      {batchAdd ? <SeriesCompletionDialog initialSeriesId={batchAdd.seriesId} fields={fields} cats={cats}
-        canEditField={(field) => canRead || !PERSONAL_BOOK_FIELDS.has(field.patchKey)}
-        onClose={() => setBatchAdd(null)} onCreate={addBooks} /> : null}
+      {batchAdd ? (
+        <AiWorkbenchModal
+          open
+          initialMode={batchAdd.mode || "series"}
+          purpose="new"
+          initialSeriesId={batchAdd.seriesId}
+          initialDraft={batchAdd.draft}
+          fields={fields}
+          cats={cats}
+          canCreateCategory={canAddDraftCategory}
+          canEditField={(field) => canRead || !PERSONAL_BOOK_FIELDS.has(field.patchKey)}
+          onClose={() => setBatchAdd(null)}
+          onSaveNew={saveNewBook}
+          onOpenInDrawer={(draft) => { setBatchAdd(null); setNewDraft(draft); }}
+          onCreateSeries={addBooks}
+          onCategoriesCreated={bump}
+        />
+      ) : null}
 
       {serPanel ? (
         <SeriesPanel
@@ -2379,7 +2576,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
           refresh={tick}
           readOnly={!canMaintain}
           completionOpen={!!batchAdd}
-          onComplete={canAdd ? () => setBatchAdd({ seriesId: serPanel.id }) : undefined}
+          onComplete={canAdd ? () => setBatchAdd({ mode: "series", seriesId: serPanel.id }) : undefined}
           onClose={() => setSerPanel(null)}
           onOpenBook={(id) => {
             setSerPanel(null);
@@ -2420,6 +2617,8 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
           onChangeButtonStyle={setButtonStyle}
           tagScheme={tagScheme}
           onChangeTagScheme={setTagScheme}
+          ratingScheme={ratingScheme}
+          onChangeRatingScheme={setRatingScheme}
           skinPacks={skinPacks}
           skinWarnings={skinWarnings}
           skinSafeMode={skinSafeMode}

@@ -64,7 +64,7 @@ export function ColumnPanel({
     onChange(value);
   };
   return (
-    <ToolPanel title="管理列" onClose={onClose} width={350} pos={pos}>
+    <ToolPanel title="隐藏列" onClose={onClose} width={350} pos={pos}>
       <div className="dim">勾选显示 · 列宽（像素） · 冻结 · 顺序</div>
       {sorted.map((c, index) => (
         <div
@@ -120,6 +120,8 @@ export function AdvPanel({
   fields,
   categories = [],
   onChange,
+  onClearAll,
+  hasActiveFilters,
   onClose,
   pos
 }: {
@@ -127,6 +129,8 @@ export function AdvPanel({
   fields: FieldDef[];
   categories?: string[];
   onChange: (a: AdvFilter) => void;
+  onClearAll?: () => void;
+  hasActiveFilters?: boolean;
   onClose: () => void;
   pos?: { x: number; y: number } | null;
 }) {
@@ -229,7 +233,20 @@ export function AdvPanel({
       })}
       <div className="tp-foot">
         <button type="button" className="mini xs" onClick={() => setRules([...group.rules, { key: "", op: "contains" }])}>添加条件</button>
-        <button type="button" className="mini xs" disabled={!hasDraft} onClick={() => setDraft({ ...EMPTY_ADV, group: { join: group.join, rules: [] } })}>全部清空</button>
+        <button
+          type="button"
+          className="mini xs"
+          disabled={!hasDraft && !hasActiveFilters}
+          onClick={() => {
+            setDraft({ ...EMPTY_ADV, group: { join: group.join, rules: [] } });
+            if (onClearAll) {
+              onClearAll();
+              onClose();
+            }
+          }}
+        >
+          {onClearAll ? "清空筛选" : "全部清空"}
+        </button>
         <span className="spacer" />
         <button type="button" className="mini xs" onClick={onClose}>取消</button>
         <button type="button" className="mini xs primary" onClick={confirm}>确认</button>

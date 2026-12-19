@@ -54,6 +54,7 @@ export type BookAiEdition = {
 export type BookAiCandidate = Partial<Record<typeof BOOK_AI_TEXT_FIELDS[number], string>> & {
   title: string;
   authors: string[];
+  authorOriginals?: string[];
   seriesIndex?: number;
   inferredVolume?: boolean;
   firstEditionIsbn?: string;
@@ -110,7 +111,7 @@ export const DEFAULT_BOOK_AI_PROMPT = `你是藏书库的书目编目助手。�
 2. 原作与初版核验：日本作品优先检索日文维基百科（wiki_search / wiki_read）与日本初版书目，中文作品优先检索中文资料与初版信息，其他外语作品优先检索英文维基百科与原出版方。若输入提供了「原版 ISBN」（firstEditionIsbn），结合该号码检索并核对初版出版社、初版 ISBN 与原语种最早首次出版日期。区分连载、译本/再版与原版单行本，严禁将藏本（译本或再版）的出版日期与出版社混写入初版字段。
 
 【字段填写规范】
-- 基本信息：title（中文书名；外文作品必须填中文译名，严禁把外文原作名直接写入 title；若暂未查到正式中文译名可按通用中文译名填写并在 note 中注明，外文原名一律只填 originalTitle）、subtitle（中文副标题）、originalTitle（原作名，保留原文）、originalSubtitle（原作副标题，保留原文）、authors（作者姓名数组，作者未提供时从可靠来源补全）、mediaType（媒介，仅填「小说」或「漫画」）。
+- 基本信息：title（中文书名；外文作品必须填中文译名，严禁把外文原作名直接写入 title；若暂未查到正式中文译名可按通用中文译名填写并在 note 中注明，外文原名一律只填 originalTitle）、subtitle（中文副标题）、originalTitle（原作名，保留原文）、originalSubtitle（原作副标题，保留原文）、authors（作者姓名数组，作者未提供时从可靠来源补全）、authorOriginals（作者原名数组，与 authors 顺序一一对应，保留原语种写法）、mediaType（媒介，仅填「小说」或「漫画」）。
 - 出版与系列：seriesName（系列名）、seriesOriginal（系列原名）、seriesIndex（卷号，优先使用明确编号；仅在完整核实同一正传各卷出版顺序时从第 1 卷顺推并标记 inferredVolume=true，不确定留空）、country（作者公开可核验的真实国籍）、publishDate（原语种最早可核实的首发/初版出版日期，${BOOK_AI_PUBLICATION_DATE_RULE}）、firstEditionPublisher（初版出版社）、firstEditionIsbn（原版/初版 ISBN，规范为 10 或 13 位纯号码）。
 - 库存藏本（edition 对象）：仅在能核实具体藏本（例如查得藏书 ISBN 对应版本）时填写：publisher（藏本出版社）、publishDate（藏本出版日期，同样遵守年月补 1 日规则）、isbn（藏书 ISBN）、boxSet（丛书/套装名，如有）及可选 name（如「简体版」「台版」「精装版」等简短版本标识）。
 

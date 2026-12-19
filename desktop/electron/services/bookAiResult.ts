@@ -34,7 +34,7 @@ export function bookAiCategories(value: unknown): BookAiCategory[] {
 }
 
 const SOURCE_FIELDS = new Set<string>([
-  "title", "authors", ...BOOK_AI_TEXT_FIELDS, "seriesIndex", "firstEditionIsbn", "edition", "categories"
+  "title", "authors", "authorOriginals", ...BOOK_AI_TEXT_FIELDS, "seriesIndex", "firstEditionIsbn", "edition", "categories"
 ]);
 
 export class BookAiFormatError extends Error {}
@@ -64,7 +64,13 @@ export function parseBookAiReply(content: string, links: ReadonlySet<string>, se
     if (series && !known.has("title")) return [];
     const authors = known.has("authors") && Array.isArray(entry.authors)
       ? [...new Set(entry.authors.slice(0, 8).map((name) => smallText(name)).filter(Boolean))] : [];
-    const candidate: BookAiCandidate = { title, authors, categories: [], sources, note: smallText(entry.note, 500) || undefined };
+    const authorOriginals = (known.has("authorOriginals") || known.has("authors")) && Array.isArray(entry.authorOriginals)
+      ? entry.authorOriginals.slice(0, 8).map((name) => smallText(name)).filter(Boolean)
+      : [];
+    const candidate: BookAiCandidate = {
+      title, authors, ...(authorOriginals.length ? { authorOriginals } : {}),
+      categories: [], sources, note: smallText(entry.note, 500) || undefined
+    };
     for (const field of BOOK_AI_TEXT_FIELDS) {
       const value = smallText(entry[field]);
       if (!known.has(field) || !value) continue;

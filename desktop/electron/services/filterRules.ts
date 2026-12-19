@@ -32,6 +32,8 @@ function sourceFor(field: FieldDef, alias: string): FieldSource | null {
       return { value: "r.id", rows: `FROM reviews r WHERE r.book_id = ${alias}.id AND r.deleted_at IS NULL` };
     case "authors":
       return { value: "a.name", rows: `FROM book_authors ba JOIN authors a ON ba.author_id = a.id WHERE ba.book_id = ${alias}.id` };
+    case "authorOriginals":
+      return { value: "a.original_name", rows: `FROM book_authors ba JOIN authors a ON ba.author_id = a.id WHERE ba.book_id = ${alias}.id` };
     case "categories":
       return { value: "c.name", rows: `FROM book_categories bc JOIN categories c ON bc.category_id = c.id WHERE bc.book_id = ${alias}.id` };
     case "states":

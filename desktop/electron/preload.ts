@@ -56,6 +56,7 @@ const api: BooklibApi = {
   },
   info: () => ipcRenderer.invoke("app:info"),
   setWindowTheme: (theme) => ipcRenderer.invoke("app:windowTheme", theme),
+  setTitleBarSymbol: (symbolColor) => ipcRenderer.invoke("app:titleBarSymbol", symbolColor),
   isWindowMaximized: () => ipcRenderer.invoke("app:isMaximized"),
   onWindowMaximized: (cb) => {
     const fn = (_event: unknown, maximized: boolean) => cb(maximized);

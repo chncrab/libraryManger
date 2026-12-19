@@ -51,6 +51,8 @@ function builtinValues(f: FieldDef, b: BookRow): string[] {
       return one(b.note);
     case "authors":
       return b.authors;
+    case "authorOriginals":
+      return b.authorOriginals || [];
     case "categories":
       return b.categories;
     case "states":
@@ -120,6 +122,14 @@ export function patchOf(f: FieldDef, values: string[]): BookPatch {
           .map((s) => s.trim())
           .filter(Boolean)
       };
+    case "authorOriginals":
+      return {
+        authorOriginals: list
+          .join("、")
+          .split(/[、，]/)
+          .map((s) => s.trim())
+          .filter(Boolean)
+      };
     case "categories":
       return { categories: list };
     case "states":
@@ -160,7 +170,7 @@ interface EditProps {
  * 文本框一类用失焦提交，日期用选择即提交，开关点一下即提交。
  */
 export function FieldEditor({ field, values, onCommit: commit, autoOpen, onDismiss, pickAll, bookId, inCell, nasBook, deferred, portalPopover }: EditProps) {
-  const one = field.patchKey === "authors" ? values.join("、") : values[0] ?? "";
+  const one = field.patchKey === "authors" || field.patchKey === "authorOriginals" ? values.join("、") : values[0] ?? "";
   const [draft, setDraft] = useState(one);
   const dateRef = useRef<HTMLInputElement>(null);
   const expected = useRef<BookRow | undefined>(autoOpen ? nasBook : undefined);
@@ -354,7 +364,7 @@ export function FieldEditor({ field, values, onCommit: commit, autoOpen, onDismi
       onChange={(e) => { setDraft(e.target.value); track(e.target.value !== one); }}
       onBlur={() => {
         const before = baseline();
-        const initial = field.patchKey === "authors" ? before.join("、") : before[0] || "";
+        const initial = field.patchKey === "authors" || field.patchKey === "authorOriginals" ? before.join("、") : before[0] || "";
         if (draft !== initial) onCommit(draft === "" ? [] : [draft]);
         end();
       }}

@@ -23,6 +23,11 @@ export type ReadingVersion = Pick<ReadingAttempt, "id" | "revision">;
 
 export interface AuthorBook {
   seriesId?: number | null;
+  seriesName?: string;
+  seriesOriginalName?: string;
+  seriesMediaType?: string;
+  seriesIndex?: number | null;
+  mediaType?: string;
   reading?: boolean;
   currentRead?: boolean;
   id: string;

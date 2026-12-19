@@ -10,7 +10,7 @@ export type NewBookMode = "series-one" | "series-many" | "series-complete" | "au
 
 export type SeriesVolume = Pick<BookPatch, "originalTitle" | "subtitle" | "originalSubtitle" | "seriesIndex" |
   "publishDate" | "firstEditionPublisher" | "firstEditionIsbn" | "editions" |
-  "authors" | "country" | "isRead" | "isReading" | "wishDay" | "readStart" | "readDate" |
+  "authors" | "authorOriginals" | "country" | "isRead" | "isReading" | "wishDay" | "readStart" | "readDate" |
   "rating" | "categories" | "states" | "note" | "custom"> & { title: string };
 
 type VolumeIdentity = Pick<SeriesVolume, "title" | "originalTitle" | "seriesIndex">;
@@ -44,7 +44,7 @@ export interface NewBookInput {
 
 export interface NewBookOptions {
   series: { id: number; name: string; mediaType: string }[];
-  authors: { id: number; name: string }[];
+  authors: { id: number; name: string; originalName?: string }[];
 }
 
 export interface NewBookResult {

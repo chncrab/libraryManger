@@ -18,6 +18,7 @@ import "./BookAiDialog.css";
 const FIELD_LABEL: Record<string, string> = {
   title: "书名",
   authors: "作者",
+  authorOriginals: "作者原名",
   originalTitle: "原作名",
   subtitle: "副标题",
   originalSubtitle: "原作副标题",
@@ -585,7 +586,7 @@ export default function BookAiDialog({
                   {selected.note ? <p>{selected.note}</p> : null}
                   {selected.inferredVolume ? <p>卷号按出版顺序推定，请核对。</p> : null}
                   <ul className="book-ai-result-list">
-                    {(["authors", ...BOOK_AI_TEXT_FIELDS, "seriesIndex"] as const).map((field) => {
+                    {(["authors", "authorOriginals", ...BOOK_AI_TEXT_FIELDS, "seriesIndex"] as const).map((field) => {
                       const value = selected[field];
                       if (value === undefined || (Array.isArray(value) && !value.length)) return null;
                       const formatted = Array.isArray(value) ? value.join("、") : String(value);

@@ -43,7 +43,7 @@ function parseCell(field: FieldDef, raw: string, categories: string[]): BookPatc
   if (field.type === "multiselect" || field.type === "select") {
     const known = field.patchKey === "categories" ? categories : optionsOf(field);
     const unknown = values.find(value => !known.includes(value));
-    if (unknown && (field.patchKey === "categories" || (known.length && !["country", "authors"].includes(field.patchKey)))) {
+    if (unknown && (field.patchKey === "categories" || (known.length && !["country", "authors", "authorOriginals"].includes(field.patchKey)))) {
       return "未找到选项 " + unknown;
     }
   }

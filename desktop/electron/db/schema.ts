@@ -516,5 +516,13 @@ export const MIGRATIONS: Migration[] = [
          SELECT COUNT(*) FROM book_editions e2
           WHERE e2.book_id = books.id AND e2.cover_file = books.cover_file
        ) = 1;
-  ` }
+  ` },
+  { version: 26, name: "author_original_name", sql: `
+    ALTER TABLE authors ADD COLUMN original_name TEXT NOT NULL DEFAULT '';
+    UPDATE fields SET ord = ord + 1
+     WHERE ord > (SELECT ord FROM fields WHERE key = 'authors');
+    INSERT OR IGNORE INTO fields (key, label, type, builtin, col, patch_key, width, ord, in_table, searchable, filterable)
+    SELECT 'authorOriginals', '作者原名', 'text', 2, '', 'authorOriginals', 140, ord + 1, 1, 1, 0
+      FROM fields WHERE key = 'authors';
+  `, after: (db) => rebuildAllFts(db) }
 ];
