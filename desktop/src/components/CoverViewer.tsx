@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import api from "../api";
 
 interface Props {
   src: string;
@@ -116,6 +117,13 @@ export default function CoverViewer({ src, title, onClose }: Props) {
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, [clampPos, measure]);
+
+  useEffect(() => {
+    void api.setTitleBarSymbol?.("#f0f0f2")?.catch(() => undefined);
+    return () => {
+      void api.setTitleBarSymbol?.(null)?.catch(() => undefined);
+    };
+  }, []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

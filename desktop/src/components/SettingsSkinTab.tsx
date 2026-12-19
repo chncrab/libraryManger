@@ -15,7 +15,17 @@ import {
   type LightPreset
 } from "../themes";
 
+import DetailRatingRing from "./DetailRatingRing";
+import {
+  DEFAULT_RATING_SCHEME,
+  RATING_SCHEMES,
+  RATING_TIERS,
+  normalizeRatingScheme,
+  type RatingScheme
+} from "./ratingTiers";
+
 export type TagScheme = "soft" | "morandi" | "dot" | "spine";
+export { DEFAULT_RATING_SCHEME, RATING_SCHEMES, normalizeRatingScheme, type RatingScheme };
 
 export const TAG_SCHEMES: {
   id: TagScheme;
@@ -80,6 +90,8 @@ interface Props {
   onChangeButtonStyle: (b: ButtonStyle) => void;
   tagScheme: TagScheme;
   onChangeTagScheme: (s: TagScheme) => void;
+  ratingScheme: RatingScheme;
+  onChangeRatingScheme: (s: RatingScheme) => void;
   skinPacks: InstalledSkinPack[];
   skinWarnings: string[];
   skinSafeMode: boolean;
@@ -101,6 +113,8 @@ export default function SettingsSkinTab({
   onChangeButtonStyle,
   tagScheme,
   onChangeTagScheme,
+  ratingScheme,
+  onChangeRatingScheme,
   skinPacks,
   skinWarnings,
   skinSafeMode,
@@ -587,6 +601,47 @@ export default function SettingsSkinTab({
                       </span>
                     ))}
                   </div>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      <section className="settings-sec">
+        <div className="settings-sec-h">
+          <b>评分配色</b>
+          <span className="dim">作用于详情栏圆环表盘与书评库四档标签（烂作 / 良作 / 佳作 / 神作）</span>
+        </div>
+        <div className="skin-grid" role="radiogroup" aria-label="评分配色">
+          {RATING_SCHEMES.map((s) => {
+            const active = ratingScheme === s.id;
+            const palette = theme === "light" ? s.light : s.dark;
+            return (
+              <button
+                key={s.id}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                data-rating-option={s.id}
+                className={"skin-card" + (active ? " on" : "")}
+                onClick={() => onChangeRatingScheme(s.id)}
+              >
+                <div className="skin-card-head">
+                  <b>{s.name}{s.isDefault ? "（默认）" : ""}</b>
+                  {active ? <span className="skin-badge">使用中</span> : null}
+                </div>
+                <div className="skin-card-desc">{s.desc}</div>
+                <div className="skin-preview rating-scheme-preview">
+                  {RATING_TIERS.map((tier) => (
+                    <DetailRatingRing
+                      key={tier.key}
+                      rating={tier.sample}
+                      size="sm"
+                      colorOverride={palette[tier.key]}
+                      labelOverride={tier.label}
+                    />
+                  ))}
                 </div>
               </button>
             );

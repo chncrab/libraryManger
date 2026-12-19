@@ -1,10 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MutableRefObject } from "react";
 import api, { coverUrl } from "../api";
 import type { BookPatch, BookRow, CatNode, FieldDef } from "../../shared/types";
-import { gradeIcon } from "./GridView";
+import DetailRatingRing from "./DetailRatingRing";
+import DetailSeriesPopover from "./DetailSeriesPopover";
 import { FieldCell, FieldEditor, patchOf, valuesOf, valuesText } from "./FieldRenderer";
+import CoverPickerDialog from "./CoverPickerDialog";
 import CoverSearch from "./CoverSearch";
 import CoverViewer from "./CoverViewer";
+import { doubanSubjectUrl } from "../../shared/isbn";
 import Confirm from "./Confirm";
 import CategoryTagDialog from "./CategoryTagDialog";
 import CtxMenu from "./CtxMenu";
@@ -18,6 +21,7 @@ import { loadJson, saveJson } from "../store";
 import type { RequestFinish } from "./FinishDialog";
 import ReadingHistory from "./ReadingHistory";
 import AuthorWorks from "./AuthorWorks";
+import AiWorkbenchModal from "./AiWorkbenchModal";
 import { setNasDraftDirty } from "../nas/drafts";
 import { localReadingDay, type ReadingAttempt, type ReadingAttemptInput, type StagedReadingOp } from "../../shared/readingFeatures";
 import "./fieldOrder.css";
@@ -64,10 +68,18 @@ interface Loaded {
   wishDay?: string | null;
 }
 
+const detailBookCache = new Map<string, Loaded>();
+function writeDetailCache(key: string, value: Loaded) {
+  if (detailBookCache.has(key)) detailBookCache.delete(key);
+  else if (detailBookCache.size >= 64) detailBookCache.delete(detailBookCache.keys().next().value!);
+  detailBookCache.set(key, value);
+}
+
 /* 详情是右侧抽屉，点外侧遮罩或按 Esc 收起，和 demo 一致；字段全部可直接改，改完自动落库 */
 export default function DetailPanel({ id, fields, cats, flushRef, onClose, onSaved, canMaintain = true, canManageLibrary = true,
   canEditField, offline, refresh, saveNasBook, readingFeatures, canRecordReading, onPickAuthorBook, onBack, onForward, returnView,
   appearance, scope, modern, canPin, bookPosition, onReading, requestFinish, atomicReading }: Props) {
+  const drawerRef = useRef<HTMLElement>(null);
   const [data, setData] = useState<Loaded | null>(null);
   const [loadError, setLoadError] = useState("");
   /* 大图开着的时候，Esc 先收大图，别把整个抽屉一起收掉 */
@@ -112,22 +124,33 @@ export default function DetailPanel({ id, fields, cats, flushRef, onClose, onSav
 
   useEffect(() => {
     if (!id) return;
+    const cacheKey = scope + "\n" + id;
+    const cached = detailBookCache.get(cacheKey);
+    if (cached) {
+      setData((prev) => (prev === cached ? prev : cached));
+    }
     let alive = true;
     setLoadError("");
     api.getBook(id).then((d) => {
       if (!alive) return;
-      setData(d);
-      if (d) window.dispatchEvent(new CustomEvent("book-opened", { detail: d.book }));
-      if (!d) setLoadError("这本书已不在书库中");
+      if (d) {
+        writeDetailCache(cacheKey, d);
+        setData((prev) => (prev && JSON.stringify(prev) === JSON.stringify(d) ? prev : d));
+        window.dispatchEvent(new CustomEvent("book-opened", { detail: d.book }));
+      } else {
+        detailBookCache.delete(cacheKey);
+        setData(null);
+        setLoadError("这本书已不在书库中");
+      }
     }).catch((error) => {
       if (!alive) return;
-      setData((previous) => previous?.book.id === id ? previous : null);
+      setData((previous) => (previous?.book.id === id ? previous : cached ?? null));
       setLoadError(error?.message?.includes("缓存") ? "此书目详情尚无可用缓存，联网后可查看" : "暂时无法读取书目详情");
     });
     return () => {
       alive = false;
     };
-  }, [id, revTick, refresh]);
+  }, [id, scope, revTick, refresh]);
 
   useEffect(() => {
     if (!id) return;
@@ -136,7 +159,8 @@ export default function DetailPanel({ id, fields, cats, flushRef, onClose, onSav
       const t = e.target instanceof HTMLElement ? e.target : null;
       if (t && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.closest("dialog[open]"))) return;
       if (e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey || e.isComposing ||
-          t?.closest("[contenteditable=true],.ctx,.mp-pop,[role=menu]") || document.querySelector(".ctx, dialog[open]")) return;
+          t?.closest("[contenteditable=true],.ctx,.mp-pop,[role=menu]") ||
+          document.querySelector(".ctx, .catalog-reset-menu, .detail-series-popover, dialog[open], .aiwb-mask")) return;
       if (e.key === "Escape" && !coverOpen) onClose();
       if (!coverOpen && bookPosition && (e.key === "ArrowLeft" || e.key === "ArrowRight") &&
           (e.target === document.body || t?.closest(".catalog-detail"))) {
@@ -162,13 +186,23 @@ export default function DetailPanel({ id, fields, cats, flushRef, onClose, onSav
     return () => document.removeEventListener("mousedown", outside);
   }, [pinned, id]);
 
-  const matchingData = data?.book.id === id ? data : null;
   const open = !!id;
+  const cachedData = id ? detailBookCache.get(scope + "\n" + id) ?? null : null;
+  const matchingData = open ? (data?.book.id === id ? data : cachedData ?? (!loadError ? data : null)) : null;
+
+  useLayoutEffect(() => {
+    const root = drawerRef.current;
+    if (!root) return;
+    if (!open || appearance.tint === "off") {
+      delete root.dataset.coverTint;
+      root.style.removeProperty("--cover-tone");
+    }
+  }, [open, appearance.tint]);
 
   return (
     <>
       <div className={"mask drawer-mask" + (open && !pinned ? " on" : "")} onClick={onClose} />
-      <aside className={"drawer catalog-detail" + (open ? " on" : "") + (pinned ? " pinned" : "")} aria-hidden={!open}>
+      <aside ref={drawerRef} className={"drawer catalog-detail" + (open ? " on" : "") + (pinned ? " pinned" : "")} aria-hidden={!open}>
         {open && <div className="catalog-detail-resize" role="separator" aria-label="调整详情宽度" aria-orientation="vertical"
           tabIndex={0} onPointerDown={e => { e.currentTarget.setPointerCapture(e.pointerId); }}
           onPointerMove={e => { if (e.currentTarget.hasPointerCapture(e.pointerId)) setDragWidth(window.innerWidth - e.clientX); }}
@@ -213,7 +247,12 @@ export default function DetailPanel({ id, fields, cats, flushRef, onClose, onSav
             returnView={returnView}
             refresh={refresh}
             saveNasBook={saveNasBook}
-            onPatched={(nb) => setData((d) => (d?.book.id === nb.id ? { ...d, book: nb } : d))}
+            onPatched={(nb) => setData((d) => {
+              if (!d || d.book.id !== nb.id) return d;
+              const next = { ...d, book: nb };
+              writeDetailCache(scope + "\n" + nb.id, next);
+              return next;
+            })}
           />
         ) : id ? <div className="dwrap">
           <div className="dh">
@@ -241,6 +280,13 @@ export interface DetailLayout {
 export const editableFieldGroups = ["publication", "basic", "history"];
 export const defaultSectionOrder = ["basic", "publication", "inventory", "tags", "history", "readingAxis", "authorWorks", "review"];
 
+/** 中国作者且中/原名完全一致时默认折叠进空字段；港台繁中异形或外国作者正常展开 */
+export function isFoldedAuthorOriginal(country: string, authors: string[], originals: string[]): boolean {
+  if (!country.trim().startsWith("中国")) return false;
+  if (!authors.length || authors.length !== originals.length) return false;
+  return authors.every((name, idx) => name.trim() === (originals[idx] || "").trim());
+}
+
 function fitTitleFont(width: number, min: number, max: number, measure: (fontSize: number) => number): number {
   if (!Number.isFinite(width) || width <= 0 || measure(max) <= width) return max;
   if (measure(min) > width) return min;
@@ -256,19 +302,20 @@ function fitTitleFont(width: number, min: number, max: number, measure: (fontSiz
 
 export function DetailTitle({ title }: { title: string }) {
   const heading = useRef<HTMLHeadingElement>(null);
-  const [size, setSize] = useState(28);
+  const [size, setSize] = useState(26);
   useLayoutEffect(() => {
     const element = heading.current;
     const context = document.createElement("canvas").getContext("2d");
     if (!element || !context) return;
     let active = true;
     const fit = () => {
-      if (!active) return;
+      if (!active || element.clientWidth <= 0) return;
       const { fontWeight, fontFamily } = getComputedStyle(element);
-      setSize(fitTitleFont(element.clientWidth, 16, 28, (pixels) => {
+      const next = fitTitleFont(element.clientWidth, 16, 26, (pixels) => {
         context.font = `${fontWeight} ${pixels}px ${fontFamily}`;
         return context.measureText(title).width;
-      }));
+      });
+      setSize((prev) => (prev === next ? prev : next));
     };
     fit();
     const resize = new ResizeObserver(fit);
@@ -379,7 +426,7 @@ function Body({
     root.dataset.coverTint = coverTone.tone ? appearance.tint : "off";
     if (coverTone.tone) root.style.setProperty("--cover-tone", coverTone.tone);
     else root.style.removeProperty("--cover-tone");
-    return () => { observer.disconnect(); delete root.dataset.coverTint; root.style.removeProperty("--cover-tone"); };
+    return () => { observer.disconnect(); };
   }, [coverTone.tone, appearance.tint]);
   const [editingKey, setEditingKey] = useState<string>();
   const [showEmpty, setShowEmpty] = useState<string[]>([]);
@@ -387,17 +434,42 @@ function Body({
   const [addingTags, setAddingTags] = useState(false);
   const [suppressedGhost, setSuppressedGhost] = useState<string | null>(null);
   const [reordering, setReordering] = useState(false);
+  const [resetMenuOpen, setResetMenuOpen] = useState(false);
+  const resetAnchorRef = useRef<HTMLSpanElement>(null);
+  const dtopRef = useRef<HTMLDivElement>(null);
   const [focusedEdit, setFocusedEdit] = useState<string>();
   const [editingTag, setEditingTag] = useState<CatNode | null>(null);
   const [msg, setMsg] = useState("");
-  const [finding, setFinding] = useState(false);
+  const [coverPickerOpen, setCoverPickerOpen] = useState(false);
+  const [coverSearchTarget, setCoverSearchTarget] = useState<{ editionId?: string; editionName?: string; defaultQuery: string } | null>(null);
   const [askCover, setAskCover] = useState(false);
+  const [aiOpen, setAiOpen] = useState(false);
   const [coverMenu, setCoverMenu] = useState<{ x: number; y: number } | null>(null);
   const dragKind = useRef<"section" | "field" | "tag" | null>(null);
   const dragField = useRef<string | null>(null);
   const [overField, setOverField] = useState<string | null>(null);
   const dragSection = useRef<string | null>(null);
   const [overSection, setOverSection] = useState<string | null>(null);
+  useEffect(() => {
+    if (!resetMenuOpen) return;
+    const onDown = (event: MouseEvent) => {
+      if (resetAnchorRef.current && event.target instanceof Node && resetAnchorRef.current.contains(event.target)) return;
+      setResetMenuOpen(false);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        setResetMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey, true);
+    };
+  }, [resetMenuOpen]);
   const msgTimer = useRef<number>(0);
   const scrollBody = useRef<HTMLDivElement>(null);
   const restored = useRef(false);
@@ -797,17 +869,18 @@ function Body({
     window.clearTimeout(msgTimer.current);
   }, [!!saveNasBook]);
 
-  const changeCover = async () => {
-    if (!await flush()) return;
-    const r = await api.pickCover(b.id);
-    if (!r.ok) {
-      flash(r.msg || "没有更换");
-      return;
-    }
-    const d = await api.getBook(b.id);
-    if (d) onPatched(d.book);
-    onSaved();
-    flash("封面已更换");
+  const defaultCoverSearchQuery = (book: BookRow, editionId?: string): string => {
+    const eds = book.editions ?? [];
+    const target = editionId
+      ? eds.find((item) => item.id === editionId)
+      : (book.defaultEditionId ? eds.find((item) => item.id === book.defaultEditionId) : eds[0]) || eds[0];
+    const subjectUrl = doubanSubjectUrl(target?.doubanSubject);
+    if (subjectUrl) return subjectUrl;
+    const edIsbn = target?.isbns?.find((item) => item.isbn?.trim())?.isbn?.trim();
+    if (edIsbn) return edIsbn;
+    const firstIsbn = book.firstEditionIsbn?.isbn?.trim();
+    if (firstIsbn) return firstIsbn;
+    return book.title;
   };
 
   /* 删封面会把图片一起删掉，跟删书一样先问一句 */
@@ -980,6 +1053,9 @@ function Body({
       if (!field) return !b.seriesOriginal;
       if (field.type === "switch") return false;
       if (field.patchKey === "wishDay" || field.patchKey === "readStart" || field.patchKey === "readDate") return false;
+      if (field.patchKey === "authorOriginals" && isFoldedAuthorOriginal(b.country, b.authors, b.authorOriginals || [])) {
+        return true;
+      }
       return !valuesOf(field, b).some(Boolean);
     };
     const hidden = list.filter(key => isEmpty(key) && key !== editingKey);
@@ -1238,7 +1314,7 @@ function Body({
       }
       case "readingAxis":
         return readingFeatures ? section("readingAxis", "阅读历史", historyHint, true,
-          <ReadingHistory embedded bookId={b.id} editable={!!canRecordReading} nas={!!saveNasBook} refresh={refresh} beforeWrite={flush}
+          <ReadingHistory embedded scope={scope} bookId={b.id} editable={!!canRecordReading} nas={!!saveNasBook} refresh={refresh} beforeWrite={flush}
             onSummary={setHistoryHint}
             stagedRows={effectiveHistory}
             onLoadedRows={loaded => { if (!serverHistory || (!stagedOps.current.length && !buffered.current && !saving.current)) setServerHistory(loaded); }}
@@ -1264,7 +1340,7 @@ function Body({
         ) : null;
       case "authorWorks":
         return readingFeatures && onPickAuthorBook && b.authors.length ? section("authorWorks", "作者作品表", authorHint, false,
-          <AuthorWorks embedded open={authorOpen} onSummary={setAuthorHint} names={b.authors} currentBook={b.id} seriesId={b.seriesId}
+          <AuthorWorks embedded scope={scope} open={authorOpen} onSummary={setAuthorHint} names={b.authors} currentBook={b.id} seriesId={b.seriesId}
             seriesName={b.seriesName} initialAuthor={returnView?.author}
             ownershipOptions={usable.find((field) => field.patchKey === "states")?.options}
             refresh={refresh} onPick={(id, author) => onPickAuthorBook(id, returnHere(author))}
@@ -1318,6 +1394,20 @@ function Body({
           <small>{bookPosition.index + 1} / {bookPosition.total}</small>
           <button type="button" className="mini xs" disabled={bookPosition.index + 1 >= bookPosition.total} onClick={() => bookPosition.onMove(1)} aria-label="下一本">›</button>
         </> : null}
+        {canMaintain && !offline ? (
+          <button
+            type="button"
+            className="mini xs"
+            title="AI 补缺此书缺失字段"
+            onClick={() => setAiOpen(true)}
+            style={{ display: "inline-flex", alignItems: "center", gap: 4, marginRight: 2 }}
+          >
+            <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="m12 3 1.9 5.2L19 10l-5.1 1.8L12 17l-1.9-5.2L5 10l5.1-1.8Z" />
+            </svg>
+            AI 补缺
+          </button>
+        ) : null}
         {onPin ? (
           <button
             type="button"
@@ -1340,7 +1430,7 @@ function Body({
         if (event.target instanceof Element && event.target.closest("input, textarea, select, button, label, [role=button]")) return;
         if (event.target !== active) active.blur();
       }}>
-        <div className="dtop">
+        <div className="dtop" ref={dtopRef}>
           <div className="dcwrap" onContextMenu={!canMaintain ? undefined : (event) => {
             event.preventDefault();
             setCoverMenu({ x: event.clientX, y: event.clientY });
@@ -1350,11 +1440,36 @@ function Body({
           </div>
           <div className="catalog-summary">
             <div className="catalog-summary-info">
-              <DetailTitle title={[gradeIcon(b.reviewGrade), b.title].filter(Boolean).join(" ")} />
-              {b.authors.length ? <p>{b.authors.join("、")}</p> : null}
-              {b.country || b.publishYear || b.seriesIndex != null ?
-                <p>{[b.country, b.publishYear, b.seriesIndex != null ? "卷 " + b.seriesIndex : ""].filter(Boolean).join(" · ")}</p> : null}
-              {b.rating != null && b.rating > 0 ? <p>★ {b.rating.toFixed(1)}</p> : null}
+              <div className="catalog-summary-top">
+                <DetailTitle title={b.title} />
+                {(b.authors.length || b.seriesName) ? (
+                  <div className="catalog-summary-meta">
+                    {b.authors.length ? <p className="catalog-summary-author">{b.authors.join("、")}</p> : null}
+                    {b.seriesId && b.seriesName ? (
+                      <DetailSeriesPopover
+                        seriesId={b.seriesId}
+                        seriesName={b.seriesName}
+                        mediaType={b.mediaType}
+                        seriesIndex={b.seriesIndex}
+                        currentBookId={b.id}
+                        refresh={refresh}
+                        portalTarget={dtopRef.current}
+                        onPickBook={onPickAuthorBook ? (targetId) => onPickAuthorBook(targetId, returnHere()) : undefined}
+                      />
+                    ) : b.seriesName ? (
+                      <p className="catalog-summary-series">
+                        <span className="catalog-series-name">{b.seriesName}</span>
+                        {b.seriesIndex != null ? <span className="catalog-series-vol">卷{b.seriesIndex}</span> : null}
+                      </p>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+              {b.rating != null && b.rating > 0 ? (
+                <div className="catalog-summary-rating">
+                  <DetailRatingRing rating={b.rating} />
+                </div>
+              ) : null}
             </div>
             {canRecordReading ? <div className="catalog-actions">
               {readingFeatures ? <button type="button" className="mini catalog-wish-cta" aria-pressed={b.wishDay != null} disabled={busy}
@@ -1374,27 +1489,77 @@ function Body({
 
         <fieldset className="detail-fields" disabled={busy}>
           {sectionOrder.map(renderSection)}
-          {layoutCustomized ?
-            <button type="button" className="mini xs" onClick={() => saveLayout({ ...layout, order: keys, groups: {}, sectionOrder: defaultSectionOrder, tagOrder: [] })}>恢复默认字段布局</button> : null}
         </fieldset>
       </div>
       <div className="catalog-detail-footer" role="status">
         <span>{busy ? "正在保存…" : msg || (pending || stagedOps.current.length ? "有未同步修改，关闭侧栏时保存" : "已保存")}</span>
         {pendingTags.size ? <span>· 关闭侧栏时移除划线标签</span> : null}
-        <span className="catalog-footer-actions">
+        <span className="catalog-footer-actions" ref={resetAnchorRef}>
           {pending || removing.size || stagedOps.current.length ? <button type="button" className="mini xs catalog-abandon-btn" disabled={busy} onClick={() => {
             buffered.current = undefined; setPending(undefined); setEditingKey(undefined); setEditingEditionIndex(null);
             stagedOps.current = []; setUiReading(undefined); setClearWish(false); setOpsTick((n) => n + 1);
             if (saveNasBook) { setNasDraftDirty(buffered, false); setNasDraftDirty(readingMarker.current, false); }
             onMarkTags(b, new Set()); flash("已放弃本次修改");
           }}>放弃本次修改</button> : null}
+          {resetMenuOpen && layoutCustomized ? (
+            <div className="catalog-reset-menu" role="menu" aria-label="确认恢复默认布局">
+              <div className="catalog-reset-menu-head">恢复默认布局？</div>
+              <button
+                type="button"
+                role="menuitem"
+                className="catalog-reset-menu-item is-danger"
+                onClick={() => {
+                  saveLayout({ ...layout, order: keys, groups: {}, sectionOrder: defaultSectionOrder, tagOrder: [] });
+                  setResetMenuOpen(false);
+                  flash("已恢复默认布局");
+                }}
+              >
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+                  <path d="M3 3v5h5" />
+                </svg>
+                <span>确认恢复默认</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="catalog-reset-menu-item"
+                onClick={() => setResetMenuOpen(false)}
+              >
+                <span>取消</span>
+              </button>
+            </div>
+          ) : null}
+          {layoutCustomized ? (
+            <button
+              type="button"
+              className="catalog-footer-icon-btn is-reset"
+              disabled={busy}
+              aria-haspopup="menu"
+              aria-expanded={resetMenuOpen}
+              title="恢复默认布局"
+              aria-label="恢复默认布局"
+              onClick={() => setResetMenuOpen((v) => !v)}
+            >
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+                <path d="M3 3v5h5" />
+              </svg>
+            </button>
+          ) : null}
           <button
             type="button"
-            className={"mini xs catalog-reorder-btn" + (reordering ? " active" : "")}
+            className={"catalog-footer-icon-btn catalog-reorder-btn" + (reordering ? " active" : "")}
             disabled={busy}
+            title={reordering ? "完成调整" : "调整顺序"}
+            aria-label={reordering ? "完成调整" : "调整顺序"}
+            aria-pressed={reordering}
             onClick={() => setReordering((v) => !v)}
           >
-            {reordering ? "完成调整" : "调整顺序"}
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M4 7h9M4 12h6M4 17h9" />
+              <path d="M17.5 6v12M14.5 9l3-3 3 3M14.5 15l3 3 3-3" />
+            </svg>
           </button>
         </span>
       </div>
@@ -1408,8 +1573,8 @@ function Body({
             { key: "remove", label: "移除", danger: true, disabled: !b.cover }
           ]}
           onPick={(key) => {
-            if (key === "change") void changeCover();
-            if (key === "search") void Promise.resolve(flush()).then((ok) => { if (ok) setFinding(true); });
+            if (key === "change") void Promise.resolve(flush()).then((ok) => { if (ok) setCoverPickerOpen(true); });
+            if (key === "search") void Promise.resolve(flush()).then((ok) => { if (ok) setCoverSearchTarget({ defaultQuery: defaultCoverSearchQuery(b) }); });
             if (key === "remove") setAskCover(true);
           }}
           onClose={() => setCoverMenu(null)}
@@ -1427,15 +1592,40 @@ function Body({
         />
       ) : null}
 
-      {finding ? (
+      {coverPickerOpen ? (
+        <CoverPickerDialog
+          book={b}
+          onClose={() => setCoverPickerOpen(false)}
+          onChanged={async () => {
+            const d = await api.getBook(b.id);
+            if (d) onPatched(d.book);
+            onSaved();
+          }}
+          onOpenSearch={(target) => {
+            setCoverPickerOpen(false);
+            setCoverSearchTarget(target
+              ? { editionId: target.editionId, editionName: target.editionName, defaultQuery: target.defaultQuery }
+              : { defaultQuery: defaultCoverSearchQuery(b) });
+          }}
+          onRequestRemoveDefault={() => {
+            setCoverPickerOpen(false);
+            setAskCover(true);
+          }}
+        />
+      ) : null}
+
+      {coverSearchTarget ? (
         <CoverSearch
           canBackfill={canManageLibrary}
           bookId={b.id}
           bookTitle={b.title}
           bookAuthors={b.authors || []}
-          onClose={() => setFinding(false)}
+          defaultQuery={coverSearchTarget.defaultQuery}
+          targetEditionId={coverSearchTarget.editionId}
+          targetEditionName={coverSearchTarget.editionName}
+          onClose={() => setCoverSearchTarget(null)}
           onApplied={(r) => {
-            setFinding(false);
+            setCoverSearchTarget(null);
             void api.getBook(b.id).then((d) => {
               if (d) onPatched(d.book);
             });
@@ -1457,6 +1647,48 @@ function Body({
 
       {b.cover && coverOpen ? (
         <CoverViewer src={coverUrl(b.cover, b.coverV)} title={b.title} onClose={() => setCoverOpen(false)} />
+      ) : null}
+
+      {aiOpen && canMaintain && !offline ? (
+        <AiWorkbenchModal
+          open={aiOpen}
+          initialMode="single"
+          purpose="existing"
+          initialDraft={{
+            title: b.title,
+            subtitle: b.subtitle,
+            originalTitle: b.originalTitle,
+            originalSubtitle: b.originalSubtitle,
+            authors: b.authors,
+            authorOriginals: b.authorOriginals,
+            country: b.country,
+            mediaType: b.mediaType === "漫画" ? "漫画" : "小说",
+            seriesName: b.seriesName,
+            seriesOriginal: b.seriesOriginal,
+            seriesIndex: b.seriesIndex,
+            publishDate: b.publishDate,
+            firstEditionPublisher: b.firstEditionPublisher,
+            firstEditionIsbn: b.firstEditionIsbn,
+            editions: b.editions,
+            states: b.states,
+            categories: b.categories
+          }}
+          fields={fields}
+          cats={cats}
+          canCreateCategory={canManageLibrary}
+          onClose={() => setAiOpen(false)}
+          onCategoriesCreated={onSaved}
+          onApplyDraft={(patch) => {
+            const { newCategories: _nc, seriesId: _sid, ...bookPatch } = patch;
+            const cleaned = Object.fromEntries(
+              Object.entries(bookPatch).filter(([, v]) => v !== undefined)
+            ) as BookPatch;
+            if (Object.keys(cleaned).length) {
+              stage(cleaned);
+              flash("AI 补缺已填入草稿，关闭详情栏时保存");
+            }
+          }}
+        />
       ) : null}
     </div>
   );

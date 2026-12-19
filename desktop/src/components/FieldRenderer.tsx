@@ -51,6 +51,8 @@ function builtinValues(f: FieldDef, b: BookRow): string[] {
       return one(b.note);
     case "authors":
       return b.authors;
+    case "authorOriginals":
+      return b.authorOriginals || [];
     case "categories":
       return b.categories;
     case "states":
@@ -120,6 +122,14 @@ export function patchOf(f: FieldDef, values: string[]): BookPatch {
           .map((s) => s.trim())
           .filter(Boolean)
       };
+    case "authorOriginals":
+      return {
+        authorOriginals: list
+          .join("、")
+          .split(/[、，]/)
+          .map((s) => s.trim())
+          .filter(Boolean)
+      };
     case "categories":
       return { categories: list };
     case "states":
@@ -151,14 +161,16 @@ interface EditProps {
   bookId?: string;
   /** 表格单元格里的编辑态，输入框要套上格子那套样式 */
   inCell?: boolean;
+  /** 弹出面板挂到 body 上，避免在弹性/自适应对话框中撑大容器 */
+  portalPopover?: boolean;
 }
 
 /**
  * 某个字段的编辑器，按类型分派。
  * 文本框一类用失焦提交，日期用选择即提交，开关点一下即提交。
  */
-export function FieldEditor({ field, values, onCommit: commit, autoOpen, onDismiss, pickAll, bookId, inCell, nasBook, deferred }: EditProps) {
-  const one = field.patchKey === "authors" ? values.join("、") : values[0] ?? "";
+export function FieldEditor({ field, values, onCommit: commit, autoOpen, onDismiss, pickAll, bookId, inCell, nasBook, deferred, portalPopover }: EditProps) {
+  const one = field.patchKey === "authors" || field.patchKey === "authorOriginals" ? values.join("、") : values[0] ?? "";
   const [draft, setDraft] = useState(one);
   const dateRef = useRef<HTMLInputElement>(null);
   const expected = useRef<BookRow | undefined>(autoOpen ? nasBook : undefined);
@@ -290,6 +302,7 @@ export function FieldEditor({ field, values, onCommit: commit, autoOpen, onDismi
           value={one || null}
           autoOpen={autoOpen}
           onDismiss={onDismiss}
+          portal={portalPopover}
           onCommit={(v) => onCommit([v])}
         />
         </div>
@@ -302,6 +315,7 @@ export function FieldEditor({ field, values, onCommit: commit, autoOpen, onDismi
         value={one || null}
         autoOpen={autoOpen}
         onDismiss={onDismiss}
+        portal={portalPopover}
         onCommit={(v) => onCommit([v])}
       />
       </div>
@@ -327,6 +341,7 @@ export function FieldEditor({ field, values, onCommit: commit, autoOpen, onDismi
         autoOpen={autoOpen}
         onDismiss={onDismiss}
         flat={!grouped}
+        portal={portalPopover}
         onCommit={(names) => onCommit(names)}
       />
       </div>
@@ -349,7 +364,7 @@ export function FieldEditor({ field, values, onCommit: commit, autoOpen, onDismi
       onChange={(e) => { setDraft(e.target.value); track(e.target.value !== one); }}
       onBlur={() => {
         const before = baseline();
-        const initial = field.patchKey === "authors" ? before.join("、") : before[0] || "";
+        const initial = field.patchKey === "authors" || field.patchKey === "authorOriginals" ? before.join("、") : before[0] || "";
         if (draft !== initial) onCommit(draft === "" ? [] : [draft]);
         end();
       }}
@@ -419,7 +434,7 @@ export function FieldCell({
   field: FieldDef;
   row: BookRow;
   pickAll?: PickItem[];
-  onPatch: (id: string, p: BookPatch, expected?: BookRow) => void;
+  onPatch: (id: string, p: BookPatch, expected?: BookRow) => void | Promise<BookRow | null | void>;
   nas?: boolean;
   /** 当前活动格由表格统一管理，同一时间只开一个编辑器 */
   editing: boolean;
@@ -428,6 +443,44 @@ export function FieldCell({
 }) {
   const values = valuesOf(field, row);
   const text = valuesText(field, row);
+  const [localMulti, setLocalMulti] = useState<string[] | null>(null);
+  const mountedRef = useRef(true);
+  const savingRef = useRef(false);
+  const queuedRef = useRef<string[] | null>(null);
+  const latestRowRef = useRef(row);
+  if (!savingRef.current && queuedRef.current === null) latestRowRef.current = row;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+
+  useEffect(() => {
+    setLocalMulti(null);
+  }, [editing, row.id]);
+
+  const commitMulti = async (next: string[]) => {
+    setLocalMulti(next);
+    queuedRef.current = next;
+    if (savingRef.current) return;
+    savingRef.current = true;
+    try {
+      while (queuedRef.current !== null) {
+        const batch = queuedRef.current;
+        queuedRef.current = null;
+        const res = await onPatch(row.id, patchOf(field, batch), nas ? latestRowRef.current : undefined);
+        if (res && typeof res === "object" && "id" in res) {
+          latestRowRef.current = res;
+        } else if (res === null) {
+          queuedRef.current = null;
+          if (mountedRef.current) setLocalMulti(null);
+          break;
+        }
+      }
+    } finally {
+      savingRef.current = false;
+    }
+  };
 
   if (field.type === "image") {
     return values.length ? (
@@ -487,13 +540,17 @@ export function FieldCell({
     <div className={field.type === "date" ? "tc-date" : "tc-mp"}>
       <FieldEditor
         field={field}
-        values={values}
+        values={field.type === "multiselect" && localMulti !== null ? localMulti : values}
         autoOpen
         inCell
         nasBook={nas ? row : undefined}
         pickAll={pickAll}
         onDismiss={onDismiss}
         onCommit={(v, expected) => {
+          if (field.type === "multiselect") {
+            void commitMulti(v);
+            return;
+          }
           onDismiss();
           onPatch(row.id, patchOf(field, v), expected);
         }}

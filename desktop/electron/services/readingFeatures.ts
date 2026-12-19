@@ -210,14 +210,19 @@ function annualData(db: DB, account: string) {
 
 function authorWorks(db: DB, account: string, author: string): AuthorWorks {
   if (typeof author !== "string" || !author.trim() || author.length > 256) return { books: [], wishes: [] };
-  const rows = db.prepare(`SELECT b.id, b.title, b.series_id AS seriesId,
+  const rows = db.prepare(`SELECT b.id, b.title, b.media_type AS mediaType,
+    b.series_id AS seriesId, COALESCE(NULLIF(s.zh_name, ''), s.name, '') AS seriesName,
+    COALESCE(s.name, '') AS seriesOriginalName,
+    COALESCE(s.media_type, '') AS seriesMediaType, b.series_index AS seriesIndex,
     COALESCE(NULLIF(b.publish_date,''), CAST(b.publish_year AS TEXT), '') AS publication,
     EXISTS (SELECT 1 FROM reading_entries e WHERE e.account_id=? AND e.book_id=b.id AND e.is_current=1 AND e.is_reading=1) AS reading,
     EXISTS (SELECT 1 FROM reading_entries r WHERE r.account_id=? AND r.book_id=b.id AND r.is_current=1 AND ${finished}) AS currentRead,
     ${copies}, ${completed} AS read, w.day AS wishDay,
     COALESCE((SELECT max(r.read_date) FROM reading_entries r
       WHERE r.account_id=? AND r.book_id=b.id AND ${finished}), '') AS readDay
-    FROM books b LEFT JOIN reading_wishes w ON w.account_id=? AND w.book_id=b.id AND w.archived=0
+    FROM books b
+    LEFT JOIN series s ON s.id=b.series_id
+    LEFT JOIN reading_wishes w ON w.account_id=? AND w.book_id=b.id AND w.archived=0
     WHERE b.deleted_at IS NULL AND
     EXISTS (SELECT 1 FROM book_authors ba JOIN authors a ON a.id=ba.author_id WHERE ba.book_id=b.id AND a.name=?)
     ORDER BY publication='', publication, b.title`).all(account, account, account, account, account, author) as

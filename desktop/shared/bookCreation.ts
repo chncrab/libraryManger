@@ -9,7 +9,8 @@ import type { BookAiCategory } from "./bookAi";
 export type NewBookMode = "series-one" | "series-many" | "series-complete" | "author" | "blank";
 
 export type SeriesVolume = Pick<BookPatch, "originalTitle" | "subtitle" | "originalSubtitle" | "seriesIndex" |
-  "publishDate" | "authors" | "country" | "isRead" | "isReading" | "wishDay" | "readStart" | "readDate" |
+  "publishDate" | "firstEditionPublisher" | "firstEditionIsbn" | "editions" |
+  "authors" | "authorOriginals" | "country" | "isRead" | "isReading" | "wishDay" | "readStart" | "readDate" |
   "rating" | "categories" | "states" | "note" | "custom"> & { title: string };
 
 type VolumeIdentity = Pick<SeriesVolume, "title" | "originalTitle" | "seriesIndex">;
@@ -43,7 +44,7 @@ export interface NewBookInput {
 
 export interface NewBookOptions {
   series: { id: number; name: string; mediaType: string }[];
-  authors: { id: number; name: string }[];
+  authors: { id: number; name: string; originalName?: string }[];
 }
 
 export interface NewBookResult {

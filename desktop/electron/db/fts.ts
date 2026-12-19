@@ -26,7 +26,11 @@ export function rebuildFts(db: DB, id: string): void {
       `SELECT b.rowid AS rid, b.title, b.subtitle, b.original_title, b.note,
               TRIM(COALESCE(s.name, '') || ' ' || COALESCE(s.zh_name, '') || ' ' ||
                    COALESCE(b.series_original_override, '')) AS series,
-              (SELECT group_concat(a.name, '、') FROM book_authors ba JOIN authors a ON a.id = ba.author_id
+              (SELECT group_concat(
+                 TRIM(a.name || CASE WHEN TRIM(COALESCE(a.original_name, '')) <> '' AND a.original_name <> a.name
+                                     THEN ' ' || a.original_name ELSE '' END),
+                 '、'
+               ) FROM book_authors ba JOIN authors a ON a.id = ba.author_id
                  WHERE ba.book_id = b.id) AS authors
          FROM books b LEFT JOIN series s ON s.id = b.series_id WHERE b.id = ?`
     )

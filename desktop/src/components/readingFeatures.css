@@ -90,29 +90,305 @@
   justify-content: flex-end;
   margin-top: 8px;
 }
-.author-work-row { flex-wrap: nowrap; align-items: baseline; }
-.author-work-title { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 7px; min-width: 0; overflow-wrap: anywhere; }
+/* ---------- 作者作品表（方案 A 嵌套卡片 + A3-2 紧凑双槽 + 立体 A 实物图标） ---------- */
+.author-works {
+  --aw-blue-soft: color-mix(in srgb, var(--blue) 22%, transparent);
+  --aw-blue-screen: color-mix(in srgb, var(--blue) 28%, var(--bg2));
+  --aw-ink-face: color-mix(in srgb, var(--fg) 10%, var(--bg3));
+  --aw-ink-side: color-mix(in srgb, var(--fg) 76%, var(--bg2));
+  --aw-paper: #f0eadf;
+  --aw-acc-face: color-mix(in srgb, var(--acc) 22%, var(--bg3));
+  --aw-acc-side: color-mix(in srgb, var(--acc) 82%, #1a100c);
+  --aw-wish: #e0b05c;
+  --aw-wish-face: color-mix(in srgb, var(--aw-wish) 20%, var(--bg3));
+  --aw-cart: #eb8a63;
+  --aw-cart-face: color-mix(in srgb, var(--aw-cart) 22%, var(--bg3));
+  --aw-cart-side: color-mix(in srgb, var(--aw-cart) 72%, #1d120d);
+}
+[data-theme="light"] .author-works {
+  --aw-blue-soft: color-mix(in srgb, var(--blue) 16%, transparent);
+  --aw-blue-screen: color-mix(in srgb, var(--blue) 20%, #ffffff);
+  --aw-ink-face: color-mix(in srgb, var(--fg) 7%, var(--surface-raised));
+  --aw-ink-side: color-mix(in srgb, var(--fg) 84%, var(--bg3));
+  --aw-paper: #fffdf8;
+  --aw-acc-face: color-mix(in srgb, var(--acc) 14%, #fffaf7);
+  --aw-acc-side: color-mix(in srgb, var(--acc) 82%, #2b140d);
+  --aw-wish: #c88d2c;
+  --aw-wish-face: color-mix(in srgb, var(--aw-wish) 15%, #fffdf8);
+  --aw-cart: #cf5e32;
+  --aw-cart-face: color-mix(in srgb, var(--aw-cart) 15%, #fffaf7);
+  --aw-cart-side: color-mix(in srgb, var(--aw-cart) 80%, #2c130a);
+}
+.author-switch-row { margin-bottom: 8px; }
+.author-card-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.author-work-card {
+  background: var(--bg2);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.author-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  width: 100%;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--bg3) 72%, transparent);
+  padding: 7px 10px;
+  color: var(--fg);
+  font: inherit;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--dur-fast, 120ms) ease;
+}
+.author-card-head.closed { border-bottom-color: transparent; }
+.author-card-head:hover { background: var(--bg3); }
+.author-card-chev {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 13px;
+  height: 13px;
+  color: var(--fg3);
+  flex: none;
+  transition: transform 140ms ease;
+}
+.author-card-chev.closed { transform: rotate(-90deg); }
+.author-group-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.author-group-badge {
+  font-size: 10px;
+  line-height: 1.25;
+  padding: 1px 5px;
+  border-radius: 4px;
+  flex: none;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.author-group-badge.is-novel {
+  color: color-mix(in srgb, var(--acc) 88%, #fff);
+  background: color-mix(in srgb, var(--acc) 17%, transparent);
+  border: 1px solid color-mix(in srgb, var(--acc) 30%, transparent);
+}
+.author-group-badge.is-manga {
+  color: color-mix(in srgb, var(--blue) 88%, #fff);
+  background: color-mix(in srgb, var(--blue) 17%, transparent);
+  border: 1px solid color-mix(in srgb, var(--blue) 32%, transparent);
+}
+[data-theme="light"] .author-group-badge.is-novel {
+  color: color-mix(in srgb, var(--acc) 80%, var(--fg));
+  background: color-mix(in srgb, var(--acc) 11%, transparent);
+  border-color: color-mix(in srgb, var(--acc) 22%, transparent);
+}
+[data-theme="light"] .author-group-badge.is-manga {
+  color: color-mix(in srgb, var(--blue) 82%, var(--fg));
+  background: color-mix(in srgb, var(--blue) 11%, transparent);
+  border-color: color-mix(in srgb, var(--blue) 24%, transparent);
+}
+.author-card-prog {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--fg3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex: none;
+}
+.author-card-list {
+  padding: 3px 0;
+  background: var(--surface-raised);
+}
+.author-work-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 40px 104px;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  transition: background-color var(--dur-fast, 120ms) ease;
+}
+.author-work-row:not(.current):hover { background: var(--bg3); }
+.author-work-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.author-work-vol {
+  font-size: 11.5px;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  color: var(--fg3);
+  min-width: 18px;
+  text-align: left;
+  flex: none;
+}
+.author-work-row.current .author-work-vol {
+  color: var(--acc);
+  font-weight: 600;
+}
+.author-work-sep {
+  width: 18px;
+  text-align: center;
+  color: var(--line2);
+  font-size: 12px;
+  flex: none;
+  user-select: none;
+}
+.author-work-name {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  line-height: 1.4;
+  text-align: left;
+}
 .reading-book-link {
   border: 0;
   background: transparent;
-  color: var(--acc);
+  color: var(--fg);
   padding: 0;
   font: inherit;
-  text-align: start;
-  overflow-wrap: anywhere;
   cursor: pointer;
+  transition: color var(--dur-fast, 120ms) ease;
 }
-.reading-book-link:hover { text-decoration: underline; }
-.author-owned {
-  padding: 1px 5px;
-  border-radius: 8px;
-  background: var(--acc-soft);
-  color: var(--fg2);
-  font-size: 10px;
+.reading-book-link.author-work-name {
+  display: block;
+  justify-content: flex-start;
+  line-height: 1.4;
+}
+.author-work-row:not(.current):hover .reading-book-link,
+.reading-book-link:hover,
+.reading-book-link:focus-visible {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: var(--line2);
+}
+.author-own-slots {
+  position: relative;
+  display: grid;
+  grid-template-columns: 17px 17px;
+  gap: 6px;
+  align-items: center;
+  justify-items: center;
+  width: 40px;
+  flex: none;
+}
+.author-own-slot {
+  width: 17px;
+  height: 17px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.author-own-slot svg {
+  width: 16px;
+  height: 16px;
+  display: block;
+}
+.author-own-slot.is-ghost {
+  opacity: 0.16;
+  filter: grayscale(1);
+}
+.author-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
   white-space: nowrap;
+  border: 0;
 }
-.author-work-status { flex: none; text-align: right; }
+.author-work-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 99px;
+  flex: none;
+  display: inline-block;
+}
+.author-work-dot.is-read { background: var(--green); }
+.author-work-dot.is-reading {
+  background: transparent;
+  border: 2px solid var(--blue);
+  box-shadow: inset 0 0 0 1.2px var(--surface-raised);
+}
+.author-work-dot.is-wish { background: var(--aw-wish); }
+.author-work-dot.is-unread { background: transparent; border: 1.5px solid var(--line2); }
+.author-work-status {
+  width: 104px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.3;
+  padding: 2.5px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--ctrl-border);
+  background: var(--ctrl-bg);
+  color: var(--fg2);
+  cursor: pointer;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.author-work-status.is-readonly { cursor: default; }
+.author-status-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.author-status-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.author-status-caret {
+  font-size: 9px;
+  opacity: 0.65;
+  flex: none;
+}
+.author-work-status[data-reading-state="read"] {
+  color: color-mix(in srgb, var(--green) 80%, var(--fg));
+  border-color: color-mix(in srgb, var(--green) 28%, var(--ctrl-border));
+  background: color-mix(in srgb, var(--green) 8%, var(--ctrl-bg));
+}
+.author-work-status[data-reading-state="reading"] {
+  color: color-mix(in srgb, var(--blue) 84%, var(--fg));
+  border-color: color-mix(in srgb, var(--blue) 32%, var(--ctrl-border));
+  background: color-mix(in srgb, var(--blue) 9%, var(--ctrl-bg));
+}
+.author-work-status[data-reading-state="wish"] {
+  color: color-mix(in srgb, var(--aw-wish) 86%, var(--fg));
+  border-color: color-mix(in srgb, var(--aw-wish) 32%, var(--ctrl-border));
+  background: color-mix(in srgb, var(--aw-wish) 12%, var(--ctrl-bg));
+}
+[data-theme="light"] .author-work-status[data-reading-state="wish"] {
+  background: color-mix(in srgb, var(--aw-wish) 10%, var(--ctrl-bg));
+}
+.author-work-status[data-reading-state="unread"] {
+  color: var(--fg3);
+  background: transparent;
+  border-color: var(--line);
+}
 .author-works [aria-pressed="true"] { border-color: var(--acc); }
+[data-reduce-motion] :is(.author-card-head, .author-card-chev, .author-work-row) { transition: none; }
 .reading-note { white-space: pre-wrap; overflow-wrap: anywhere; }
 .reading-feature :is(input:not([type="checkbox"]), select, textarea),
 .finish-reading-dialog input,

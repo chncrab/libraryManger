@@ -56,6 +56,7 @@ const api: BooklibApi = {
   },
   info: () => ipcRenderer.invoke("app:info"),
   setWindowTheme: (theme) => ipcRenderer.invoke("app:windowTheme", theme),
+  setTitleBarSymbol: (symbolColor) => ipcRenderer.invoke("app:titleBarSymbol", symbolColor),
   isWindowMaximized: () => ipcRenderer.invoke("app:isMaximized"),
   onWindowMaximized: (cb) => {
     const fn = (_event: unknown, maximized: boolean) => cb(maximized);
@@ -165,14 +166,18 @@ const api: BooklibApi = {
   moveReviewToBook: (kind: string, id: number, bookId: string) =>
     ipcRenderer.invoke("reviews:moveToBook", kind, id, bookId),
 
-  pickCover: (bookId: string) => ipcRenderer.invoke("covers:pick", bookId),
-  resetCover: (bookId: string) => ipcRenderer.invoke("covers:reset", bookId),
+  pickCover: (bookId: string, editionId?: string) => ipcRenderer.invoke("covers:pick", bookId, editionId),
+  resetCover: (bookId: string, editionId?: string) => ipcRenderer.invoke("covers:reset", bookId, editionId),
+  setDefaultEditionCover: (bookId: string, editionId: string) =>
+    ipcRenderer.invoke("covers:setDefaultEdition", bookId, editionId),
+  fetchEditionCover: (bookId: string, editionId: string) =>
+    ipcRenderer.invoke("covers:fetchEdition", bookId, editionId),
 
   searchCovers: (q: string) => ipcRenderer.invoke("covers:search", q),
   coverDetail: (id: string) => ipcRenderer.invoke("covers:detail", id),
   coverThumb: (url: string) => ipcRenderer.invoke("covers:thumb", url),
-  applyCover: (bookId: string, hit: CoverCandidate, backfill: boolean) =>
-    ipcRenderer.invoke("covers:apply", bookId, hit, !!backfill),
+  applyCover: (bookId: string, hit: CoverCandidate, backfill: boolean, editionId?: string) =>
+    ipcRenderer.invoke("covers:apply", bookId, hit, !!backfill, editionId),
   startCoverBatch: (backfill: boolean) => ipcRenderer.invoke("covers:batchStart", !!backfill),
   stopCoverBatch: () => ipcRenderer.invoke("covers:batchStop"),
   coverBatchState: () => ipcRenderer.invoke("covers:batchState"),

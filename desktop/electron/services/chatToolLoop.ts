@@ -38,12 +38,16 @@ export async function runChatToolLoop(options: {
   messages: Record<string, unknown>[];
   tools: ChatTool[];
   signal: AbortSignal;
+  maxRounds?: number;
+  maxToolCalls?: number;
   complete: (
     messages: Record<string, unknown>[],
     definitions: Record<string, unknown>[]
   ) => Promise<unknown>;
 }): Promise<string> {
   throwIfAborted(options.signal);
+  const maxRounds = options.maxRounds ?? MAX_TOOL_ROUNDS;
+  const maxToolCalls = options.maxToolCalls ?? MAX_TOTAL_TOOL_CALLS;
 
   const definitions: Record<string, unknown>[] = options.tools.map((tool) => ({
     type: "function",
@@ -80,15 +84,15 @@ export async function runChatToolLoop(options: {
       return getFinalContent(message);
     }
 
-    if (completedToolRounds >= MAX_TOOL_ROUNDS) {
+    if (completedToolRounds >= maxRounds) {
       throw new ChatToolLimitError(
-        `Chat tool loop exceeded ${MAX_TOOL_ROUNDS} tool-call rounds.`
+        `Chat tool loop exceeded ${maxRounds} tool-call rounds.`
       );
     }
 
-    if (requestedToolCalls + calls.length > MAX_TOTAL_TOOL_CALLS) {
+    if (requestedToolCalls + calls.length > maxToolCalls) {
       throw new ChatToolLimitError(
-        `Chat tool loop exceeded ${MAX_TOTAL_TOOL_CALLS} tool calls.`
+        `Chat tool loop exceeded ${maxToolCalls} tool calls.`
       );
     }
 

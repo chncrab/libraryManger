@@ -212,7 +212,11 @@ export async function handleNasChannel(channel: string, args: unknown[], ctx: Co
       });
       if (chosen.canceled || !chosen.filePaths[0]) return { ok: false, msg: "没有选择图片" };
       const upload = asUpload(chosen.filePaths[0], 12 * 1024 * 1024);
-      return run(channel === "covers:pick" ? "covers:upload" : "fields:uploadImage", ...args, upload);
+      if (channel === "covers:pick") {
+        const [bookId, editionId] = args;
+        return run("covers:upload", bookId, upload, ...(editionId ? [editionId] : []));
+      }
+      return run("fields:uploadImage", ...args, upload);
     }
     case "reviews:importFiles":
     case "reviews:importFolder": {

@@ -26,11 +26,12 @@ import {
   search as coverSearch,
   detailOf,
   applyCandidate,
+  fetchEditionCover,
   enqueue,
   dequeue,
   listQueue,
-  booksWithoutCover,
-  bestHit,
+  booksForCoverBatch,
+  batchFetchBookCovers,
   BlockedError,
   MIN_SCORE,
   GAP_MS
@@ -469,10 +470,12 @@ interface SavedThemeState {
 
 const themeStateFile = () => path.join(userData(), "theme.json");
 
+let baseTitleBarSymbolColor = "#f0f0f2";
+
 function windowTitleBar(theme: "light" | "dark"): Electron.TitleBarOverlayOptions {
   return {
     height: 36,
-    color: theme === "light" ? "#ede5d5" : "#1b1b1e",
+    color: "#00000000",
     symbolColor: theme === "light" ? "#2b2620" : "#f0f0f2"
   };
 }
@@ -507,6 +510,7 @@ function saveThemeState(st: SavedThemeState): void {
 function createWindow(): void {
   const st = loadWinState();
   const ts = loadThemeState();
+  baseTitleBarSymbolColor = ts.symbolColor;
   winReady = false;
   const w = new BrowserWindow({
     width: st.width,
@@ -523,7 +527,7 @@ function createWindow(): void {
       ? {
           icon: path.join(app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), "build"), "icon.ico"),
           titleBarStyle: "hidden" as const,
-          titleBarOverlay: { height: 36, color: ts.color, symbolColor: ts.symbolColor }
+          titleBarOverlay: { height: 36, color: "#00000000", symbolColor: ts.symbolColor }
         }
       : {}),
     webPreferences: {
@@ -818,7 +822,7 @@ async function runCoverBatch(backfill: boolean): Promise<void> {
   if (!lib) return;
   const dir = lib.coverDir;
   const conn = requireDb();
-  const books = booksWithoutCover(conn);
+  const books = booksForCoverBatch(conn);
 
   batchStopWant = false;
   batchState = {
@@ -848,18 +852,15 @@ async function runCoverBatch(backfill: boolean): Promise<void> {
     emitBatch();
 
     try {
-      const tick = await bestHit(conn, http, b);
-      if (tick.best && tick.score >= MIN_SCORE) {
-        const r = await applyCandidate(conn, http, b.id, tick.best, { coversDir: dir, backfill });
-        if (r.ok) {
-          batchState = { ...batchState, applied: batchState.applied + 1, done: batchState.done + 1 };
-        } else {
-          enqueue(conn, b.id, tick.best, tick.score);
-          batchState = { ...batchState, failed: batchState.failed + 1, queued: batchState.queued + 1, done: batchState.done + 1 };
-        }
-      } else {
-        enqueue(conn, b.id, tick.best, tick.score);
+      const res = await batchFetchBookCovers(conn, http, b, { coversDir: dir, backfill });
+      if (res.outcome === "applied") {
+        batchState = { ...batchState, applied: batchState.applied + 1, done: batchState.done + 1 };
+      } else if (res.outcome === "queued") {
         batchState = { ...batchState, queued: batchState.queued + 1, done: batchState.done + 1 };
+      } else if (res.outcome === "failed") {
+        batchState = { ...batchState, failed: batchState.failed + 1, queued: batchState.queued + 1, done: batchState.done + 1 };
+      } else {
+        batchState = { ...batchState, done: batchState.done + 1 };
       }
     } catch (e) {
       if (e instanceof BlockedError) {
@@ -1057,7 +1058,17 @@ function registerIpc(): void {
       return;
     }
     saveThemeState(next);
-    if (process.platform === "win32") win.setTitleBarOverlay({ height: 36, color: next.color, symbolColor: next.symbolColor });
+    baseTitleBarSymbolColor = next.symbolColor;
+    if (process.platform === "win32") win.setTitleBarOverlay({ height: 36, color: "#00000000", symbolColor: next.symbolColor });
+  });
+
+  handle("app:titleBarSymbol", (_event, symbolColor: unknown) => {
+    if (!win || win.isDestroyed() || process.platform !== "win32") return;
+    if (typeof symbolColor === "string" && /^#[\da-f]{6}$/i.test(symbolColor)) {
+      win.setTitleBarOverlay({ height: 36, color: "#00000000", symbolColor });
+    } else if (symbolColor == null) {
+      win.setTitleBarOverlay({ height: 36, color: "#00000000", symbolColor: baseTitleBarSymbolColor });
+    }
   });
 
   handle("app:isMaximized", (event) => {
@@ -1262,7 +1273,7 @@ function registerIpc(): void {
     return { ok: true, name };
   });
 
-  handle("covers:pick", async (_e, bookId: string) => {
+  handle("covers:pick", async (_e, bookId: string, editionId?: string) => {
     const r = await dialog.showOpenDialog(win!, {
       title: "选择封面图片",
       properties: ["openFile"],
@@ -1270,7 +1281,7 @@ function registerIpc(): void {
     });
     if (r.canceled || !r.filePaths[0] || !lib) return { ok: false, msg: "没有选择图片" };
     try {
-      return setCoverFromFile(D(), bookId, r.filePaths[0], lib.coverDir);
+      return setCoverFromFile(D(), bookId, r.filePaths[0], lib.coverDir, editionId || undefined);
     } catch (e) {
       return err(e);
     }
@@ -1315,11 +1326,21 @@ function registerIpc(): void {
     }
   });
 
-  handle("covers:apply", async (_e, bookId: string, hit: CoverCandidate, backfill: boolean) => {
+  handle("covers:apply", async (_e, bookId: string, hit: CoverCandidate, backfill: boolean, editionId?: string) => {
     if (!lib) return { ok: false, msg: "还没有打开书库" };
     try {
-      return await applyCandidate(D(), http, bookId, hit, { coversDir: lib.coverDir, backfill: !!backfill });
+      return await applyCandidate(D(), http, bookId, hit, { coversDir: lib.coverDir, backfill: !!backfill, editionId: editionId || undefined });
     } catch (e) {
+      return err(e);
+    }
+  });
+
+  handle("covers:fetchEdition", async (_e, bookId: string, editionId: string) => {
+    if (!lib) return { ok: false, msg: "还没有打开书库" };
+    try {
+      return await fetchEditionCover(D(), http, bookId, editionId, lib.coverDir);
+    } catch (e) {
+      if (e instanceof BlockedError) return { ok: false, msg: blockMsg(e) };
       return err(e);
     }
   });

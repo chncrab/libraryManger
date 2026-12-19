@@ -270,6 +270,43 @@ console.log("\n[10] 系列改名");
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
+console.log("\n[8] 作者原名 v26 与全文索引");
+{
+  const { createDraftBook } = require("../dist-electron/electron/services/editService.js");
+  const { listFields } = require("../dist-electron/electron/services/fieldService.js");
+  const authorCols = db.prepare("PRAGMA table_info(authors)").all().map((c) => c.name);
+  t("authors 有 original_name 列", authorCols.includes("original_name"), authorCols.join(","));
+  const origField = db.prepare("SELECT key, label, type, patch_key FROM fields WHERE key = 'authorOriginals' AND deleted_at IS NULL").get();
+  t("fields 注册了 authorOriginals", !!origField && origField.label === "作者原名" && origField.patch_key === "authorOriginals");
+  const defs = listFields(db);
+  const authIdx = defs.findIndex((d) => d.key === "authors");
+  const origIdx = defs.findIndex((d) => d.key === "authorOriginals");
+  t("listFields 在 authors 紧邻其后列出 authorOriginals", authIdx >= 0 && origIdx === authIdx + 1 && defs[origIdx]?.label === "作者原名");
+
+  const tempAuthor = "__作者原名测试作者__";
+  const b1 = createDraftBook(db, { title: "__原名测试A__", authors: [tempAuthor], mediaType: "小说" });
+  const b2 = createDraftBook(db, { title: "__原名测试B__", authors: [tempAuthor], mediaType: "小说" });
+  t("创建两本同作者测试书", b1.ok && b2.ok);
+
+  const origVal = "Original Author TestName";
+  const patched = updateBook(db, b1.book.id, { authorOriginals: [origVal] });
+  t("写入作者原名并返回", !!patched && patched.authorOriginals[0] === origVal);
+  const b2Fresh = getBook(db, b2.book.id);
+  t("同作者另一本书同步获得原名", !!b2Fresh && b2Fresh.authorOriginals[0] === origVal);
+  const ftsHits = listBooks(db, { q: origVal, limit: 20 }).rows.map((r) => r.id);
+  t("按作者原名全文检索命中名下全部书", ftsHits.includes(b1.book.id) && ftsHits.includes(b2.book.id), String(ftsHits.length));
+
+  const b3 = createDraftBook(db, { title: "__原名测试C__", authors: [tempAuthor], authorOriginals: [""], mediaType: "小说" });
+  t("新建空原名草稿不清空已有作者原名", b3.ok && b3.book.authorOriginals[0] === origVal);
+
+  for (const tempBook of [b3.book, b2.book, b1.book]) {
+    if (!tempBook) continue;
+    db.prepare("DELETE FROM books_fts WHERE rowid IN (SELECT rowid FROM books WHERE id = ?)").run(tempBook.id);
+    db.prepare("DELETE FROM books WHERE id = ?").run(tempBook.id);
+  }
+  db.prepare("DELETE FROM authors WHERE name = ?").run(tempAuthor);
+}
+
 /* 收尾：把测试库清掉，免得下次跑基数对不上 */
 deleteBook(db, cp2.id);
 deleteBook(db, cp.id);

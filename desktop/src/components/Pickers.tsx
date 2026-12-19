@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import api from "../api";
 import { categoryTagStyle } from "./CategoryTagDialog";
 
@@ -10,23 +11,70 @@ export interface PickItem {
 }
 
 /** 点开面板，点面板以外的地方收起 */
-function usePopover(auto = false, onDismiss?: () => void) {
+function usePopover(auto = false, onDismiss?: () => void, portal = false) {
   const [open, setOpen] = useState(auto);
+  const [popStyle, setPopStyle] = useState<CSSProperties | undefined>(undefined);
   const box = useRef<HTMLDivElement | null>(null);
+  const pop = useRef<HTMLDivElement | null>(null);
   const dismiss = useRef(onDismiss);
   dismiss.current = onDismiss;
   useEffect(() => {
     if (!open) return;
     const away = (e: MouseEvent) => {
-      if (box.current && !box.current.contains(e.target as Node)) {
-        setOpen(false);
-        dismiss.current?.();
-      }
+      const target = e.target as Node;
+      if (box.current?.contains(target) || pop.current?.contains(target)) return;
+      setOpen(false);
+      dismiss.current?.();
     };
     window.addEventListener("mousedown", away);
     return () => window.removeEventListener("mousedown", away);
   }, [open]);
-  return { open, setOpen, box };
+  useLayoutEffect(() => {
+    if (!open || !portal) {
+      setPopStyle(undefined);
+      return;
+    }
+    const update = () => {
+      const el = box.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const below = Math.max(0, window.innerHeight - rect.bottom - 12);
+      const above = Math.max(0, rect.top - 12);
+      const openUp = below < 220 && above > below;
+      const maxHeight = Math.max(120, Math.min(260, openUp ? above : below));
+      const minWidth = Math.max(160, Math.round(rect.width));
+      const left = Math.max(8, Math.min(rect.left, window.innerWidth - minWidth - 8));
+      setPopStyle(openUp
+        ? { left, bottom: Math.max(8, window.innerHeight - rect.top + 4), top: "auto", minWidth, maxHeight }
+        : { left, top: rect.bottom + 4, minWidth, maxHeight });
+    };
+    update();
+    window.addEventListener("scroll", update, true);
+    window.addEventListener("resize", update);
+    return () => {
+      window.removeEventListener("scroll", update, true);
+      window.removeEventListener("resize", update);
+    };
+  }, [open, portal]);
+  return { open, setOpen, box, pop, popStyle };
+}
+
+function renderPopover(
+  portal: boolean,
+  pop: RefObject<HTMLDivElement>,
+  popStyle: CSSProperties | undefined,
+  content: ReactNode
+) {
+  const node = (
+    <div
+      ref={pop}
+      className={"mp-pop" + (portal ? " mp-pop-portal" : "")}
+      style={portal ? popStyle : undefined}
+    >
+      {content}
+    </div>
+  );
+  return portal ? createPortal(node, document.body) : node;
 }
 
 /* 单选下拉。详情页的媒介、电子书，表格里的单元格都用它，外观与多选保持一套 */
@@ -37,7 +85,8 @@ export function SinglePick({
   placeholder = "未选择",
   title,
   autoOpen = false,
-  onDismiss
+  onDismiss,
+  portal = false
 }: {
   options: string[];
   value: string | null;
@@ -46,16 +95,16 @@ export function SinglePick({
   title?: string;
   autoOpen?: boolean;
   onDismiss?: () => void;
+  portal?: boolean;
 }) {
-  const { open, setOpen, box } = usePopover(autoOpen, onDismiss);
+  const { open, setOpen, box, pop, popStyle } = usePopover(autoOpen, onDismiss, portal);
   return (
     <div className="mp" ref={box}>
       <div className="mp-show" onClick={() => setOpen(!open)} title={title || "点开选择"}>
         {value ? <span className="mp-one">{value}</span> : <span className="dim">{placeholder}</span>}
         <span className="mp-arrow">▾</span>
       </div>
-      {open ? (
-        <div className="mp-pop">
+      {open ? renderPopover(portal, pop, popStyle, <>
           {options.map((o) => (
             <div
               key={o}
@@ -69,8 +118,7 @@ export function SinglePick({
             </div>
           ))}
           {options.length === 0 ? <div className="dim">没有可选项</div> : null}
-        </div>
-      ) : null}
+      </>) : null}
     </div>
   );
 }
@@ -83,14 +131,16 @@ export function CountryPick({
   value,
   onCommit,
   autoOpen = false,
-  onDismiss
+  onDismiss,
+  portal = false
 }: {
   value: string | null;
   onCommit: (v: string) => void;
   autoOpen?: boolean;
   onDismiss?: () => void;
+  portal?: boolean;
 }) {
-  const { open, setOpen, box } = usePopover(autoOpen, onDismiss);
+  const { open, setOpen, box, pop, popStyle } = usePopover(autoOpen, onDismiss, portal);
   const [options, setOptions] = useState<string[]>([]);
   const [draft, setDraft] = useState("");
 
@@ -137,8 +187,7 @@ export function CountryPick({
         {value ? <span className="mp-one">{value}</span> : <span className="dim">未选择</span>}
         <span className="mp-arrow">▾</span>
       </div>
-      {open ? (
-        <div className="mp-pop">
+      {open ? renderPopover(portal, pop, popStyle, <>
           {value ? (
             <div className="mp-o" role="option" aria-selected={false} onClick={() => pick("")}>
               清空
@@ -180,8 +229,7 @@ export function CountryPick({
               添加
             </button>
           </div>
-        </div>
-      ) : null}
+      </>) : null}
     </div>
   );
 }
@@ -195,7 +243,8 @@ export function MultiPick({
   emptyText = "未选择",
   autoOpen = false,
   onDismiss,
-  flat = false
+  flat = false,
+  portal = false
 }: {
   all: PickItem[];
   picked: string[];
@@ -205,8 +254,9 @@ export function MultiPick({
   onDismiss?: () => void;
   /** 列表本身都是可选项，不再按父子分组 */
   flat?: boolean;
+  portal?: boolean;
 }) {
-  const { open, setOpen, box } = usePopover(autoOpen, onDismiss);
+  const { open, setOpen, box, pop, popStyle } = usePopover(autoOpen, onDismiss, portal);
   const roots = all.filter((x) => !x.parentId);
   const kidsOf = (id: number | string) => all.filter((x) => x.parentId === id);
   const toggle = (name: string) => {
@@ -237,8 +287,7 @@ export function MultiPick({
         )}
         <span className="mp-arrow">▾</span>
       </div>
-      {open ? (
-        <div className="mp-pop">
+      {open ? renderPopover(portal, pop, popStyle, <>
           {flat
             ? all.map(item)
             : roots.map((r) => (
@@ -249,8 +298,7 @@ export function MultiPick({
               ))}
           {!flat ? orphan.map(item) : null}
           {all.length === 0 ? <div className="dim">{flat ? "还没有选项" : "还没有分类"}</div> : null}
-        </div>
-      ) : null}
+      </>) : null}
     </div>
   );
 }

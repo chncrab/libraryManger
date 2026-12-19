@@ -33,21 +33,19 @@ interface Props {
   nas?: boolean;
 }
 
-const GRADES: [string, string, string][] = [
-  ["all", "全部", "全部"],
-  ["god", "❤️", "神作"],
-  ["normal", "🤍", "普通"],
-  ["bad", "💣", "扫雷"]
+import { RATING_TIER_LABEL, reviewGradeOf, type RatingTierKey } from "./ratingTiers";
+
+const GRADES: [string, string][] = [
+  ["all", "全部"],
+  ["god", RATING_TIER_LABEL.god],
+  ["good", RATING_TIER_LABEL.good],
+  ["normal", RATING_TIER_LABEL.normal],
+  ["bad", RATING_TIER_LABEL.bad]
 ];
 
-const GRADE_NAME: Record<string, string> = { god: "神作", normal: "普通", bad: "扫雷" };
-const GRADE_ICON: Record<string, string> = { god: "❤️", normal: "🤍", bad: "💣" };
-
-const gradeOf = (row: ReviewRow): string => {
-  if (row.rating != null) return row.rating >= 8 ? "god" : row.rating >= 6 ? "normal" : "bad";
-  if (row.grade === "god") return "god";
-  return ["bad", "mine", "bomb"].includes(row.grade) ? "bad" : "normal";
-};
+const GRADE_NAME: Record<string, string> = RATING_TIER_LABEL;
+const TIER_ORDER: RatingTierKey[] = ["god", "good", "normal", "bad"];
+const gradeOf = (row: ReviewRow): RatingTierKey => reviewGradeOf(row);
 
 const keyOf = (r: ReviewRow) => r.kind + ":" + r.id;
 
@@ -991,7 +989,7 @@ export default function ReviewLib({
               onClick={() => selectKey(keyOf(r))}
               onContextMenu={(e) => openCtx(e, r)}
             >
-              <span className="rvi-g">{GRADE_ICON[gradeOf(r)]}</span>
+              <span className={`rvi-g is-${gradeOf(r)}`}>{GRADE_NAME[gradeOf(r)]}</span>
               <div className="rvi-b">
                 <div className="rvi-t">
                   <span className="rvi-name">{fileNameOf(r)}</span>
@@ -1038,18 +1036,18 @@ export default function ReviewLib({
         ) : cur ? (
           <>
             <div className="rvm-h">
-              <span className="rvm-g">{GRADE_ICON[gradeOf(cur)]}</span>
+              <span className={`rvm-g is-${gradeOf(cur)}`}>{GRADE_NAME[gradeOf(cur)]}</span>
               <h2 title={cur.title}>{fileNameOf(cur)}</h2>
               {!readOnly && cur.rating == null ? (
                 <div className="rvm-gs">
-                  {["god", "normal", "bad"].map((g) => (
+                  {TIER_ORDER.map((g) => (
                     <button
                       key={g}
-                      className={"gbtn" + (gradeOf(cur) === g ? " on" : "")}
+                      className={`gbtn is-${g}` + (gradeOf(cur) === g ? " on" : "")}
                       title={GRADE_NAME[g]}
                       onClick={() => setGradeOf(g)}
                     >
-                      {GRADE_ICON[g]}
+                      {GRADE_NAME[g]}
                     </button>
                   ))}
                 </div>
@@ -1188,7 +1186,7 @@ export default function ReviewLib({
                 const next = e.target.value;
                 void afterSavingEdits(async () => setGrade(next));
               }}>
-                {GRADES.map(([k, icon, name]) => <option key={k} value={k}>{k === "all" ? name : icon + " " + name}</option>)}
+                {GRADES.map(([k, name]) => <option key={k} value={k}>{name}</option>)}
               </select>
             </label>
             <span className="dim" title={dirInfo?.dir}>{dirInfo?.files ?? 0} 个 Markdown 文件</span>

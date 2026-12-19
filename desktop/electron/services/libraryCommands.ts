@@ -17,7 +17,7 @@ import { readTimeline, readStats } from "./readService";
 import { readingFeatureCommands } from "./readingFeatures";
 import { activityCommands } from "./activity";
 import { listFields, createField, updateField, changeFieldType, removeField, restoreField, moveField, addFieldOption, renameFieldOption, removeFieldOption } from "./fieldService";
-import { resetCover } from "./coverService";
+import { resetCover, setDefaultEditionCover } from "./coverService";
 import { getSetting, setSetting } from "./settingsService";
 import { readViews, saveViews, updateViewCategories } from "./viewService";
 import { attachedReview, searchReviewText } from "./libraryReads";
@@ -332,11 +332,20 @@ export function libraryCommands({ D, paths, reviewRuntime, flushReviews, notify,
     "reviews:flush": () => {
       return reviewRuntime.flushAll();
     },
-    "covers:reset": (bookId: string) => {
+    "covers:reset": (bookId: string, editionId?: string) => {
       const lib = paths();
       if (!lib) return { ok: false, msg: "还没有打开书库" };
       try {
-        return resetCover(D(), bookId, lib.coverDir);
+        return resetCover(D(), bookId, lib.coverDir, editionId || undefined);
+      } catch (e) {
+        return err(e);
+      }
+    },
+    "covers:setDefaultEdition": (bookId: string, editionId: string) => {
+      const lib = paths();
+      if (!lib) return { ok: false, msg: "还没有打开书库" };
+      try {
+        return setDefaultEditionCover(D(), bookId, editionId, lib.coverDir);
       } catch (e) {
         return err(e);
       }

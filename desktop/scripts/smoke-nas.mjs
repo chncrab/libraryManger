@@ -803,8 +803,11 @@ try {
   const completion = ".series-completion";
   await until("The preselected series did not show an editable row", () => evaluate(() =>
     !!document.querySelector('.series-completion tbody input[aria-label="书名"]')));
-  assert.ok(await has(completion + " thead", "想读时间"));
-  assert.ok(await has(completion + " thead", "备注"));
+  assert.ok(await has(completion + " thead", "原版 ISBN"));
+  assert.ok(await has(completion + " thead", "现版 ISBN"));
+  assert.equal(await has(completion + " thead", "想读时间"), false);
+  assert.equal(await has(completion + " thead", "备注"), false);
+  assert.equal(await has(completion + " thead", "评分"), false);
   assert.equal(await has(completion + " thead", "作者"), false);
   const dialogBounds = () => evaluate(() => {
     const { x, y, width, height } = document.querySelector(".series-completion").getBoundingClientRect();
@@ -834,13 +837,19 @@ try {
   await until("The AI action did not become available", () => evaluate(() =>
     [...document.querySelectorAll(".series-completion button")].some((button) => button.textContent === "AI 补全" && !button.disabled)));
   await click("AI 补全", completion);
-  await until("AI did not show text while the stream was running", () => evaluate(() =>
-    document.querySelector(".series-completion .book-ai-output summary")?.textContent === "实时输出" &&
-    document.querySelector(".series-completion .book-ai-output pre")?.textContent.includes("合成 AI 补全卷")));
+  await until("AI dialog did not open with live output while the stream was running", () => evaluate(() => {
+    const dlg = document.querySelector(".book-ai-dialog");
+    return !!dlg &&
+      dlg.querySelector('[data-ai-section="output"] h4')?.textContent.includes("AI 实时输出") &&
+      dlg.querySelector(".book-ai-live-pre")?.textContent.includes("合成 AI 补全卷");
+  }));
   await until("AI did not fill the publication date on the hand-edited draft row", () => evaluate(() =>
     document.querySelector('.series-completion input[aria-label="出版日期"]')?.value === "2024-02-01" &&
-    document.querySelector(".series-completion .book-ai-output summary")?.textContent === "最终输出"));
-  assert.equal(await has(".series-completion .book-ai-output pre", "内部推理不显示"), false);
+    document.querySelector('.book-ai-dialog [data-ai-section="output"] h4')?.textContent.includes("AI 最终输出") &&
+    !!document.querySelector('.book-ai-dialog [data-ai-section="results"]')));
+  assert.equal(await has(".book-ai-dialog .book-ai-live-pre", "内部推理不显示"), false);
+  await click("完成并回到草稿", ".book-ai-dialog");
+  await until("Book AI dialog did not close", () => evaluate(() => !document.querySelector(".book-ai-dialog")));
   assert.equal(await evaluate(() => document.querySelector('.series-completion input[aria-label="书名"]').value), "保留手填卷名");
   assert.equal(await evaluate(() => document.querySelectorAll(".series-completion tbody tr").length), 1);
   await click("确定添加 1 卷", completion);

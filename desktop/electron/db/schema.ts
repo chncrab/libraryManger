@@ -489,5 +489,40 @@ export const MIGRATIONS: Migration[] = [
       updated_at     TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_book_editions_book ON book_editions(book_id, ord);
-  ` }
+  ` },
+  { version: 25, name: "edition_covers_and_douban_subject", sql: `
+    ALTER TABLE book_editions ADD COLUMN cover_file TEXT NOT NULL DEFAULT '';
+    ALTER TABLE book_editions ADD COLUMN douban_subject TEXT NOT NULL DEFAULT '';
+    ALTER TABLE books ADD COLUMN default_edition_id TEXT NOT NULL DEFAULT '';
+    UPDATE book_editions
+       SET cover_file = (
+         SELECT b.cover_file FROM books b WHERE b.id = book_editions.book_id
+       )
+     WHERE TRIM(COALESCE(cover_file, '')) = ''
+       AND EXISTS (
+         SELECT 1 FROM books b
+          WHERE b.id = book_editions.book_id
+            AND TRIM(COALESCE(b.cover_file, '')) <> ''
+       )
+       AND (
+         SELECT COUNT(*) FROM book_editions e2 WHERE e2.book_id = book_editions.book_id
+       ) = 1;
+    UPDATE books
+       SET default_edition_id = COALESCE((
+         SELECT e.id FROM book_editions e WHERE e.book_id = books.id LIMIT 1
+       ), '')
+     WHERE TRIM(COALESCE(cover_file, '')) <> ''
+       AND (
+         SELECT COUNT(*) FROM book_editions e2
+          WHERE e2.book_id = books.id AND e2.cover_file = books.cover_file
+       ) = 1;
+  ` },
+  { version: 26, name: "author_original_name", sql: `
+    ALTER TABLE authors ADD COLUMN original_name TEXT NOT NULL DEFAULT '';
+    UPDATE fields SET ord = ord + 1
+     WHERE ord > (SELECT ord FROM fields WHERE key = 'authors');
+    INSERT OR IGNORE INTO fields (key, label, type, builtin, col, patch_key, width, ord, in_table, searchable, filterable)
+    SELECT 'authorOriginals', '作者原名', 'text', 2, '', 'authorOriginals', 140, ord + 1, 1, 1, 0
+      FROM fields WHERE key = 'authors';
+  `, after: (db) => rebuildAllFts(db) }
 ];

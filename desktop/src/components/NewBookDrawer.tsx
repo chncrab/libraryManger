@@ -14,6 +14,7 @@ import {
   defaultSectionOrder,
   DetailTitle,
   editableFieldGroups,
+  isFoldedAuthorOriginal,
   type DetailLayout
 } from "./DetailPanel";
 import { draftValuesOf, FieldEditor, patchOf } from "./FieldRenderer";
@@ -85,6 +86,7 @@ function previewRow(draft: DraftBookInput): BookRow {
     cover: draft.coverFile || "",
     coverV: "",
     authors: draft.authors || [],
+    authorOriginals: draft.authorOriginals || [],
     categories: draft.categories || [],
     states: draft.states || [],
     reviewGrade: null,
@@ -435,6 +437,10 @@ export default function NewBookDrawer({
       if (!field) return !draft.seriesOriginal;
       if (field.type === "switch") return false;
       if (field.patchKey === "wishDay" || field.patchKey === "readStart" || field.patchKey === "readDate") return false;
+      if (field.patchKey === "authorOriginals" &&
+          isFoldedAuthorOriginal(draft.country || "", draft.authors || [], draft.authorOriginals || [])) {
+        return true;
+      }
       return !draftValuesOf(field, draft).some(Boolean);
     };
     const hidden = list.filter((key) => isEmpty(key) && key !== editingKey);
@@ -703,7 +709,7 @@ export default function NewBookDrawer({
           const t = event.target instanceof HTMLElement ? event.target : null;
           if (t && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.closest("dialog[open]"))) return;
           if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing) return;
-          if (document.querySelector(".ctx, dialog[open], .book-ai-dialog")) return;
+          if (document.querySelector(".ctx, dialog[open], .book-ai-dialog, .aiwb-mask")) return;
           event.preventDefault();
           event.stopPropagation();
           cancel();
@@ -770,6 +776,7 @@ export default function NewBookDrawer({
                   <BookAiDraft
                     draft={draft}
                     current={() => current.current}
+                    fields={fields}
                     cats={cats}
                     canCreateCategory={canCreateCategory}
                     change={change}

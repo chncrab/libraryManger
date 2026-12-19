@@ -3,12 +3,14 @@ import type { DB } from "../db";
 import { normalizeIsbn } from "../../shared/isbnCore";
 import {
   isbnSourceUrl,
+  normalizeDoubanSubject,
   type BookEdition,
   type EditionIsbn,
   type EditionIsbnItem,
   type IsbnEvidence,
   type IsbnMatch
 } from "../../shared/isbn";
+import { cleanupCoverFileIfUnused } from "./coverService";
 
 export const ISBN_COLUMNS = {
   firstEditionIsbn: "first_edition_isbn",
@@ -63,6 +65,11 @@ export function validateBookEditions(value: unknown): BookEdition[] {
     const publisher = cleanText(raw.publisher, 200);
     const boxSet = cleanText(raw.boxSet, 200);
     const shelfLocation = cleanText(raw.shelfLocation, 120);
+    const rawSubject = cleanText(raw.doubanSubject, 300);
+    const doubanSubject = normalizeDoubanSubject(rawSubject);
+    if (doubanSubject === null) {
+      throw new IsbnValidationError("豆瓣 Subject 编号格式无效，请填写纯数字或豆瓣条目链接");
+    }
     const evidence = sanitizeEvidence(raw.evidence);
 
     if (raw.isbns !== undefined && (!Array.isArray(raw.isbns) || raw.isbns.length > 20)) {
@@ -96,6 +103,7 @@ export function validateBookEditions(value: unknown): BookEdition[] {
       isbns,
       boxSet,
       shelfLocation,
+      doubanSubject,
       ...(evidence ? { evidence } : {})
     };
   });
@@ -126,7 +134,8 @@ export function loadBookEditions(db: DB, bookIds: string[]): Record<string, Book
     const chunk = bookIds.slice(i, i + 400);
     const marks = chunk.map(() => "?").join(",");
     const rows = db.prepare(
-      `SELECT id, book_id, name, publish_date, publisher, part_count, isbns_json, box_set, shelf_location, source_json
+      `SELECT id, book_id, name, publish_date, publisher, part_count, isbns_json, box_set, shelf_location,
+              cover_file, douban_subject, source_json
        FROM book_editions WHERE book_id IN (${marks}) ORDER BY book_id, ord, created_at, id`
     ).all(...chunk) as {
       id: string;
@@ -138,6 +147,8 @@ export function loadBookEditions(db: DB, bookIds: string[]): Record<string, Book
       isbns_json: string;
       box_set: string;
       shelf_location: string;
+      cover_file: string;
+      douban_subject: string;
       source_json: string;
     }[];
     for (const r of rows) {
@@ -155,6 +166,8 @@ export function loadBookEditions(db: DB, bookIds: string[]): Record<string, Book
         isbns: parseEditionIsbns(r.isbns_json, r.part_count),
         boxSet: r.box_set || "",
         shelfLocation: r.shelf_location || "",
+        doubanSubject: r.douban_subject || "",
+        cover: r.cover_file || "",
         ...(evidence ? { evidence } : {})
       };
       (out[r.book_id] ??= []).push(edition);
@@ -163,37 +176,80 @@ export function loadBookEditions(db: DB, bookIds: string[]): Record<string, Book
   return out;
 }
 
-export function saveBookEditions(db: DB, bookId: string, editions: BookEdition[]): void {
+export function saveBookEditions(db: DB, bookId: string, editions: BookEdition[], coversDir = ""): void {
   const at = new Date().toISOString();
+  const prevRows = db
+    .prepare("SELECT id, cover_file FROM book_editions WHERE book_id = ?")
+    .all(bookId) as { id: string; cover_file: string }[];
+  const existingCovers = new Map(prevRows.map((row) => [String(row.id), String(row.cover_file || "")]));
+  const bookRow = db
+    .prepare("SELECT cover_file, default_edition_id FROM books WHERE id = ?")
+    .get(bookId) as { cover_file?: string; default_edition_id?: string } | undefined;
+
   db.prepare("DELETE FROM book_editions WHERE book_id = ?").run(bookId);
-  if (!editions.length) return;
-  const ins = db.prepare(
-    `INSERT INTO book_editions (
-       id, book_id, ord, name, publish_date, publisher, part_count, isbns_json,
-       box_set, shelf_location, source_json, created_at, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  );
-  const usedIds = new Set<string>();
-  editions.forEach((ed, ord) => {
-    let id = ed.id && ed.id.trim() ? ed.id.trim() : randomUUID();
-    if (usedIds.has(id)) id = randomUUID();
-    usedIds.add(id);
-    ins.run(
-      id,
-      bookId,
-      ord,
-      ed.name,
-      ed.publishDate,
-      ed.publisher,
-      ed.partCount,
-      JSON.stringify(ed.isbns),
-      ed.boxSet,
-      ed.shelfLocation,
-      ed.evidence ? JSON.stringify(ed.evidence) : "",
-      at,
-      at
+
+  const inserted: { id: string; coverFile: string }[] = [];
+  if (editions.length) {
+    const ins = db.prepare(
+      `INSERT INTO book_editions (
+         id, book_id, ord, name, publish_date, publisher, part_count, isbns_json,
+         box_set, shelf_location, cover_file, douban_subject, source_json, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
-  });
+    const usedIds = new Set<string>();
+    const bindExistingBookCover =
+      editions.length === 1 &&
+      existingCovers.size === 0 &&
+      Boolean(String(bookRow?.cover_file || "").trim()) &&
+      !String(bookRow?.default_edition_id || "").trim();
+
+    editions.forEach((ed, ord) => {
+      let id = ed.id && ed.id.trim() ? ed.id.trim() : randomUUID();
+      if (usedIds.has(id)) id = randomUUID();
+      usedIds.add(id);
+      const coverFile = existingCovers.get(id) || (bindExistingBookCover ? String(bookRow?.cover_file || "") : "");
+      ins.run(
+        id,
+        bookId,
+        ord,
+        ed.name,
+        ed.publishDate,
+        ed.publisher,
+        ed.partCount,
+        JSON.stringify(ed.isbns),
+        ed.boxSet,
+        ed.shelfLocation,
+        coverFile,
+        ed.doubanSubject || "",
+        ed.evidence ? JSON.stringify(ed.evidence) : "",
+        at,
+        at
+      );
+      inserted.push({ id, coverFile });
+    });
+
+    if (bindExistingBookCover && inserted[0]) {
+      db.prepare("UPDATE books SET default_edition_id = ?, updated_at = ? WHERE id = ?").run(inserted[0].id, at, bookId);
+    }
+  }
+
+  const prevDefault = String(bookRow?.default_edition_id || "");
+  if (prevDefault && !inserted.some((item) => item.id === prevDefault)) {
+    const fallback = inserted.find((item) => Boolean(item.coverFile));
+    if (fallback) {
+      db.prepare("UPDATE books SET default_edition_id = ?, cover_file = ?, cover_revision = lower(hex(randomblob(12))), updated_at = ? WHERE id = ?")
+        .run(fallback.id, fallback.coverFile, at, bookId);
+    } else {
+      db.prepare("UPDATE books SET default_edition_id = '', updated_at = ? WHERE id = ?").run(at, bookId);
+    }
+  }
+
+  if (coversDir) {
+    const keptFiles = new Set(inserted.map((item) => item.coverFile).filter(Boolean));
+    for (const file of existingCovers.values()) {
+      if (file && !keptFiles.has(file)) cleanupCoverFileIfUnused(db, file, coversDir);
+    }
+  }
 }
 
 export function storedEditionIsbn(isbn: string | null, source: string | null): EditionIsbn | null {

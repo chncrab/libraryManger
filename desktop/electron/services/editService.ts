@@ -172,7 +172,7 @@ export function updateBook(db: DB, id: string, p: BookPatch, coversDir = ""): Bo
       saveReadingWish(db, "local", id, null);
     } else if (p.wishDay !== undefined) saveReadingWish(db, "local", id, p.wishDay);
     if (validatedEditions !== undefined) {
-      saveBookEditions(db, id, validatedEditions);
+      saveBookEditions(db, id, validatedEditions, coversDir);
       if (!sets.length) put("updated_at", now());
     }
     if (sets.length) {
@@ -184,6 +184,48 @@ export function updateBook(db: DB, id: string, p: BookPatch, coversDir = ""): Bo
       db.prepare("DELETE FROM book_authors WHERE book_id = ?").run(id);
       const ins = db.prepare("INSERT OR IGNORE INTO book_authors (book_id, author_id, role, ord) VALUES (?, ?, '著', ?)");
       names.forEach((n, i) => ins.run(id, findOrCreateAuthor(db, n), i));
+    }
+    const changedAuthorIds: number[] = [];
+    if (p.authorOriginals !== undefined) {
+      const bookAuthors = db
+        .prepare(
+          `SELECT ba.author_id AS authorId, a.original_name AS originalName
+             FROM book_authors ba JOIN authors a ON a.id = ba.author_id
+            WHERE ba.book_id = ?
+            ORDER BY ba.ord, ba.author_id`
+        )
+        .all(id) as { authorId: number; originalName: string }[];
+      const nextOriginals = p.authorOriginals.map((s) => String(s ?? "").trim());
+      const updAuthor = db.prepare("UPDATE authors SET original_name = ? WHERE id = ?");
+      if (nextOriginals.length === 0) {
+        if (p.authors === undefined) {
+          for (const row of bookAuthors) {
+            if (String(row.originalName || "") !== "") {
+              updAuthor.run("", row.authorId);
+              changedAuthorIds.push(row.authorId);
+            }
+          }
+        }
+      } else {
+        for (let i = 0; i < bookAuthors.length; i++) {
+          const row = bookAuthors[i];
+          const curOrig = String(row.originalName || "");
+          if (i < nextOriginals.length) {
+            const next = nextOriginals[i];
+            if (p.authors !== undefined && !next) continue;
+            if (next !== curOrig) {
+              updAuthor.run(next, row.authorId);
+              changedAuthorIds.push(row.authorId);
+            }
+          } else if (p.authors === undefined && curOrig !== "") {
+            updAuthor.run("", row.authorId);
+            changedAuthorIds.push(row.authorId);
+          }
+        }
+      }
+      if (changedAuthorIds.length && !sets.length) {
+        db.prepare("UPDATE books SET updated_at = ? WHERE id = ?").run(now(), id);
+      }
     }
     if (p.categories) {
       const previous = db.prepare(`SELECT c.name FROM book_categories bc
@@ -245,6 +287,18 @@ export function updateBook(db: DB, id: string, p: BookPatch, coversDir = ""): Bo
     /* 自定义字段走值表，传了哪个键就整组重写哪个 */
     if (p.custom) setCustom(db, id, p.custom);
     rebuildFts(db, id);
+    if (changedAuthorIds.length) {
+      const seenBooks = new Set<string>([id]);
+      const findBooks = db.prepare("SELECT DISTINCT book_id FROM book_authors WHERE author_id = ? AND book_id <> ?");
+      for (const authorId of changedAuthorIds) {
+        const rows = findBooks.pluck().all(authorId, id) as string[];
+        for (const otherBookId of rows) {
+          if (seenBooks.has(otherBookId)) continue;
+          seenBooks.add(otherBookId);
+          rebuildFts(db, otherBookId);
+        }
+      }
+    }
   });
   run();
   if (renameCover) renameCoverFor(db, id, coversDir);
@@ -310,29 +364,37 @@ export function copyBook(db: DB, id: string, coversDir = "",
     db.prepare(
       `INSERT INTO books (id, title, subtitle, original_title, original_subtitle, media_type, series_id, series_index,
          series_original_override, country, is_mystery, publish_date, publish_year, first_edition_publisher, is_read, is_reading, read_start, read_date,
-         rating, ebook_state, note, cover_file, source, created_at, updated_at, first_edition_isbn, first_edition_isbn_source,
+         rating, ebook_state, note, cover_file, default_edition_id, source, created_at, updated_at, first_edition_isbn, first_edition_isbn_source,
          current_edition_isbn, current_edition_isbn_source)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       nid, nameCopy(db, src.title), src.subtitle, src.original_title, src.original_subtitle, src.media_type,
       src.series_id, src.series_index, src.series_original_override, src.country, src.is_mystery, src.publish_date, src.publish_year,
       src.first_edition_publisher || "",
-      src.is_read, src.is_reading, src.read_start, src.read_date, src.rating, src.ebook_state, src.note, src.cover_file,
+      src.is_read, src.is_reading, src.read_start, src.read_date, src.rating, src.ebook_state, src.note, src.cover_file, "",
       "local", now(), now(), src.first_edition_isbn, src.first_edition_isbn_source, src.current_edition_isbn, src.current_edition_isbn_source
     );
     const srcEditions = db.prepare(
-      `SELECT ord, name, publish_date, publisher, part_count, isbns_json, box_set, shelf_location, source_json
+      `SELECT id, ord, name, publish_date, publisher, part_count, isbns_json, box_set, shelf_location, cover_file, douban_subject, source_json
        FROM book_editions WHERE book_id = ? ORDER BY ord, created_at, id`
     ).all(id) as any[];
     if (srcEditions.length) {
       const insEd = db.prepare(
         `INSERT INTO book_editions (
-           id, book_id, ord, name, publish_date, publisher, part_count, isbns_json, box_set, shelf_location, source_json, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+           id, book_id, ord, name, publish_date, publisher, part_count, isbns_json, box_set, shelf_location, cover_file, douban_subject, source_json, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
       const copyAt = now();
+      let copiedDefaultEditionId = "";
       for (const ed of srcEditions) {
-        insEd.run(randomUUID(), nid, ed.ord, ed.name, ed.publish_date, ed.publisher, ed.part_count, ed.isbns_json, ed.box_set, ed.shelf_location, ed.source_json, copyAt, copyAt);
+        const newEdId = randomUUID();
+        if (src.default_edition_id && String(ed.id) === String(src.default_edition_id)) {
+          copiedDefaultEditionId = newEdId;
+        }
+        insEd.run(newEdId, nid, ed.ord, ed.name, ed.publish_date, ed.publisher, ed.part_count, ed.isbns_json, ed.box_set, ed.shelf_location, ed.cover_file || "", ed.douban_subject || "", ed.source_json, copyAt, copyAt);
+      }
+      if (copiedDefaultEditionId) {
+        db.prepare("UPDATE books SET default_edition_id = ? WHERE id = ?").run(copiedDefaultEditionId, nid);
       }
     }
     db.prepare("INSERT OR IGNORE INTO book_authors (book_id, author_id, role, ord) SELECT ?, author_id, role, ord FROM book_authors WHERE book_id = ?").run(nid, id);
@@ -367,14 +429,14 @@ export function newBookOptions(db: DB): NewBookOptions {
   const series = db
     .prepare("SELECT id, name, zh_name, media_type FROM series ORDER BY media_type, name")
     .all() as any[];
-  const authors = db.prepare("SELECT id, name FROM authors ORDER BY name").all() as any[];
+  const authors = db.prepare("SELECT id, name, original_name FROM authors ORDER BY name").all() as any[];
   return {
     series: series.map((s) => ({
       id: s.id,
       name: seriesDisplay(s.zh_name, s.name),
       mediaType: s.media_type
     })),
-    authors: authors.map((a) => ({ id: a.id, name: a.name }))
+    authors: authors.map((a) => ({ id: a.id, name: a.name, originalName: String(a.original_name || "") }))
   };
 }
 
@@ -488,8 +550,14 @@ function completeSeries(db: DB, { seriesId, volumes }: NewBookInput): NewBookRes
         title, seriesIndex, seriesId, mediaType: series.media_type,
         originalTitle: clean(volume.originalTitle), subtitle: clean(volume.subtitle),
         originalSubtitle: clean(volume.originalSubtitle), publishDate: clean(volume.publishDate, 10),
+        ...(volume.firstEditionPublisher !== undefined ? { firstEditionPublisher: clean(volume.firstEditionPublisher, 200) } : {}),
+        ...(volume.firstEditionIsbn !== undefined ? { firstEditionIsbn: volume.firstEditionIsbn } : {}),
+        ...(volume.editions !== undefined ? { editions: volume.editions } : {}),
         country: clean(volume.country) || inherited?.country || "", authors: Array.isArray(volume.authors) && volume.authors.length
           ? volume.authors.slice(0, 8).map((value) => clean(value)).filter(Boolean) : authors,
+        ...(Array.isArray(volume.authorOriginals) && volume.authorOriginals.length
+          ? { authorOriginals: volume.authorOriginals.slice(0, 8).map((value) => clean(value)).filter(Boolean) }
+          : {}),
         note: clean(volume.note, 20_000),
         categories: Array.isArray(volume.categories) ? volume.categories.map((value) => clean(value)).filter(Boolean) : undefined,
         states: Array.isArray(volume.states) ? volume.states.filter((value) => STATE_VALUES.includes(value)) : undefined,
@@ -524,6 +592,10 @@ function completeSeries(db: DB, { seriesId, volumes }: NewBookInput): NewBookRes
 export function createDraftBook(db: DB, input: DraftBookInput): { ok: boolean; book?: BookRow; msg?: string } {
   const p = input || ({} as DraftBookInput);
   const patch: BookPatch = { ...p };
+
+  if (Array.isArray(patch.authorOriginals) && patch.authorOriginals.every((s) => !String(s || "").trim())) {
+    delete patch.authorOriginals;
+  }
 
   let seriesId: number | null = null;
   let mediaType = p.mediaType || "小说";

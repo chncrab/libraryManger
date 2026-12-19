@@ -1,5 +1,5 @@
 import type { BookAiSettings, BookAiToolEvent } from "../../shared/bookAi";
-import { MIN_INTERVAL_SECONDS } from "../../shared/intervalSeconds";
+import { DEFAULT_INTERVAL_SECONDS } from "../../shared/intervalSeconds";
 import { readSmallJson, readSmallText, retryAfterTime } from "../httpJson";
 import { evidenceUrl, object, smallText } from "./bookAiResult";
 import type { ChatTool } from "./chatToolLoop";
@@ -12,8 +12,8 @@ type Fetcher = typeof fetch;
 const LANGS = ["ja", "zh", "en"] as const;
 type Language = typeof LANGS[number];
 const TWELVE_HOURS = 12 * 60 * 60_000;
-const DOUBAN_COOLDOWN = 15 * 60_000;
-export const BOOK_AI_DOUBAN_GAP = MIN_INTERVAL_SECONDS * 1000;
+const DOUBAN_COOLDOWN = 5 * 60_000;
+export const BOOK_AI_DOUBAN_GAP = DEFAULT_INTERVAL_SECONDS * 1000;
 const QUERY = { type: "string", maxLength: 250 };
 const LANGUAGE = { type: "string", enum: LANGS };
 const DOUBAN_HEADERS = {
@@ -70,12 +70,14 @@ export function providerUrl(value: string): URL {
 }
 
 export function lookupTools(settings: Pick<BookAiSettings, "wiki" | "douban" | "doubanIntervalSeconds" | "tools">, fetcher: Fetcher = fetch,
-  options?: { gate?: RequestGate; onTool?: (event: Omit<BookAiToolEvent, "type">) => void }) {
+  options?: { gate?: RequestGate; maxDoubanCalls?: number; maxToolRuns?: number; onTool?: (event: Omit<BookAiToolEvent, "type">) => void }) {
   const links = new Set<string>();
   const evidence = new Map<string, Evidence>();
   const completed = new Map<string, Promise<Reply>>();
   const wikiPages = new Map<string, Evidence>();
-  let didDouban = false;
+  let doubanCalls = 0;
+  const maxDoubanCalls = options?.maxDoubanCalls ?? 4;
+  const maxToolRuns = options?.maxToolRuns ?? 10;
   let didReadWiki = 0;
   let toolRuns = 0;
 
@@ -90,7 +92,7 @@ export function lookupTools(settings: Pick<BookAiSettings, "wiki" | "douban" | "
         const key = JSON.stringify([name, ...Object.keys(properties).map((field) => args[field])]);
         let pending = completed.get(key);
         if (!pending) {
-          if (toolRuns >= 7) return { error: "本次检索次数已用完" };
+          if (toolRuns >= maxToolRuns) return { error: "本次检索次数已用完" };
           toolRuns++;
           options?.onTool?.({ phase: "call", name, args: JSON.stringify(args) });
           pending = run(args, signal).then((reply) => {
@@ -171,10 +173,10 @@ export function lookupTools(settings: Pick<BookAiSettings, "wiki" | "douban" | "
   }, async (args, signal) => {
     const isbn = normIsbn(smallText(args.isbn, 60));
     if (!isbn) return { error: "请提供有效的 10 位或 13 位 ISBN" };
-    if (didDouban) return { error: "本次豆瓣 ISBN 查询次数已用完" };
-    didDouban = true;
     const saved = recentDouban.get(isbn);
     if (saved && Date.now() - saved.at < TWELVE_HOURS) return saved.output;
+    if (doubanCalls >= maxDoubanCalls) return { error: "本次豆瓣 ISBN 查询次数已用完" };
+    doubanCalls++;
     const gate = options?.gate ?? doubanGate;
     const fetchDoubanPage = async (url: string, now: number) => {
       const response = await fetcher(url, {
@@ -245,6 +247,7 @@ export function lookupTools(settings: Pick<BookAiSettings, "wiki" | "douban" | "
         title: subject.title || `ISBN ${isbn}`,
         text: smallText(JSON.stringify({
           isbn,
+          ...(subjectId ? { doubanSubject: subjectId } : {}),
           title: subject.title,
           authors: subject.authors,
           publisher: subject.publisher,
@@ -284,18 +287,30 @@ export function lookupTools(settings: Pick<BookAiSettings, "wiki" | "douban" | "
     tools,
     links,
     evidence,
-    async fallback(query: string, signal: AbortSignal, fallbackOptions?: { editionIsbn?: string }) {
-      options?.onTool?.({ phase: "fallback", name: "fallback_search", args: query || fallbackOptions?.editionIsbn || "", summary: "转为客户端自动检索" });
+    async fallback(query: string, signal: AbortSignal, fallbackOptions?: { editionIsbn?: string; editionIsbns?: string[] }) {
+      const editionIsbns = [...new Set([
+        fallbackOptions?.editionIsbn,
+        ...(fallbackOptions?.editionIsbns ?? [])
+      ].map((raw) => normIsbn(raw || "")).filter((v): v is string => Boolean(v)))];
+      options?.onTool?.({
+        phase: "fallback",
+        name: "fallback_search",
+        args: query || editionIsbns[0] || "",
+        summary: "转为客户端自动检索"
+      });
       const jobs: Promise<unknown>[] = [];
       if (query) {
         if (settings.wiki) jobs.push(...LANGS.map((lang) => searchWiki.run({ query, lang }, signal)));
         jobs.push(...custom.map((entry) => entry.run({ query }, signal)));
       }
-      const isbn = normIsbn(fallbackOptions?.editionIsbn || "");
-      if (settings.douban && isbn) {
-        jobs.push(doubanIsbn.run({ isbn }, signal).catch(() => []));
+      const results = (await Promise.allSettled(jobs)).flatMap((r) => r.status === "fulfilled" && Array.isArray(r.value) ? r.value : []);
+      if (settings.douban && editionIsbns.length) {
+        for (const isbn of editionIsbns.slice(0, maxDoubanCalls)) {
+          const reply = await doubanIsbn.run({ isbn }, signal).catch(() => []);
+          if (Array.isArray(reply)) results.push(...reply);
+        }
       }
-      return (await Promise.allSettled(jobs)).flatMap((r) => r.status === "fulfilled" && Array.isArray(r.value) ? r.value : []);
+      return results;
     }
   };
 }

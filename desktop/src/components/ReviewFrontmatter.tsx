@@ -11,7 +11,7 @@ interface Props {
 }
 
 const TEMPLATES = ["作者", "书籍", "系列", "阅读时间", "评分", "分类", "书评等级", "tags"];
-const REVIEW_GRADES = { god: "神作", normal: "普通", bad: "扫雷" };
+const REVIEW_GRADES = { god: "神作", good: "佳作", normal: "良作", bad: "烂作" };
 
 const isMulti = (f: ReviewFrontmatterField) =>
   f.key.toLowerCase() === "tags" || f.value.includes("\n");

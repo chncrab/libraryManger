@@ -78,14 +78,16 @@ export function SortAdd({
   sorts,
   onChange,
   sortables,
-  defaultDir
-}: SortBarProps & { defaultDir?: (key: string) => 1 | -1 }) {
+  defaultDir,
+  iconOnly
+}: SortBarProps & { defaultDir?: (key: string) => 1 | -1; iconOnly?: boolean }) {
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
   const btn = useRef<HTMLButtonElement>(null);
 
   const dirOf: (key: string) => 1 | -1 =
     defaultDir || ((key: string) => (key === "rating" || key === "read" || key === "year" ? -1 : 1));
+  const labelOf = (key: string) => sortables.find((s) => s.key === key)?.label || key;
 
   const toggle = () => {
     if (open) {
@@ -94,11 +96,11 @@ export function SortAdd({
     }
     const r = btn.current?.getBoundingClientRect();
     if (r) {
-      const width = 180;
-      const height = 220;
-      const left = Math.max(8, Math.min(r.left, window.innerWidth - width - 8));
-      let top = r.bottom + 4;
-      if (top + height > window.innerHeight - 8) top = Math.max(8, r.top - height - 4);
+      const width = iconOnly ? 210 : 180;
+      const height = 260;
+      const left = Math.max(8, Math.min(iconOnly ? r.right - width : r.left, window.innerWidth - width - 8));
+      let top = r.bottom + 6;
+      if (top + height > window.innerHeight - 8) top = Math.max(8, r.top - height - 6);
       setPos({ left, top });
     }
     setOpen(true);
@@ -107,14 +109,33 @@ export function SortAdd({
   const add = (key: string) => {
     if (sorts.some((s) => s.key === key)) return;
     onChange([...sorts, { key, dir: dirOf(key) }]);
-    setOpen(false);
+    if (!iconOnly) setOpen(false);
   };
+
+  const rest = sortables.filter((s) => !sorts.some((x) => x.key === s.key));
 
   return (
     <div className="sort-add">
-      <button ref={btn} className="mini" onClick={toggle} title="再加一个排序条件">
-        ＋排序
-      </button>
+      {iconOnly ? (
+        <button
+          ref={btn}
+          type="button"
+          className={"pill-icon-btn" + (sorts.length ? " active" : "") + (open ? " open" : "")}
+          onClick={toggle}
+          aria-label="排序"
+          aria-expanded={open}
+          data-tip="排序"
+        >
+          <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+            <path d="M4 7h10M4 12h7M4 17h4M17 5v14M17 19l-3-3M17 19l3-3" />
+          </svg>
+          {sorts.length > 1 ? <span className="pill-dot" aria-hidden="true" /> : null}
+        </button>
+      ) : (
+        <button ref={btn} className="mini" onClick={toggle} title="再加一个排序条件">
+          ＋排序
+        </button>
+      )}
       {open ? (
         <>
           <div className="sort-mask" onClick={() => setOpen(false)} />
@@ -125,19 +146,48 @@ export function SortAdd({
               left: pos ? pos.left : 8,
               top: pos ? pos.top : 8,
               right: "auto",
+              minWidth: iconOnly ? 200 : undefined,
               maxWidth: "calc(100vw - 16px)",
-              maxHeight: "50vh",
+              maxHeight: "55vh",
               overflowY: "auto"
             }}
           >
-            {sortables
-              .filter((s) => !sorts.some((x) => x.key === s.key))
-              .map((s) => (
-                <div key={s.key} className="sort-item" onClick={() => add(s.key)}>
-                  {s.label}
-                </div>
-              ))}
-            {sortables.every((s) => sorts.some((x) => x.key === s.key)) ? <div className="dim">都加上了</div> : null}
+            {iconOnly ? (
+              <>
+                <div className="sort-sec-label">当前排序（点方向切换）</div>
+                {sorts.length ? sorts.map((s) => (
+                  <div key={s.key} className="sort-cur-row">
+                    <span>{labelOf(s.key)}</span>
+                    <span className="sort-cur-actions">
+                      <button
+                        type="button"
+                        className="sort-mini-btn"
+                        onClick={() => onChange(sorts.map((x) => (x.key === s.key ? { ...x, dir: x.dir === 1 ? -1 : 1 } : x)))}
+                      >
+                        {s.dir === 1 ? "↑ 升序" : "↓ 降序"}
+                      </button>
+                      <button
+                        type="button"
+                        className="sort-mini-btn"
+                        aria-label={"移除排序 " + labelOf(s.key)}
+                        onClick={() => onChange(sorts.filter((x) => x.key !== s.key))}
+                      >
+                        ×
+                      </button>
+                    </span>
+                  </div>
+                )) : <div className="dim sort-empty">暂无排序</div>}
+                <div className="sort-sep" />
+                <div className="sort-sec-label">添加排序</div>
+              </>
+            ) : null}
+            {rest.map((s) => (
+              <div key={s.key} className="sort-item" onClick={() => add(s.key)}>
+                <span>{s.label}</span>
+                {iconOnly ? <span className="dim">{dirOf(s.key) === 1 ? "↑" : "↓"}</span> : null}
+              </div>
+            ))}
+            {rest.length === 0 ? <div className="dim">都加上了</div> : null}
           </div>
         </>
       ) : null}

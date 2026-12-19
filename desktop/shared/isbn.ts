@@ -29,7 +29,25 @@ export interface BookEdition {
   isbns: EditionIsbnItem[];
   boxSet: string;
   shelfLocation: string;
+  doubanSubject?: string;
+  cover?: string;
   evidence?: IsbnEvidence;
+}
+
+export function normalizeDoubanSubject(raw: string): string | null {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  if (/^\d{1,15}$/.test(s)) return s;
+  const byUrl = s.match(/(?:https?:\/\/)?(?:book|m)\.douban\.com\/subject\/(\d{1,15})/i);
+  if (byUrl) return byUrl[1];
+  const byPrefix = s.match(/^(?:subject|douban)\s*[:：]\s*(\d{1,15})$/i);
+  if (byPrefix) return byPrefix[1];
+  return null;
+}
+
+export function doubanSubjectUrl(subjectId: string | undefined): string {
+  const normalized = normalizeDoubanSubject(subjectId || "");
+  return normalized ? `https://book.douban.com/subject/${normalized}/` : "";
 }
 
 export interface IsbnQuery {

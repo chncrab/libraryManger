@@ -6,6 +6,7 @@ export const desktopPreferenceFormats = {
   lightPreset: "text",
   buttonStyle: "text",
   tagScheme: "text",
+  ratingScheme: "text",
   reduceMotion: "text",
   catalogAppearance: "jsonObject",
   confirmBookDelete: "text",

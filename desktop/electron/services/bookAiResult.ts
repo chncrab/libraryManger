@@ -2,6 +2,7 @@ import {
   BOOK_AI_GROUPS, BOOK_AI_TEXT_FIELDS,
   type BookAiCandidate, type BookAiCategory, type BookAiEdition, type BookAiSource
 } from "../../shared/bookAi";
+import { normalizeDoubanSubject } from "../../shared/isbn";
 import { normalizeIsbn } from "../../shared/isbnCore";
 import { normalizePublicationDate } from "../../shared/publicationDate";
 
@@ -33,7 +34,7 @@ export function bookAiCategories(value: unknown): BookAiCategory[] {
 }
 
 const SOURCE_FIELDS = new Set<string>([
-  "title", "authors", ...BOOK_AI_TEXT_FIELDS, "seriesIndex", "firstEditionIsbn", "edition", "categories"
+  "title", "authors", "authorOriginals", ...BOOK_AI_TEXT_FIELDS, "seriesIndex", "firstEditionIsbn", "edition", "categories"
 ]);
 
 export class BookAiFormatError extends Error {}
@@ -63,7 +64,13 @@ export function parseBookAiReply(content: string, links: ReadonlySet<string>, se
     if (series && !known.has("title")) return [];
     const authors = known.has("authors") && Array.isArray(entry.authors)
       ? [...new Set(entry.authors.slice(0, 8).map((name) => smallText(name)).filter(Boolean))] : [];
-    const candidate: BookAiCandidate = { title, authors, categories: [], sources, note: smallText(entry.note, 500) || undefined };
+    const authorOriginals = (known.has("authorOriginals") || known.has("authors")) && Array.isArray(entry.authorOriginals)
+      ? entry.authorOriginals.slice(0, 8).map((name) => smallText(name)).filter(Boolean)
+      : [];
+    const candidate: BookAiCandidate = {
+      title, authors, ...(authorOriginals.length ? { authorOriginals } : {}),
+      categories: [], sources, note: smallText(entry.note, 500) || undefined
+    };
     for (const field of BOOK_AI_TEXT_FIELDS) {
       const value = smallText(entry[field]);
       if (!known.has(field) || !value) continue;
@@ -81,6 +88,9 @@ export function parseBookAiReply(content: string, links: ReadonlySet<string>, se
       if (normalized) candidate.firstEditionIsbn = normalized;
     }
     const rawEdition = object(entry.edition);
+    const subjectFromSources = sources
+      .map((s) => normalizeDoubanSubject(s.url))
+      .find((id): id is string => Boolean(id));
     if (known.has("edition") && rawEdition) {
       const name = smallText(rawEdition.name, 120);
       const publisher = smallText(rawEdition.publisher, 200);
@@ -88,12 +98,14 @@ export function parseBookAiReply(content: string, links: ReadonlySet<string>, se
       const rawDate = smallText(rawEdition.publishDate, 40);
       const publishDate = normalizePublicationDate(rawDate) || rawDate;
       const isbn = normalizeIsbn(smallText(rawEdition.isbn, 60)) || undefined;
+      const normalizedSubject = normalizeDoubanSubject(smallText(rawEdition.doubanSubject, 240)) || subjectFromSources || undefined;
       const edition: BookAiEdition = {
         ...(name ? { name } : {}),
         ...(publishDate ? { publishDate } : {}),
         ...(publisher ? { publisher } : {}),
         ...(isbn ? { isbn } : {}),
-        ...(boxSet ? { boxSet } : {})
+        ...(boxSet ? { boxSet } : {}),
+        ...(normalizedSubject ? { doubanSubject: normalizedSubject } : {})
       };
       if (Object.keys(edition).length) candidate.edition = edition;
     }

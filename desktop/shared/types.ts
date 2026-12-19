@@ -141,6 +141,7 @@ export interface BookRow {
   firstEditionIsbn?: EditionIsbn | null;
   currentEditionIsbn?: EditionIsbn | null;
   editions?: BookEdition[];
+  defaultEditionId?: string;
   isRead: boolean;
   /** 是否正在阅读。与 isRead 互斥，勾一个会清掉另一个 */
   isReading: boolean;
@@ -157,6 +158,7 @@ export interface BookRow {
   /** 封面版本，取 books.updated_at。换封面后文件名多半不变，界面靠它换地址把旧图顶掉 */
   coverV: string;
   authors: string[];
+  authorOriginals: string[];
   categories: string[];
   states: string[];
   reviewGrade: string | null;
@@ -640,6 +642,7 @@ export interface BookPatch {
   seriesIndex?: number | null;
   coverFile?: string;
   authors?: string[];
+  authorOriginals?: string[];
   categories?: string[];
   states?: string[];
   /** 自定义字段的值，键是字段 key，空数组表示清空。传了哪个键就整组重写哪个 */
@@ -708,6 +711,7 @@ export interface CoverSearchResult {
 export interface CoverApplyResult {
   ok: boolean;
   cover?: string;
+  doubanSubject?: string;
   filled?: string[];
   skipped?: string[];
   msg?: string;
@@ -756,6 +760,7 @@ export interface BooklibApi {
   onStartupProgress(cb: (progress: StartupProgress) => void): () => void;
   info(): Promise<AppInfo>;
   setWindowTheme(theme: "light" | "dark" | { theme: "light" | "dark"; bg?: string; color?: string; symbolColor?: string }): Promise<void>;
+  setTitleBarSymbol?(symbolColor: string | null): Promise<void>;
   isWindowMaximized(): Promise<boolean>;
   onWindowMaximized(cb: (maximized: boolean) => void): () => void;
   onSaveDetailBeforeClose(cb: () => Promise<boolean>): () => void;
@@ -865,8 +870,10 @@ export interface BooklibApi {
   moveReviewToBook(kind: string, id: number, bookId: string): Promise<RvResult>;
 
   /** 换封面与移除封面，走主进程的文件对话框 */
-  pickCover(bookId: string): Promise<{ ok: boolean; cover?: string; msg?: string }>;
-  resetCover(bookId: string): Promise<{ ok: boolean; cover?: string; msg?: string }>;
+  pickCover(bookId: string, editionId?: string): Promise<{ ok: boolean; cover?: string; msg?: string }>;
+  resetCover(bookId: string, editionId?: string): Promise<{ ok: boolean; cover?: string; msg?: string }>;
+  setDefaultEditionCover(bookId: string, editionId: string): Promise<{ ok: boolean; cover?: string; msg?: string }>;
+  fetchEditionCover(bookId: string, editionId: string): Promise<CoverApplyResult>;
 
   /** 书评导入导出。目录固定是书库里的 reviews，会自动同步 */
   importReviewFiles(): Promise<ReviewIoSummary | null>;
@@ -925,7 +932,7 @@ export interface BooklibApi {
   /** 候选缩略图。图片站认 Referer，界面直连会被挡，由主进程取回转成 data URL */
   coverThumb(url: string): Promise<string>;
   /** 把选中的候选下下来落盘，backfill 为真时顺带补空着的书目字段 */
-  applyCover(bookId: string, hit: CoverCandidate, backfill: boolean): Promise<CoverApplyResult>;
+  applyCover(bookId: string, hit: CoverCandidate, backfill: boolean, editionId?: string): Promise<CoverApplyResult>;
   /** 批量识别缺封面的书，backfill 为真时顺手补空着的书目字段，进度用 onCoverProgress 推 */
   startCoverBatch(backfill: boolean): Promise<CoverBatchState>;
   stopCoverBatch(): Promise<CoverBatchState>;

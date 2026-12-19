@@ -5,14 +5,21 @@ import SettingsStorageTab from "./SettingsStorageTab";
 import SettingsBackupTab from "./SettingsBackupTab";
 import SettingsAboutTab from "./SettingsAboutTab";
 import SettingsBookAiTab from "./SettingsBookAiTab";
-import SettingsSkinTab, { TAG_SCHEMES, type TagScheme } from "./SettingsSkinTab";
+import SettingsSkinTab, {
+  DEFAULT_RATING_SCHEME,
+  RATING_SCHEMES,
+  TAG_SCHEMES,
+  normalizeRatingScheme,
+  type RatingScheme,
+  type TagScheme
+} from "./SettingsSkinTab";
 import type { InstalledSkinPack } from "../../shared/skins";
 import type { FieldDef } from "../../shared/types";
 import type { ButtonStyle, DarkPreset, LightPreset } from "../themes";
 import LegacySyncTools, { type LegacySyncOptions } from "../nas/LegacySyncTools";
 import { CatalogAppearanceSettings, defaultCatalogAppearance, type CatalogAppearance } from "./CatalogAppearance";
 
-export { TAG_SCHEMES, type TagScheme };
+export { DEFAULT_RATING_SCHEME, RATING_SCHEMES, TAG_SCHEMES, normalizeRatingScheme, type RatingScheme, type TagScheme };
 export type StartupViewPref = "all" | "firstShelf" | "last";
 export type SettingsTab = "general" | "library" | "backup" | "skin" | "ai" | "about";
 
@@ -39,6 +46,8 @@ interface Props {
   onChangeButtonStyle: (b: ButtonStyle) => void;
   tagScheme: TagScheme;
   onChangeTagScheme: (s: TagScheme) => void;
+  ratingScheme: RatingScheme;
+  onChangeRatingScheme: (s: RatingScheme) => void;
   skinPacks: InstalledSkinPack[];
   skinWarnings: string[];
   skinSafeMode: boolean;
@@ -111,6 +120,8 @@ export default function SettingsDialog({
   onChangeButtonStyle,
   tagScheme,
   onChangeTagScheme,
+  ratingScheme,
+  onChangeRatingScheme,
   skinPacks,
   skinWarnings,
   skinSafeMode,
@@ -194,6 +205,7 @@ export default function SettingsDialog({
     onChangeLightPreset("paper");
     onChangeButtonStyle("raised");
     onChangeTagScheme("soft");
+    onChangeRatingScheme(DEFAULT_RATING_SCHEME);
     onCatalogAppearance(defaultCatalogAppearance());
     onSay("已恢复默认外观方案");
   };
@@ -354,6 +366,8 @@ export default function SettingsDialog({
                 onChangeButtonStyle={onChangeButtonStyle}
                 tagScheme={tagScheme}
                 onChangeTagScheme={onChangeTagScheme}
+                ratingScheme={ratingScheme}
+                onChangeRatingScheme={onChangeRatingScheme}
                 skinPacks={skinPacks}
                 skinWarnings={skinWarnings}
                 skinSafeMode={skinSafeMode}

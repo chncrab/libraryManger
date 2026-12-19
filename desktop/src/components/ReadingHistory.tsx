@@ -11,8 +11,16 @@ function historyDate(row: ReadingAttempt): string {
   return row.end || row.start || "日期未填";
 }
 
-export default function ReadingHistory({ bookId, editable, nas, refresh, open, onToggle, onSaved, beforeWrite, embedded, onSummary, stagedRows, onLoadedRows, onStagedStart, onStagedSave, onStagedDelete }: {
+const readingHistoryCache = new Map<string, ReadingAttempt[]>();
+function writeHistoryCache(key: string, value: ReadingAttempt[]) {
+  if (readingHistoryCache.has(key)) readingHistoryCache.delete(key);
+  else if (readingHistoryCache.size >= 128) readingHistoryCache.delete(readingHistoryCache.keys().next().value!);
+  readingHistoryCache.set(key, value);
+}
+
+export default function ReadingHistory({ bookId, scope = "", editable, nas, refresh, open, onToggle, onSaved, beforeWrite, embedded, onSummary, stagedRows, onLoadedRows, onStagedStart, onStagedSave, onStagedDelete }: {
   bookId: string;
+  scope?: string;
   editable: boolean;
   nas: boolean;
   refresh?: number;
@@ -28,7 +36,8 @@ export default function ReadingHistory({ bookId, editable, nas, refresh, open, o
   onStagedSave?: (row: ReadingAttempt, patch: ReadingAttemptInput) => string | void;
   onStagedDelete?: (row: ReadingAttempt) => void;
 }) {
-  const [rows, setRows] = useState<ReadingAttempt[]>();
+  const cacheKey = `${scope}:${bookId}`;
+  const [rows, setRows] = useState<ReadingAttempt[] | undefined>(() => readingHistoryCache.get(cacheKey));
   const [editing, setEditing] = useState<ReadingAttempt>();
   const [draft, setDraft] = useState<ReadingAttemptInput>();
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -42,16 +51,22 @@ export default function ReadingHistory({ bookId, editable, nas, refresh, open, o
 
   useEffect(() => {
     if (!open && !embedded) return;
+    const cached = readingHistoryCache.get(cacheKey);
+    if (cached) {
+      setRows((prev) => (prev === cached ? prev : cached));
+      onLoadedRows?.(cached);
+    }
     let current = true;
     void api.readingHistory(bookId).then((data) => {
       if (!current) return;
-      setRows(data);
+      writeHistoryCache(cacheKey, data);
+      setRows((prev) => (prev && JSON.stringify(prev) === JSON.stringify(data) ? prev : data));
       onLoadedRows?.(data);
     }).catch((error) => {
       if (current) setMessage(error?.message || "读取阅读历史失败");
     });
     return () => { current = false; };
-  }, [open, embedded, bookId, refresh]);
+  }, [open, embedded, bookId, cacheKey, refresh]);
 
   useEffect(() => {
     onSummary?.(activeRows?.length ? `${activeRows.length} 次阅读` : "");
@@ -93,6 +108,7 @@ export default function ReadingHistory({ bookId, editable, nas, refresh, open, o
       if (!await beforeWrite()) { setMessage("请先保存书目草稿"); return; }
       const result = await action();
       if (!result.ok) { setMessage(result.msg); return; }
+      writeHistoryCache(cacheKey, result.value);
       setRows(result.value);
       closeEditor();
       onSaved();

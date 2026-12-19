@@ -14,6 +14,8 @@ const ORDER_COL: Record<string, string> = {
   title: "b.title COLLATE NOCASE",
   author:
     "(SELECT a.name FROM book_authors ba JOIN authors a ON a.id = ba.author_id WHERE ba.book_id = b.id ORDER BY ba.ord LIMIT 1) COLLATE NOCASE",
+  authorOriginals:
+    "(SELECT a.original_name FROM book_authors ba JOIN authors a ON a.id = ba.author_id WHERE ba.book_id = b.id ORDER BY ba.ord LIMIT 1) COLLATE NOCASE",
   series: "COALESCE(NULLIF(s.zh_name, ''), s.name, '') COLLATE NOCASE",
   index: "b.series_index",
   rating: "b.rating",
@@ -72,7 +74,7 @@ const SELECT_ROW = `
 SELECT b.id, b.title, b.subtitle, b.original_title, b.original_subtitle, b.media_type,
        b.series_id, b.series_index, b.series_original_override, b.country, b.is_mystery, b.publish_date, b.publish_year,
        b.first_edition_publisher, b.first_edition_isbn, b.first_edition_isbn_source, b.current_edition_isbn, b.current_edition_isbn_source,
-       b.is_read, b.is_reading, b.read_start, b.read_date, b.rating, b.ebook_state, b.note, b.cover_file, b.cover_revision,
+       b.is_read, b.is_reading, b.read_start, b.read_date, b.rating, b.ebook_state, b.note, b.cover_file, b.cover_revision, b.default_edition_id,
        CASE WHEN w.archived = 0 THEN w.day ELSE NULL END AS wish_day,
        (${rereadWhere("b")} AND b.is_reading = 1) AS rereading,
        s.name AS series_name, s.zh_name AS series_zh,
@@ -80,6 +82,10 @@ SELECT b.id, b.title, b.subtitle, b.original_title, b.original_subtitle, b.media
           SELECT a.name FROM book_authors ba JOIN authors a ON a.id = ba.author_id
            WHERE ba.book_id = b.id ORDER BY ba.ord, ba.author_id
         )) AS authors_text,
+       (SELECT json_group_array(original_name) FROM (
+          SELECT a.original_name FROM book_authors ba JOIN authors a ON a.id = ba.author_id
+           WHERE ba.book_id = b.id ORDER BY ba.ord, ba.author_id
+        )) AS author_originals_json,
        (SELECT group_concat(c.name, '、') FROM book_categories bc JOIN categories c ON c.id = bc.category_id
           WHERE bc.book_id = b.id) AS cats_text,
        (SELECT group_concat(bs.state, '、') FROM book_states bs WHERE bs.book_id = b.id) AS states_text,
@@ -90,6 +96,18 @@ LEFT JOIN visible_reading_wishes w ON w.book_id = b.id`;
 
 function splitList(v: unknown): string[] {
   return v ? String(v).split("、").filter(Boolean) : [];
+}
+
+function parseOriginalList(v: unknown): string[] {
+  if (!v) return [];
+  try {
+    const arr = JSON.parse(String(v));
+    if (!Array.isArray(arr)) return [];
+    const cleaned = arr.map((item) => String(item ?? "").trim());
+    return cleaned.some(Boolean) ? cleaned.filter(Boolean) : [];
+  } catch {
+    return [];
+  }
 }
 
 function toRow(r: any): BookRow {
@@ -114,6 +132,7 @@ function toRow(r: any): BookRow {
     firstEditionIsbn: storedEditionIsbn(r.first_edition_isbn, r.first_edition_isbn_source),
     currentEditionIsbn: storedEditionIsbn(r.current_edition_isbn, r.current_edition_isbn_source),
     editions: [],
+    defaultEditionId: String(r.default_edition_id || ""),
     isRead: !!r.is_read,
     isReading: !!r.is_reading,
     rereading: !!r.rereading,
@@ -126,6 +145,7 @@ function toRow(r: any): BookRow {
     cover: r.cover_file || "",
     coverV: r.cover_revision || "",
     authors: splitList(r.authors_text),
+    authorOriginals: parseOriginalList(r.author_originals_json),
     categories: splitList(r.cats_text),
     states: splitList(r.states_text),
     reviewGrade: r.review_grade || null,
@@ -188,8 +208,8 @@ function keywordWhere(kw: string, alias: string): { sql: string; params: any[] }
     sql:
       `(${alias}.title LIKE ? OR ${alias}.original_title LIKE ? OR ${alias}.subtitle LIKE ?` +
       ` OR EXISTS (SELECT 1 FROM book_authors ba JOIN authors a ON a.id = ba.author_id` +
-      ` WHERE ba.book_id = ${alias}.id AND a.name LIKE ?))`,
-    params: [like, like, like, like]
+      ` WHERE ba.book_id = ${alias}.id AND (a.name LIKE ? OR a.original_name LIKE ?)))`,
+    params: [like, like, like, like, like]
   };
 }
 
@@ -202,9 +222,9 @@ function fieldWhere(terms: BookSearchFieldTerm[], alias: string): { sql: string;
     if (term.field === "作者") {
       where.push(
         `EXISTS (SELECT 1 FROM book_authors ba JOIN authors a ON a.id = ba.author_id` +
-          ` WHERE ba.book_id = ${alias}.id AND a.name LIKE ?)`
+          ` WHERE ba.book_id = ${alias}.id AND (a.name LIKE ? OR a.original_name LIKE ?))`
       );
-      params.push(like);
+      params.push(like, like);
     } else if (term.field === "书名") {
       where.push(`${alias}.title LIKE ?`);
       params.push(like);

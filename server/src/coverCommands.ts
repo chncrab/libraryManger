@@ -1,8 +1,8 @@
 import type { DB } from "../../desktop/electron/db";
 import type { LibraryPaths } from "../../desktop/electron/services/libraryService";
 import {
-  applyCandidate, bestHit, BlockedError, booksWithoutCover, dequeue, detailOf, enqueue, GAP_MS,
-  listQueue, MIN_SCORE, search, type Http
+  applyCandidate, batchFetchBookCovers, BlockedError, booksForCoverBatch, dequeue, detailOf, fetchEditionCover, GAP_MS,
+  listQueue, search, type Http
 } from "../../desktop/electron/services/coverFetch";
 import type { CoverBatchState, CoverCandidate } from "../../desktop/shared/types";
 import { imageMime } from "./assets";
@@ -73,14 +73,14 @@ export function coverCommands(D: () => DB, paths: LibraryPaths, notify: (channel
       return douban(url, headers, 12 * 1024 * 1024);
     }
   };
-  async function apply(bookId: string, hit: CoverCandidate, backfill: boolean) {
+  async function apply(bookId: string, hit: CoverCandidate, backfill: boolean, editionId?: string) {
     try {
-      return await applyCandidate(D(), http, bookId, hit, { coversDir: paths.coverDir, backfill: !!backfill });
+      return await applyCandidate(D(), http, bookId, hit, { coversDir: paths.coverDir, backfill: !!backfill, editionId: editionId || undefined });
     } catch (error) { return { ok: false, msg: message(error) }; }
   }
   async function batch(backfill: boolean) {
     const db = D();
-    const books = booksWithoutCover(db);
+    const books = booksForCoverBatch(db);
     stop = false;
     state = { running: true, total: books.length, done: 0, applied: 0, queued: 0, failed: 0, current: "", stopReason: "" };
     emit();
@@ -90,13 +90,11 @@ export function coverCommands(D: () => DB, paths: LibraryPaths, notify: (channel
         state.current = book.title;
         emit();
         try {
-          const result = await bestHit(db, http, book);
+          const res = await batchFetchBookCovers(db, http, book, { coversDir: paths.coverDir, backfill });
           if (db !== D()) break;
-          if (result.best && result.score >= MIN_SCORE) {
-            const applied = await applyCandidate(db, http, book.id, result.best, { coversDir: paths.coverDir, backfill });
-            if (applied.ok) state.applied++;
-            else { enqueue(db, book.id, result.best, result.score); state.failed++; state.queued++; }
-          } else { enqueue(db, book.id, result.best, result.score); state.queued++; }
+          if (res.outcome === "applied") state.applied++;
+          else if (res.outcome === "queued") state.queued++;
+          else if (res.outcome === "failed") { state.failed++; state.queued++; }
         } catch (error) {
           state.failed++;
           if (error instanceof BlockedError) { state.stopReason = message(error) + "，剩下的没动"; state.done++; break; }
@@ -128,6 +126,11 @@ export function coverCommands(D: () => DB, paths: LibraryPaths, notify: (channel
       } catch { return ""; }
     },
     "covers:apply": apply,
+    "covers:fetchEdition": async (bookId: string, editionId: string) => {
+      try {
+        return await fetchEditionCover(D(), http, String(bookId || ""), String(editionId || ""), paths.coverDir);
+      } catch (error) { return { ok: false, msg: message(error) }; }
+    },
     "covers:queue": () => listQueue(D()),
     "covers:queueAccept": async (bookId: string, backfill: boolean) => {
       const item = listQueue(D()).find((candidate) => candidate.bookId === bookId)?.candidate;
