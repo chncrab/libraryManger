@@ -22,8 +22,8 @@ const HISTORY_TTL = 24 * 60 * 60 * 1000;
 const OWN_EVENTS = new Set(["reviews:saveState"]);
 const EVENTS = new Set(["library:reviews-changed", "reviews:saveState", "cats:changed", "backup:changed", "covers:batchProgress"]);
 const DB_WRITES = /^(books:(setRead|setRating|create|createDraft|update)|cats:(saveDraft|create|color|rename|parent|remove|move)|fields:(create|update|type|remove|restore|move|addOption|renameOption|removeOption)|settings:set|views:save|backup:setConfig|read:(applyEntries|startEntry|saveEntry|saveWish|deleteReread)|authors:(saveWish|changeWish|savePick)|series:saveReadingOrder)$/;
-const PERSONAL_READS = /^(books:(list|get|facets|fieldSuggestions)|series:(list|books|avg|review)|reviews:(list|read|search)|read:\w+|authors:works)$/;
-const PERSONAL_WRITES = /^(read:(applyEntries|startEntry|saveEntry|saveWish|deleteReread)|authors:(saveWish|changeWish|savePick))$/;
+const PERSONAL_READS = /^(books:(list|get|facets|fieldSuggestions)|series:(list|books|avg|review)|reviews:(list|read|search)|read:\w+|authors:(works|list|profile))$/;
+const PERSONAL_WRITES = /^(read:(applyEntries|startEntry|saveEntry|saveWish|deleteReread)|authors:(saveWish|changeWish|savePick|setFavorite))$/;
 const ADD_BOOKS = /^books:(create|createDraft|copy|copyMany)$/;
 const COVER_BACKFILL_ARG: Record<string, number> = { "covers:apply": 2, "covers:queueAccept": 1, "covers:batchStart": 0 };
 const REMOVE_BOOKS = /^books:(delete|restore)$/;
@@ -40,6 +40,8 @@ function permitted(access: Access, input: CommandInput): boolean {
   const { name, args } = input;
   if (name === "books:trash" || name === "books:purge" || name === "books:restore") return false;
   if (name === "books:replay") return true;
+  if (name === "authors:setFavorite") return true;
+  if (/^authors:(updateProfile|setAvatar|clearAvatar|previewMerge|merge)$/.test(name)) return access.grants.metadata;
   if (name.startsWith("backup:") || name.startsWith("files:") || name.startsWith("settings:") && name !== "settings:get" ||
       name === "views:save" || name === "reviews:fillFront" || name === "reviews:stripFront") return false;
   if (NAS_READ_COMMANDS.has(name)) return true;

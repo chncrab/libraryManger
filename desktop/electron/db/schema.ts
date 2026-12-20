@@ -524,5 +524,23 @@ export const MIGRATIONS: Migration[] = [
     INSERT OR IGNORE INTO fields (key, label, type, builtin, col, patch_key, width, ord, in_table, searchable, filterable)
     SELECT 'authorOriginals', '作者原名', 'text', 2, '', 'authorOriginals', 140, ord + 1, 1, 1, 0
       FROM fields WHERE key = 'authors';
-  `, after: (db) => rebuildAllFts(db) }
+  `, after: (db) => rebuildAllFts(db) },
+  { version: 27, name: "author_profiles", sql: `
+    ALTER TABLE authors ADD COLUMN aliases TEXT NOT NULL DEFAULT '[]';
+    ALTER TABLE authors ADD COLUMN bio TEXT NOT NULL DEFAULT '';
+    ALTER TABLE authors ADD COLUMN avatar_file TEXT NOT NULL DEFAULT '';
+    ALTER TABLE authors ADD COLUMN avatar_revision TEXT NOT NULL DEFAULT '';
+    ALTER TABLE authors ADD COLUMN updated_at TEXT NOT NULL DEFAULT '';
+    CREATE INDEX IF NOT EXISTS book_authors_author ON book_authors(author_id, book_id);
+    CREATE TABLE author_favorites (
+      account_id TEXT NOT NULL,
+      author_id INTEGER NOT NULL REFERENCES authors(id) ON DELETE CASCADE,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (account_id, author_id)
+    );
+    CREATE TABLE author_review_owners (
+      review_id INTEGER PRIMARY KEY REFERENCES reviews(id) ON DELETE CASCADE,
+      account_id TEXT NOT NULL
+    );
+  ` }
 ];

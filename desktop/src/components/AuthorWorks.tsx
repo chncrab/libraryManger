@@ -46,7 +46,7 @@ function writeAuthorWorksCache(key: string, value: Works) {
   authorWorksCache.set(key, value);
 }
 
-export default function AuthorWorks({ names, currentBook, scope = "", seriesId, seriesName, initialAuthor, refresh, onPick, onReady, onStatus, embedded, open: controlledOpen, onSummary }: {
+export default function AuthorWorks({ names, currentBook, scope = "", seriesId, seriesName, initialAuthor, refresh, onPick, onReady, onStatus, embedded, open: controlledOpen, onSummary, onOpenAuthor }: {
   names: string[];
   currentBook: string;
   scope?: string;
@@ -56,6 +56,7 @@ export default function AuthorWorks({ names, currentBook, scope = "", seriesId, 
   ownershipOptions?: FieldOption[];
   refresh?: number;
   onPick: (id: string, author: string) => void;
+  onOpenAuthor?: (author: string) => void;
   onReady: () => void;
   onStatus?: (id: string, action: "unread" | "set-wish" | "start" | "finish", anchor?: DOMRect) => Promise<boolean>;
   embedded?: boolean;
@@ -184,9 +185,10 @@ export default function AuthorWorks({ names, currentBook, scope = "", seriesId, 
   if (!author) return null;
   const body = <>
     {open ? <>
-      {authors.length > 1 ? <div className="reading-feature-actions author-switch-row">
-        {authors.map((name) => <button type="button" className="mini" aria-pressed={author === name} key={name}
+      {authors.length > 1 || onOpenAuthor ? <div className="reading-feature-actions author-switch-row">
+        {authors.length > 1 && authors.map((name) => <button type="button" className="mini" aria-pressed={author === name} key={name}
           onClick={() => setChosen(name)}>{name}</button>)}
+        {onOpenAuthor && <button type="button" className="mini author-page-shortcut" onClick={() => onOpenAuthor(author)}>作者页 →</button>}
       </div> : null}
       {message ? <p role="status">{message}</p> : null}
       <div className="author-card-stack">

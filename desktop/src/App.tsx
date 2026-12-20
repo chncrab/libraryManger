@@ -13,6 +13,7 @@ import TableView from "./components/TableView";
 import { ActivityPanel, type Panel } from "./components/ActivityPanel";
 import { recentStore, type RecentItem } from "./recentStore";
 import DetailPanel, { type DetailReturnView } from "./components/DetailPanel";
+import AuthorPage from "./components/AuthorPage";
 import useFloatingWindows from "./components/useFloatingWindows";
 import ReviewLib from "./components/ReviewLib";
 import ReadView from "./components/ReadView";
@@ -89,7 +90,7 @@ import type {
   SortSpec
 } from "../shared/types";
 
-type Page = "library" | "review" | "read";
+type Page = "library" | "review" | "author" | "read";
 
 const PAGE = 120;
 
@@ -178,10 +179,17 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
     if (result === undefined || result === true) action();
     else if (result !== false) void result.then((ok) => { if (ok) action(); });
   }, []);
-  function setPage(next: Page) {
+  function canLeavePage(next: Page) {
     if (nas && page === "review" && next !== page && hasNasDrafts() &&
-        !window.confirm("当前窗口还有未保存的草稿。确定离开书评页？")) return;
-    if (next !== page) afterDetailSave(() => setPageState(next), page === "library");
+        !window.confirm("当前窗口还有未保存的草稿。确定离开书评页？")) return false;
+    return true;
+  }
+  function setPage(next: Page) {
+    if (!canLeavePage(next)) return;
+    if (next !== page) afterDetailSave(() => {
+      setReviewFromAuthor(null);
+      setPageState(next);
+    }, page === "library");
   }
   const [reviewQuery, setReviewQuery] = useState("");
   const [views, setViews] = useState<LibraryView[]>([]);
@@ -377,6 +385,80 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
   });
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const authorScroll = useRef<HTMLElement>(null);
+  const [authorId, setAuthorId] = useState<number | null>(null);
+  const [reviewFromAuthor, setReviewFromAuthor] = useState<number | null>(null);
+  const authorHistory = useRef<{
+    page: Page; authorId: number | null; viewId: string; temp: TempState | undefined;
+    selection: typeof bookSelection; top: number
+  }[]>([]);
+  const authorScope = useRef(libraryScope);
+  authorScope.current = libraryScope;
+  useEffect(() => {
+    authorHistory.current = [];
+    setAuthorId(null);
+    setReviewFromAuthor(null);
+  }, [libraryScope]);
+
+  function openAuthor(id: number) {
+    if ((page === "author" && id === authorId) || !canLeavePage("author")) return;
+    afterDetailSave(() => {
+      authorHistory.current.push({
+        page, authorId, viewId, temp: temps[viewId], selection: bookSelection,
+        top: (page === "author" ? authorScroll.current : scrollRef.current)?.scrollTop ?? 0
+      });
+      setBookSelection({ picked: [], trail: [] });
+      setAuthorId(id);
+      setReviewFromAuthor(null);
+      setPageState("author");
+      if (authorScroll.current) authorScroll.current.scrollTop = 0;
+    }, true);
+  }
+  function openAuthorIndex() {
+    if (!canLeavePage("author")) return;
+    afterDetailSave(() => {
+      authorHistory.current = [];
+      setAuthorId(null);
+      setReviewFromAuthor(null);
+      setBookSelection({ picked: [], trail: [] });
+      setPageState("author");
+      if (authorScroll.current) authorScroll.current.scrollTop = 0;
+    }, true);
+  }
+  function backFromAuthor() {
+    afterDetailSave(() => {
+      const prior = authorHistory.current.pop();
+      setAuthorId(prior?.authorId ?? null);
+      setPageState(prior?.page ?? "author");
+      setBookSelection(prior?.selection ?? { picked: [], trail: [] });
+      if (prior?.page === "library") {
+        setViewId(prior.viewId);
+        if (prior.temp) setTemps((old) => ({ ...old, [prior.viewId]: prior.temp! }));
+      }
+      requestAnimationFrame(() => {
+        const host = prior?.page === "library" ? scrollRef.current : authorScroll.current;
+        if (host) host.scrollTop = prior?.top ?? 0;
+      });
+    }, true);
+  }
+  function openBookAuthor(bookId: string, name: string) {
+    const root = authorScope.current;
+    void api.listAuthors(bookId).then((authors) => {
+      if (root !== authorScope.current) return;
+      const choice = authors.find((author) => author.name === name);
+      if (choice) openAuthor(choice.id);
+      else say("没有找到这位作者");
+    }, (error: Error) => { if (root === authorScope.current) say(error.message || "作者页暂不可用"); });
+  }
+  function openAuthorReview(review: Pick<ReviewRow, "kind" | "id">) {
+    afterDetailSave(() => {
+      setReviewFromAuthor(authorId);
+      setReviewQuery("");
+      setReviewFocus(review.kind + ":" + review.id);
+      setBookSelection({ picked: [], trail: [] });
+      setPageState("review");
+    }, true);
+  }
   const offsetRef = useRef(0);
   const loadingRef = useRef(false);
   const bookSeq = useRef(0);
@@ -567,7 +649,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
               viewId: loadStr("lastViewId", FIXED_VIEW_ID)
             };
             const lp = last?.page;
-            if (lp === "review" || lp === "read" || lp === "library") setPage(lp);
+            if (lp === "review" || lp === "read" || lp === "library" || lp === "author") setPage(lp);
             const lv = last?.viewId;
             if (lv && (lv === FIXED_VIEW_ID || available.some((v) => v.id === lv))) setViewId(lv);
           }
@@ -1672,8 +1754,9 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
       setPage("library");
       setSerPanel(series);
     } else if (item.kind === "author") {
-      selectView(FIXED_VIEW_ID);
-      setTemps(prev => ({...prev,[FIXED_VIEW_ID]:{...makeTemp(),contextFilter:{key:"authors",op:"eq",value:item.id}}}));
+      const author = (await api.listAuthors()).find((entry) => entry.name === item.id);
+      if (!author) throw new Error("作者已不可用");
+      openAuthor(author.id);
     } else {
       if (!await api.getBook(item.id)) throw new Error("书目已删除或不可用");
       const view = views.find(v => v.id===item.view)?.id ?? FIXED_VIEW_ID;
@@ -2352,6 +2435,9 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
             <button className={page === "review" ? "on" : ""} onClick={() => setPage("review")}>
               书评
             </button>
+            <button className={page === "author" ? "on" : ""} onClick={openAuthorIndex}>
+              作者
+            </button>
             <button className={page === "read" ? "on" : ""} onClick={() => setPage("read")}>
               阅读记录
             </button>
@@ -2427,6 +2513,15 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
             nas={nas}
             reviews={reviews}
             q={reviewQuery}
+            onBackToAuthor={reviewFromAuthor !== null ? () => {
+              if (!canLeavePage("author")) return;
+              afterDetailSave(() => {
+                setAuthorId(reviewFromAuthor);
+                setReviewFromAuthor(null);
+                setBookSelection({ picked: [], trail: [] });
+                setPageState("author");
+              }, true);
+            } : undefined}
             onOpenBook={pickBook}
             focusKey={reviewFocus}
             onFocusDone={() => { setReviewFocus(null); setEditFinishedReview(false); }}
@@ -2441,6 +2536,19 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
             onRefreshDir={() => api.reviewDirInfo().then(setDirInfo)}
           />
         ) : null}
+        <AuthorPage key={libraryScope} id={authorId} active={page === "author"} revision={tick}
+          canMaintain={canMaintain} canWrite={!nas || nasWritable} scrollRef={authorScroll}
+          onOpen={openAuthor} onBack={backFromAuthor} onBook={(id) => pickBook(id)}
+          onSeries={(id) => {
+            const root = authorScope.current;
+            void api.seriesList().then((rows) => {
+              if (root !== authorScope.current) return;
+              const series = rows.find((item) => item.id === id);
+              if (series) setSerPanel(series);
+              else say("系列已不可用");
+            }, (error: Error) => say(error.message || "无法读取系列"));
+          }}
+          onReview={openAuthorReview} onChanged={bump} onMerge={setAuthorId} />
         <div className="catalog-page" hidden={page !== "library"}>
         {unit === "series" ? (
           <>
@@ -2582,6 +2690,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
         canEditField={canEditField} canMaintain={canMaintain} canManageLibrary={canManageLibrary}
         refresh={tick} saveNasBook={nas ? bookDrafts.save : undefined} offline={nasStatus === "offline" || nasStatus === "connecting"}
         readingFeatures={readingFeatures} canRecordReading={canRead} onPickAuthorBook={pickAuthorBook}
+        onOpenAuthor={openBookAuthor}
         onBack={bookSelection.trail.length ? backToBook : undefined}
         onForward={bookSelection.forward?.length ? forwardToBook : undefined} returnView={bookSelection.returnView} />
       {page === "library" && newDraft ? (

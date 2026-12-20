@@ -1,4 +1,5 @@
 import type { SeriesVolume } from "./bookCreation";
+import type { AuthorSuggestion } from "./authors";
 
 export const BOOK_AI_GROUPS = ["地区", "题材", "细分题材", "标签"] as const;
 export type BookAiGroup = typeof BOOK_AI_GROUPS[number];
@@ -94,6 +95,7 @@ export type BookAiRequest = {
   series?: { originalName: string; members: SeriesVolume[] };
 };
 export interface BookAiApi {
+  author(input: { name: string; originalName: string; country: string; sampleTitles: string[] }): Promise<BookAiResult<AuthorSuggestion>>;
   settings(): Promise<BookAiResult<BookAiPublicSettings>>;
   save(settings: BookAiSettings, apiKey?: string): Promise<BookAiResult<BookAiPublicSettings>>;
   test(settings: BookAiSettings, apiKey?: string): Promise<BookAiResult<{ tools: boolean }>>;

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
-const { checkBookAi, fillBookAi } = require("../dist-electron/electron/services/bookAiClient.js");
+const { checkBookAi, fillBookAi, suggestAuthorAi } = require("../dist-electron/electron/services/bookAiClient.js");
 const { lookupTools, BOOK_AI_DOUBAN_GAP } = require("../dist-electron/electron/services/bookAiTools.js");
 const { createRequestGate } = require("../dist-electron/electron/services/requestGate.js");
 const { parseBookAiReply } = require("../dist-electron/electron/services/bookAiResult.js");
@@ -62,6 +62,25 @@ assert.equal(candidate.seriesIndex, 2);
 assert.equal(candidate.inferredVolume, true);
 assert.equal(candidate.subtitle, undefined);
 assert.deepEqual(candidate.categories, [{ group: "地区", name: "日本" }]);
+
+const author = { name: "测试作者", originalName: "テスト作家", country: "日本", sampleTitles: ["测试卷"] };
+const authorProfile = { originalName: "テスト作家", bio: "用于核验来源的合成作者简介。" };
+const authorAnswer = { ...authorProfile, sources: [fixtureUrl, "https://example.org/unverified"] };
+const authorResult = await suggestAuthorAi(settings, "fixture-key", author, signal, async (url, init) => {
+  if (String(url).includes("wikipedia.org")) return fixture();
+  assert.equal(String(url), settings.baseUrl + "/chat/completions");
+  const body = JSON.parse(init.body);
+  assert.deepEqual(JSON.parse(body.messages[1].content), author);
+  assert.deepEqual(body.tools.map((item) => item.function.name), ["wiki_search", "wiki_read"]);
+  if (body.messages.at(-1).role === "tool") return answer(JSON.stringify(authorAnswer));
+  return Response.json({ choices: [{ message: {
+    role: "assistant", content: null,
+    tool_calls: [{ id: "author_source", type: "function", function: { name: "wiki_search", arguments: '{"query":"テスト作家","lang":"ja"}' } }]
+  } }] });
+});
+assert.deepEqual(authorResult, { profile: authorProfile, sources: [fixtureUrl] });
+await assert.rejects(() => suggestAuthorAi(settings, "fixture-key", author, signal,
+  async () => answer(JSON.stringify(authorAnswer))), /没有提供可核对的作者来源/);
 
 const richReply = parseBookAiReply(JSON.stringify({
   candidates: [{

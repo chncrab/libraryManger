@@ -112,6 +112,14 @@ const api: BooklibApi = {
   readingRecommendations: () => ipcRenderer.invoke("read:recommendations"),
   readingAnnual: () => ipcRenderer.invoke("read:annual"),
   authorWorks: (author) => ipcRenderer.invoke("authors:works", author),
+  listAuthors: (bookId) => bookId ? ipcRenderer.invoke("authors:list", bookId) : ipcRenderer.invoke("authors:list"),
+  authorProfile: (id) => ipcRenderer.invoke("authors:profile", id),
+  setAuthorFavorite: (id, favorite) => ipcRenderer.invoke("authors:setFavorite", id, favorite),
+  updateAuthorProfile: (id, patch) => ipcRenderer.invoke("authors:updateProfile", id, patch),
+  setAuthorAvatar: (id, image) => ipcRenderer.invoke("authors:setAvatar", id, image),
+  clearAuthorAvatar: (id) => ipcRenderer.invoke("authors:clearAvatar", id),
+  previewAuthorMerge: (source, target) => ipcRenderer.invoke("authors:previewMerge", source, target),
+  mergeAuthors: (source, target, expected) => ipcRenderer.invoke("authors:merge", source, target, expected),
   saveAuthorWish: (author, wish) => ipcRenderer.invoke("authors:saveWish", author, wish),
   changeAuthorWish: (author, id, book) => ipcRenderer.invoke("authors:changeWish", author, id, book),
   saveAuthorPick: (author, book, note) => ipcRenderer.invoke("authors:savePick", author, book, note),
@@ -298,6 +306,7 @@ const nasApi: NasApi = {
 contextBridge.exposeInMainWorld("nasApi", nasApi);
 
 const bookAi: BookAiApi = {
+  author: (input) => ipcRenderer.invoke("book-ai:author", input),
   settings: () => ipcRenderer.invoke("book-ai:settings"),
   save: (settings, key) => ipcRenderer.invoke("book-ai:save", settings, key),
   test: (settings, key) => ipcRenderer.invoke("book-ai:test", settings, key),

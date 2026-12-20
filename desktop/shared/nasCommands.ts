@@ -7,6 +7,7 @@ export const NAS_READ_COMMANDS = new Set([
   "books:list", "books:fieldSuggestions", "books:get", "books:facets", "books:countries", "books:newOptions",
   "series:avg", "series:list", "series:books", "series:review", "read:timeline", "read:stats",
   "series:readingOrder", "read:history", "read:recommendations", "read:annual", "authors:works",
+  "authors:list", "authors:profile", "authors:previewMerge",
   "reviews:list", "reviews:read", "reviews:search", "reviews:fileName", "reviews:dirInfo",
   "cats:tree", "fields:list", "settings:get", "views:list", "data:info",
   "covers:detail", "covers:thumb", "covers:queue", "covers:batchState",

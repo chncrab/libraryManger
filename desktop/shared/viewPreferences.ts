@@ -38,6 +38,7 @@ export const viewPreferenceFormats = {
   cols: "strings",
   sorts: "sorts",
   seriesSorts: "sorts",
+  authorIndexSort: "text",
   serSort: "text",
   readLayout: "text",
   readMode: "text",

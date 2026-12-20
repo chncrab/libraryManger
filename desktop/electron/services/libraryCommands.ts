@@ -24,6 +24,7 @@ import { attachedReview, searchReviewText } from "./libraryReads";
 import type { ReviewRuntime } from "./reviewRuntime";
 import { survey, type LibraryPaths } from "./libraryService";
 import { isbnMatches, legacyIsbns } from "./isbnStorage";
+import { authorCommands } from "./authorService";
 
 export function libraryCommands({ D, paths, reviewRuntime, flushReviews, notify, readingAccount, activityGrants }: {
   activityGrants?: Parameters<typeof activityCommands>[3];
@@ -44,6 +45,7 @@ export function libraryCommands({ D, paths, reviewRuntime, flushReviews, notify,
 
   const commands = {
     ...readingFeatureCommands(D, readingAccount),
+    ...authorCommands(D, readingAccount ?? "local", coverDir, reviewDir),
     "books:list": (q: BookQuery) => listBooks(D(), q || {}),
     "books:isbnMatches": (isbns: string[], id: string) => isbnMatches(D(), isbns, id),
     "books:legacyIsbns": (id: string) => typeof id === "string" ? legacyIsbns(D(), id) : [],
@@ -241,7 +243,11 @@ export function libraryCommands({ D, paths, reviewRuntime, flushReviews, notify,
     },
     "reviews:create": (p: ReviewInput) => {
       try {
-        const r = createFileReview(D(), reviewDir(), p || {});
+        const db = D();
+        const r = createFileReview(db, reviewDir(), p || {});
+        if (r.ok && r.id && r.kind !== "orphan") {
+          db.prepare("INSERT OR IGNORE INTO author_review_owners VALUES (?,?)").run(r.id, readingAccount ?? "local");
+        }
         if (r && r.ok) announceReviewsChanged();
         return r;
       } catch (e) {

@@ -17,6 +17,7 @@ interface Props {
   reviews: ReviewRow[];
   q: string;
   onGoto: (bookId: string) => void;
+  onBackToAuthor?: () => void;
   onOpenBook: (bookId: string) => void;
   onChanged: () => void;
   /** 从系列弹层切过来时指定要选中的那一篇，形如 series:12 */
@@ -87,6 +88,7 @@ export default function ReviewLib({
   reviews,
   q,
   onGoto,
+  onBackToAuthor,
   onOpenBook,
   onChanged,
   focusKey,
@@ -957,6 +959,7 @@ export default function ReviewLib({
     <div className={"rvlib" + (dragging ? " rvlib-dragging" : "")}>
       <aside className="rvs" style={{ width: asideW }}>
         <div className="rvs-h">
+          {onBackToAuthor && <button type="button" className="mini" onClick={() => void afterSavingEdits(async () => onBackToAuthor())}>← 作者页</button>}
           {!readOnly ? <button className="mini primary" onClick={addNew} title="新建一篇空书评，写完再挂到书上">
             新增
           </button> : null}

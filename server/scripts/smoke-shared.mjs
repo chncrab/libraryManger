@@ -43,6 +43,11 @@ if (process.argv.includes("--after-recreate")) {
   assert.equal(history.length, 2);
   assert.equal(history[0].note, "仅本账号的重读随记");
   assert.equal((await command(member.token, "authors:works", ["林舟"])).wishes[0].title, "合成想读作品");
+  const author = (await command(member.token, "authors:list", [id])).find((row) => row.name === "林舟");
+  const authorPage = await command(member.token, "authors:profile", [author.id]);
+  assert.equal(authorPage.bio, "合成作者简介");
+  assert.equal(authorPage.favorite, true);
+  assert.match(authorPage.avatar, /^author-\d+-[a-f0-9]{24}\.png$/);
   assert.equal((await command(member.token, "books:get", ["demo-spring"])).wishDay, "2026-02-07");
   assert.ok((await get(api + "/skins", member.token)).packs.some((pack) => pack.id === "smoke-skin"));
   assert.equal((await login(owner, password)).profile.nickname, "合成管理员");
@@ -276,6 +281,28 @@ if (process.argv.includes("--after-recreate")) {
     assert.ok(names.includes(name), "完整备份缺少 " + name);
   }
   await command(admin.token, "files:close", [backup.id]);
+
+  const author = (await command(a.token, "authors:list", [id])).find((row) => row.name === "林舟");
+  assert.ok(author);
+  await command(a.token, "authors:updateProfile", [author.id, { bio: "无权限" }], 403);
+  await command(a.token, "authors:setAvatar", [author.id, avatar], 403);
+  assert.equal(await command(admin.token, "authors:updateProfile", [author.id, { bio: "合成作者简介", aliases: ["合成笔名"] }]), true);
+  const portrait = await command(admin.token, "authors:setAvatar", [author.id, avatar]);
+  assert.match(portrait, /^author-\d+-[a-f0-9]{24}\.png$/);
+  const response = await fetch(origin + api + "/assets/" + Buffer.from(portrait).toString("base64url"), {
+    headers: { authorization: "Bearer " + a.token }
+  });
+  assert.equal(response.headers.get("content-type"), "image/png");
+  assert.equal(Buffer.from(await response.arrayBuffer()).toString("base64"), avatar.split(",")[1]);
+  assert.equal(await command(a.token, "authors:setFavorite", [author.id, true]), true);
+  assert.equal(await command(view.token, "authors:setFavorite", [author.id, true]), true);
+  const personalAuthor = await command(a.token, "authors:profile", [author.id]);
+  const anotherAuthor = await command(b.token, "authors:profile", [author.id]);
+  assert.equal(personalAuthor.bio, "合成作者简介");
+  assert.equal(personalAuthor.favorite, true);
+  assert.equal(anotherAuthor.favorite, false);
+  assert.ok(personalAuthor.timeline.some((row) => row.note === "仅本账号的重读随记"));
+  assert.ok(anotherAuthor.timeline.every((row) => row.note !== "仅本账号的重读随记"));
 
   const readerB = accounts.find(({ username }) => username === "reader-b");
   await request("/web/accounts/" + readerB.id, { method: "DELETE" });

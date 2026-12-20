@@ -10,6 +10,7 @@ import type { BookEdition, EditionIsbn, IsbnLookupResult, IsbnMatch, IsbnQuery, 
 import type { UpdateInstallResult, UpdateStatus } from "./updates";
 import type { ReadingAttempt, ReadingAttemptInput, ReadingVersion, StagedReadingOp, ReadingFeatureResult, SeriesOrder, AuthorWorks } from "./readingFeatures";
 import type { InsightBook, InsightReading } from "./readingInsights";
+import type { AuthorDetails, AuthorMergePreview, AuthorPatch, AuthorProfile } from "./authors";
 
 export type MediaType = "小说" | "漫画";
 
@@ -825,6 +826,14 @@ export interface BooklibApi {
   readingRecommendations(): Promise<InsightBook[]>;
   readingAnnual(): Promise<{ books: InsightBook[]; readings: InsightReading[] }>;
   authorWorks(author: string): Promise<AuthorWorks>;
+  listAuthors(bookId?: string): Promise<AuthorDetails[]>;
+  authorProfile(id: number): Promise<AuthorProfile | null>;
+  setAuthorFavorite(id: number, favorite: boolean): Promise<boolean>;
+  updateAuthorProfile(id: number, patch: AuthorPatch): Promise<boolean>;
+  setAuthorAvatar(id: number, image: string): Promise<string>;
+  clearAuthorAvatar(id: number): Promise<boolean>;
+  previewAuthorMerge(source: number, target: number): Promise<AuthorMergePreview>;
+  mergeAuthors(source: number, target: number, expected: AuthorMergePreview): Promise<number>;
   saveAuthorWish(author: string, wish: { title: string; publication: string }): Promise<ReadingFeatureResult<AuthorWorks>>;
   changeAuthorWish(author: string, id: number, book: string | null): Promise<ReadingFeatureResult<AuthorWorks>>;
   saveAuthorPick(author: string, book: string, note: string): Promise<ReadingFeatureResult<AuthorWorks>>;

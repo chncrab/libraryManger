@@ -236,6 +236,12 @@ function restoreData(db: DB, paths: LibraryPaths, data: Data) {
       (data.views !== null && typeof data.views !== "string")) invalid();
   db.pragma("defer_foreign_keys = ON");
   db.exec("DELETE FROM cover_queue");
+  const favorites = db.prepare(`SELECT f.account_id AS account, f.author_id AS id, f.created_at AS date, a.name
+    FROM author_favorites f JOIN authors a ON a.id=f.author_id`).all() as
+    { account: string; id: number; date: string; name: string }[];
+  const reviewOwners = db.prepare(`SELECT o.review_id AS id, o.account_id AS account, r.file_name AS file
+    FROM author_review_owners o JOIN reviews r ON r.id=o.review_id`).all() as
+    { id: number; account: string; file: string }[];
   for (const table of [...tables].reverse()) db.exec("DELETE FROM " + identifier(table));
   tables.forEach((table, index) => {
     const names = columns(db, table).map((col) => col.name);
@@ -245,7 +251,7 @@ function restoreData(db: DB, paths: LibraryPaths, data: Data) {
     for (const row of rows) {
       if (!Array.isArray(row) || row.length !== names.length || row.some((value) =>
         value !== null && typeof value !== "string" && (typeof value !== "number" || !Number.isFinite(value)))) invalid();
-      for (const col of ["cover_file", "file_name"]) {
+      for (const col of ["cover_file", "file_name", "avatar_file"]) {
         const colIndex = names.indexOf(col);
         if (colIndex >= 0 && table !== "import_batches" && !safeName(row[colIndex])) invalid();
       }
@@ -260,6 +266,12 @@ function restoreData(db: DB, paths: LibraryPaths, data: Data) {
       insert.run(...row);
     }
   });
+  const keepFavorite = db.prepare(`INSERT OR IGNORE INTO author_favorites
+    SELECT ?, id, ? FROM authors WHERE id=? AND name=?`);
+  for (const entry of favorites) keepFavorite.run(entry.account, entry.date, entry.id, entry.name);
+  const keepOwner = db.prepare(`INSERT OR IGNORE INTO author_review_owners
+    SELECT id, ? FROM reviews WHERE id=? AND file_name=?`);
+  for (const entry of reviewOwners) keepOwner.run(entry.account, entry.id, entry.file);
   db.prepare("DELETE FROM settings WHERE key = ?").run(VIEW_CONFIG_KEY);
   if (data.views !== null) db.prepare("INSERT INTO settings(key, value) VALUES (?, ?)").run(VIEW_CONFIG_KEY, data.views);
   rebuildAllFts(db);

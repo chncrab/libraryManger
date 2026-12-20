@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { BOOK_AI_PUBLICATION_DATE_RULE, DEFAULT_BOOK_AI_PROMPT, type BookAiPublicSettings, type BookAiResult, type BookAiSettings } from "../shared/bookAi";
 import { DEFAULT_INTERVAL_SECONDS, MAX_INTERVAL_SECONDS, MIN_INTERVAL_SECONDS, parseIntervalSeconds } from "../shared/intervalSeconds";
-import { checkBookAi, fillBookAi } from "./services/bookAiClient";
+import { checkBookAi, fillBookAi, suggestAuthorAi } from "./services/bookAiClient";
 import { bookAiCategories, object, smallText } from "./services/bookAiResult";
 import { providerUrl } from "./services/bookAiTools";
 import { readConfig, writeConfig, type AppConfig } from "./services/libraryService";
@@ -192,6 +192,18 @@ export function registerBookAiIpc(window: () => BrowserWindow | null) {
   handle("book-ai:test", (value, supplied) => {
     const settings = config(value);
     return checkBookAi(settings, keyFor(settings.baseUrl, supplied), AbortSignal.timeout(TASK_TIMEOUT));
+  });
+  handle("book-ai:author", (value) => {
+    const input = object(value);
+    const name = smallText(input?.name, 256);
+    if (!name) throw new Error("请选择作者");
+    const { settings } = saved();
+    if (!settings.baseUrl || !settings.model) throw new Error("请先在设置中填写 AI 接口地址和模型名");
+    const sampleTitles = Array.isArray(input?.sampleTitles)
+      ? input.sampleTitles.slice(0, 3).map((title) => smallText(title, 256)).filter(Boolean) : [];
+    return suggestAuthorAi(settings, keyFor(settings.baseUrl), {
+      name, originalName: smallText(input?.originalName, 256), country: smallText(input?.country, 80), sampleTitles
+    }, AbortSignal.timeout(TASK_TIMEOUT));
   });
   handle("book-ai:fill", async (value) => {
     const request = object(value);

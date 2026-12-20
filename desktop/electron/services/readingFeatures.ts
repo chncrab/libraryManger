@@ -210,6 +210,19 @@ function annualData(db: DB, account: string) {
 
 function authorWorks(db: DB, account: string, author: string): AuthorWorks {
   if (typeof author !== "string" || !author.trim() || author.length > 256) return { books: [], wishes: [] };
+  const books = authorBooks(db, account, author);
+  const visibleIds = new Set(books.map((item) => item.id));
+  const wishes = db.prepare(`SELECT id, title, publication, book_id AS bookId FROM author_wishes
+    WHERE account_id=? AND author=? ORDER BY publication='', publication, title`).all(account, author) as AuthorWish[];
+  const pick = db.prepare("SELECT book_id AS bookId, note FROM author_picks WHERE account_id=? AND author=?").get(account, author) as AuthorWorks["pick"];
+  return {
+    books,
+    wishes: wishes.map((wish) => wish.bookId && !visibleIds.has(wish.bookId) ? { ...wish, bookId: null } : wish),
+    pick: pick && visibleIds.has(pick.bookId) ? pick : undefined
+  };
+}
+
+export function authorBooks(db: DB, account: string, author: string | number) {
   const rows = db.prepare(`SELECT b.id, b.title, b.media_type AS mediaType,
     b.series_id AS seriesId, COALESCE(NULLIF(s.zh_name, ''), s.name, '') AS seriesName,
     COALESCE(s.name, '') AS seriesOriginalName,
@@ -224,24 +237,16 @@ function authorWorks(db: DB, account: string, author: string): AuthorWorks {
     LEFT JOIN series s ON s.id=b.series_id
     LEFT JOIN reading_wishes w ON w.account_id=? AND w.book_id=b.id AND w.archived=0
     WHERE b.deleted_at IS NULL AND
-    EXISTS (SELECT 1 FROM book_authors ba JOIN authors a ON a.id=ba.author_id WHERE ba.book_id=b.id AND a.name=?)
+    EXISTS (SELECT 1 FROM book_authors ba JOIN authors a ON a.id=ba.author_id
+      WHERE ba.book_id=b.id AND ${typeof author === "number" ? "a.id" : "a.name"}=?)
     ORDER BY publication='', publication, b.title`).all(account, account, account, account, account, author) as
     (Omit<AuthorBook, "owned" | "read" | "reading" | "currentRead" | "states"> & {
       states: string; ebookState: string; read: number; reading: number; currentRead: number
     })[];
-  const books = rows.map(({ states, ebookState, read, reading, currentRead, ...row }) => {
+  return rows.map(({ states, ebookState, read, reading, currentRead, ...row }) => {
     const tags = JSON.parse(states) as string[];
     return { ...row, states: tags, read: !!read, reading: !!reading, currentRead: !!currentRead, owned: hasCopy(tags, ebookState) };
   });
-  const visibleIds = new Set(books.map((item) => item.id));
-  const wishes = db.prepare(`SELECT id, title, publication, book_id AS bookId FROM author_wishes
-    WHERE account_id=? AND author=? ORDER BY publication='', publication, title`).all(account, author) as AuthorWish[];
-  const pick = db.prepare("SELECT book_id AS bookId, note FROM author_picks WHERE account_id=? AND author=?").get(account, author) as AuthorWorks["pick"];
-  return {
-    books,
-    wishes: wishes.map((wish) => wish.bookId && !visibleIds.has(wish.bookId) ? { ...wish, bookId: null } : wish),
-    pick: pick && visibleIds.has(pick.bookId) ? pick : undefined
-  };
 }
 
 function saveWish(db: DB, account: string, author: string, wish: { title: string; publication: string }) {
