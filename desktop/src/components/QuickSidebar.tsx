@@ -5,6 +5,7 @@ import { loadJson, saveJson } from "../store";
 import { categoryTagStyle } from "./CategoryTagDialog";
 import CtxMenu from "./CtxMenu";
 import { quickSelection, type QuickSelectionAction } from "./quickSelection";
+import { SHIPPING_STATE } from "../../shared/ownershipStates";
 
 const headings = { reading: "阅读状态", states: "拥有", categories: "分类", media: "媒介", cover: "封面", decades: "出版年代", series: "系列（按册数）" };
 type Section = keyof typeof headings;
@@ -115,7 +116,7 @@ export default function QuickSidebar({ facets, pending, rules, joins, onToggleJo
   const render: Record<Section, ReactNode> = {
     reading: <>{allItem("read")}{Object.entries(READING_FACETS).map(([value, label]) => item({ kind: "read", value }, label,
       value === "read" ? "至少读完一次" : value === "reread" ? "曾读完且在读，或读完两次以上" : undefined))}</>,
-    states: ["已拥有", "实体", "电子书", "私印", "预定中", "购物车", "无"].map(value => item({ kind: "state", value })),
+    states: ["已拥有", "实体", "电子书", "私印", "预定中", "购物车", SHIPPING_STATE, "无"].map(value => item({ kind: "state", value })),
     categories: <>
       <div>
         <button type="button" className="facet quick-facet quick-branch" aria-expanded={countryExpanded} onClick={() => toggleFold("cat:country")}>

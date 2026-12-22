@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { FacetItem, Facets, ViewUnit } from "../../shared/types";
 import CategoryTagDialog, { categoryTagStyle } from "./CategoryTagDialog";
 import { stateTagStyle } from "./stateColors";
+import { OWNERSHIP_STATES } from "../../shared/ownershipStates";
 
 export interface FilterState {
   /** 临时媒介。视图预设了媒介时不用这一条 */
@@ -75,7 +76,7 @@ export default function Sidebar({ facets, filter, presetMedia = "", unit = "book
   }
   for (const c of cats) if (!shown.some((x) => x.c.name === c.name)) shown.push({ c, depth: c.parentId ? 1 : 0 });
 
-  const states = ["实体", "私印", "电子书", "预定中", "购物车", "无"]
+  const states = OWNERSHIP_STATES
     .map((s) => ({ name: s, n: n(facets.states, s) }))
     .filter((x) => x.n > 0);
 

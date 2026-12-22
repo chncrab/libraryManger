@@ -308,5 +308,19 @@ if (process.argv.includes("--after-recreate")) {
   await request("/web/accounts/" + readerB.id, { method: "DELETE" });
   await request(api + "/books/" + id, { token: b.token, status: 401 });
   assert.equal((await get(api + "/books/" + id, a.token)).book.title, "冬夜列车");
+  const shippingBook = (await command(admin.token, "books:createDraft", [{ title: "合成发货测试" }])).book;
+  const setStock = async (states) => (await command(admin.token, "books:update", [shippingBook.id, { states }])).states.sort();
+  assert.deepEqual(await setStock(["无", "预定中", "购物车", "实体", "私印", "发货"]), ["发货", "实体", "私印"]);
+  for (const conflict of ["预定中", "购物车", "无"]) {
+    assert.deepEqual(await setStock(["发货", "电子书", conflict]), [conflict, "电子书"].sort());
+  }
+  assert.deepEqual(await setStock(["发货"]), ["发货"]);
+  const shippingFilter = { quickFacets: [{ kind: "state", value: "发货" }] };
+  const noStockFilter = { quickFacets: [{ kind: "state", value: "无" }] };
+  assert.ok((await command(a.token, "books:list", [shippingFilter])).rows.some((book) => book.id === shippingBook.id));
+  assert.ok(!(await command(a.token, "books:list", [noStockFilter])).rows.some((book) => book.id === shippingBook.id));
+  assert.equal((await command(a.token, "books:facets", ["", shippingFilter, "book"])).quickCounts["state:发货"], 1);
+  await command(admin.token, "books:delete", [shippingBook.id]);
+  console.log("发货与库存互斥规则、筛选及计数通过");
   console.log("首次设置、共享书库、隔离的阅读记录、权限、头像与皮肤通过");
 }

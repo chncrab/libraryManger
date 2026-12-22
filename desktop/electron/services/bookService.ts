@@ -7,6 +7,7 @@ import { BOOK_SEARCH_FIELDS, parseBookSearch, type BookSearchFieldTerm } from ".
 import { seriesDisplay } from "../../shared/seriesText";
 import { customOfBooks } from "./fieldService";
 import { storedEditionIsbn, loadBookEditions } from "./isbnStorage";
+import { OWNERSHIP_STATES, SHIPPING_STATE } from "../../shared/ownershipStates";
 
 /* 多字段排序：每个 key 对应一个可比较的表达式，方向另加。
    评分与读过日期这类有大量空值，空值统一沉到最后，不随升降序翻面 */
@@ -36,7 +37,9 @@ const ORDER_COL: Record<string, string> = {
   categories:
     "(SELECT c.name FROM book_categories bc JOIN categories c ON c.id = bc.category_id WHERE bc.book_id = b.id ORDER BY c.tier, c.ord, c.name LIMIT 1) COLLATE NOCASE",
   states:
-    "(SELECT bs.state FROM book_states bs WHERE bs.book_id = b.id ORDER BY CASE bs.state WHEN '实体' THEN 1 WHEN '私印' THEN 2 WHEN '电子书' THEN 3 WHEN '预定中' THEN 4 WHEN '购物车' THEN 5 WHEN '无' THEN 6 ELSE 7 END, bs.state LIMIT 1) COLLATE NOCASE",
+    `(SELECT bs.state FROM book_states bs WHERE bs.book_id = b.id ORDER BY CASE bs.state
+      ${OWNERSHIP_STATES.map((state, index) => `WHEN '${state}' THEN ${index}`).join(" ")}
+      ELSE ${OWNERSHIP_STATES.length} END, bs.state LIMIT 1) COLLATE NOCASE`,
   ebook: "NULLIF(b.ebook_state, '') COLLATE NOCASE",
   updated: "b.updated_at",
   grade:
@@ -313,7 +316,7 @@ function quickFacetWhere(rule: CatalogFacetRule, alias: string): { sql: string; 
     params: []
   };
   if (value === "无") return { sql: `NOT EXISTS (SELECT 1 FROM book_states bs WHERE bs.book_id=${alias}.id
-    AND bs.state IN ('实体','预定中','购物车'))`, params: [] };
+    AND bs.state IN ('实体','预定中','购物车',?))`, params: [SHIPPING_STATE] };
   return { sql: `EXISTS (SELECT 1 FROM book_states bs WHERE bs.book_id=${alias}.id AND bs.state=?)`, params: [value] };
 }
 
@@ -765,7 +768,7 @@ function countQuickFacets(db: DB, metadata: Facets, query: BookQuery, unit: View
     ...Object.keys(READING_FACETS).map(value => ({ kind: "read", value })),
     ...["yes", "no"].map(value => ({ kind: "cover", value })),
     ...metadata.media.map(item => ({ kind: "media", value: item.name })),
-    ...["已拥有", "实体", "电子书", "私印", "预定中", "购物车", "无"].map(value => ({ kind: "state", value })),
+    ...["已拥有", ...OWNERSHIP_STATES].map(value => ({ kind: "state", value })),
     ...metadata.decades.map(item => ({ kind: "decade", value: String(item.name) }))
   ]);
   // Categories and series can be grouped in one pass. Only selected options

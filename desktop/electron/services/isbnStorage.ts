@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { DB } from "../db";
 import { normalizeIsbn } from "../../shared/isbnCore";
 import {
+  defaultPartLabels,
   isbnSourceUrl,
   normalizeDoubanSubject,
   type BookEdition,
@@ -89,10 +90,18 @@ export function validateBookEditions(value: unknown): BookEdition[] {
       return { label, isbn: normalized };
     });
 
-    const isbns: EditionIsbnItem[] = parsedIsbns.length <= 1
+    const requestedCount = raw.partCount;
+    if (requestedCount !== undefined && (!Number.isInteger(requestedCount) || requestedCount < 1 || requestedCount > 20)) {
+      throw new IsbnValidationError("藏本分册数量须为 1～20 的整数");
+    }
+    const partCount = Math.max(parsedIsbns.length, requestedCount ?? 1);
+    const labels = defaultPartLabels(partCount);
+    const isbns: EditionIsbnItem[] = partCount === 1
       ? (parsedIsbns.length === 1 && parsedIsbns[0].isbn ? [{ label: "", isbn: parsedIsbns[0].isbn }] : parsedIsbns.length === 1 ? [{ label: "", isbn: "" }] : [])
-      : parsedIsbns;
-    const partCount = isbns.length > 1 ? isbns.length : 1;
+      : Array.from({ length: partCount }, (_, index) => ({
+        label: parsedIsbns[index]?.label || labels[index],
+        isbn: parsedIsbns[index]?.isbn || ""
+      }));
 
     return {
       ...(id ? { id } : {}),

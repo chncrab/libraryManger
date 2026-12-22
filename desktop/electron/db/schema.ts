@@ -6,6 +6,7 @@
 import { rebuildAllFts } from "./fts";
 import { mirrorReadingSummary, MONOTONIC_READING_ENTRIES_SCHEMA, READING_FEATURES_SCHEMA } from "./readingEntriesSchema";
 import type { DB } from "./index";
+import { SHIPPING_COLOR, SHIPPING_STATE } from "../../shared/ownershipStates";
 
 export type Migration = {
   version: number;
@@ -542,5 +543,21 @@ export const MIGRATIONS: Migration[] = [
       review_id INTEGER PRIMARY KEY REFERENCES reviews(id) ON DELETE CASCADE,
       account_id TEXT NOT NULL
     );
+  ` },
+  { version: 29, name: "shipping_ownership_state", sql: `
+    UPDATE field_options SET ord = ord + 1
+     WHERE field_id = (SELECT id FROM fields WHERE key = 'states')
+       AND ord > (SELECT MIN(cart.ord) FROM field_options cart
+                   WHERE cart.field_id = field_options.field_id AND cart.name = '购物车' AND cart.deleted_at IS NULL)
+       AND NOT EXISTS (SELECT 1 FROM field_options shipping WHERE shipping.field_id = field_options.field_id
+                         AND shipping.name = '${SHIPPING_STATE}' AND shipping.deleted_at IS NULL);
+    INSERT INTO field_options (field_id, name, color, ord)
+      SELECT f.id, '${SHIPPING_STATE}', '${SHIPPING_COLOR}', COALESCE(
+        (SELECT MIN(cart.ord) + 1 FROM field_options cart
+          WHERE cart.field_id = f.id AND cart.name = '购物车' AND cart.deleted_at IS NULL),
+        (SELECT COALESCE(MAX(existing.ord), 0) + 1 FROM field_options existing WHERE existing.field_id = f.id))
+      FROM fields f WHERE f.key = 'states'
+       AND NOT EXISTS (SELECT 1 FROM field_options shipping WHERE shipping.field_id = f.id
+                         AND shipping.name = '${SHIPPING_STATE}' AND shipping.deleted_at IS NULL);
   ` }
 ];

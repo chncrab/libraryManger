@@ -9,8 +9,10 @@ import {
   type BookAiPublicSettings
 } from "../../shared/bookAi";
 import { isSameSeriesVolume, type DraftBookInput, type NewBookInput, type NewBookOptions, type NewBookResult, type SeriesVolume } from "../../shared/bookCreation";
-import type { BookEdition } from "../../shared/isbn";
+import { defaultPartLabels, editionReference, normalizeDoubanSubject, type BookEdition } from "../../shared/isbn";
+import { stripMangaVolume } from "../../shared/bookAiClues";
 import { normalizeIsbn } from "../../shared/isbnCore";
+import { OWNERSHIP_STATES } from "../../shared/ownershipStates";
 import type { CatNode, FieldDef } from "../../shared/types";
 import { categoryTagStyle } from "./CategoryTagDialog";
 import { useBookAiOutput } from "./BookAiOutput";
@@ -40,6 +42,7 @@ const SERIES_COLS: { key: string; label: string; frozen?: boolean; w: number }[]
   { key: "editionPublisher", label: "现版出版社", w: 134 },
   { key: "editionPublishDate", label: "现版出版日期", w: 98 },
   { key: "editionBoxSet", label: "套装", w: 92 },
+  { key: "editionPartCount", label: "册数", w: 58 },
   { key: "editionDoubanSubject", label: "豆瓣 Subject", w: 108 }
 ];
 
@@ -61,6 +64,7 @@ interface VolRow {
   editionPublisher: string;
   editionPublishDate: string;
   editionBoxSet: string;
+  editionPartCount: string;
   editionDoubanSubject: string;
 }
 
@@ -82,6 +86,7 @@ const blankVol = (idx = ""): VolRow => ({
   editionPublisher: "",
   editionPublishDate: "",
   editionBoxSet: "",
+  editionPartCount: "",
   editionDoubanSubject: ""
 });
 
@@ -120,6 +125,7 @@ function readSingleFromDraft(d?: DraftBookInput): VolRow {
     editionPublisher: ed?.publisher || "",
     editionPublishDate: ed?.publishDate || "",
     editionBoxSet: ed?.boxSet || "",
+    editionPartCount: ed && ed.partCount > 1 ? String(ed.partCount) : "",
     editionDoubanSubject: ed?.doubanSubject || ""
   };
 }
@@ -127,11 +133,18 @@ function readSingleFromDraft(d?: DraftBookInput): VolRow {
 function mergeCandidateIntoRow(cur: VolRow, item: BookAiCandidate, allowedCats: string[], overwrite: boolean): VolRow {
   const pick = (a: string, b?: string) => (b && (overwrite || !a.trim()) ? b : a);
   const ed = item.edition;
+  const normalizedTitle = (value: string, suggested?: string) => {
+    if (item.mediaType === "漫画" && item.seriesIndex != null && suggested) {
+      const base = stripMangaVolume(value, item.seriesIndex).title;
+      if (base !== value && base.normalize("NFKC") === suggested.normalize("NFKC")) return suggested;
+    }
+    return pick(value, suggested);
+  };
   return {
     ...cur,
-    title: pick(cur.title, item.title),
+    title: normalizedTitle(cur.title, item.title),
     seriesIndex: item.seriesIndex != null && (overwrite || !cur.seriesIndex.trim()) ? String(item.seriesIndex) : cur.seriesIndex,
-    originalTitle: pick(cur.originalTitle, item.originalTitle),
+    originalTitle: normalizedTitle(cur.originalTitle, item.originalTitle),
     subtitle: pick(cur.subtitle, item.subtitle),
     originalSubtitle: pick(cur.originalSubtitle, item.originalSubtitle),
     publishDate: pick(cur.publishDate, item.publishDate),
@@ -142,25 +155,35 @@ function mergeCandidateIntoRow(cur: VolRow, item: BookAiCandidate, allowedCats: 
     editionPublisher: pick(cur.editionPublisher, ed?.publisher),
     editionPublishDate: pick(cur.editionPublishDate, ed?.publishDate),
     editionBoxSet: pick(cur.editionBoxSet, ed?.boxSet),
+    editionPartCount: pick(cur.editionPartCount, ed?.partCount == null ? undefined : String(ed.partCount)),
     editionDoubanSubject: pick(cur.editionDoubanSubject, ed?.doubanSubject),
     categories: allowedCats.length && (overwrite || cur.categories.length === 0) ? [...new Set(allowedCats)] : cur.categories
   };
 }
 
-function rowToEdition(r: VolRow): BookEdition | undefined {
+function rowToEdition(r: VolRow, existing?: BookEdition): BookEdition | undefined {
   const hasAny = r.editionName.trim() || r.editionIsbn.trim() || r.editionPublisher.trim() ||
-    r.editionPublishDate.trim() || r.editionBoxSet.trim() || r.editionDoubanSubject.trim();
+    r.editionPublishDate.trim() || r.editionBoxSet.trim() || r.editionPartCount.trim() || r.editionDoubanSubject.trim();
   if (!hasAny) return undefined;
   const isbn = r.editionIsbn.trim();
+  const partCount = Math.min(20, Math.max(1, Number(r.editionPartCount) || existing?.partCount || 1));
+  const existingIsbns = existing?.isbns || [];
+  const firstWithIsbn = existingIsbns.findIndex((part) => Boolean(part.isbn.trim()));
+  const indexedIsbn = firstWithIsbn >= 0 && firstWithIsbn < partCount ? firstWithIsbn : 0;
+  const labels = defaultPartLabels(partCount);
+  const isbns = Array.from({ length: partCount }, (_, index) => ({
+    label: partCount === 1 ? "" : existingIsbns[index]?.label || labels[index],
+    isbn: index === indexedIsbn && isbn ? normalizeIsbn(isbn) || isbn : existingIsbns[index]?.isbn || ""
+  }));
   return {
     name: r.editionName.trim(),
     publishDate: r.editionPublishDate.trim(),
     publisher: r.editionPublisher.trim(),
-    partCount: 1,
-    isbns: isbn ? [{ label: "", isbn: normalizeIsbn(isbn) || isbn }] : [],
+    partCount,
+    isbns: partCount > 1 || isbn || existingIsbns.length ? isbns : [],
     boxSet: r.editionBoxSet.trim(),
     shelfLocation: "",
-    ...(r.editionDoubanSubject.trim() ? { doubanSubject: r.editionDoubanSubject.trim() } : {})
+    ...(r.editionDoubanSubject.trim() ? { doubanSubject: normalizeDoubanSubject(r.editionDoubanSubject) || r.editionDoubanSubject.trim() } : {})
   };
 }
 
@@ -225,6 +248,7 @@ export default function AiWorkbenchModal({
   const [singleMediaType, setSingleMediaType] = useState<"小说" | "漫画">(
     initialDraft?.mediaType === "漫画" ? "漫画" : "小说"
   );
+  const singleMediaEdited = useRef(false);
   const [singleSeriesName, setSingleSeriesName] = useState(initialDraft?.seriesName || "");
   const [singleSeriesOriginal, setSingleSeriesOriginal] = useState(initialDraft?.seriesOriginal || "");
   const [singleRow, setSingleRow] = useState<VolRow>(() => readSingleFromDraft(initialDraft));
@@ -259,7 +283,7 @@ export default function AiWorkbenchModal({
 
   const stateOptions = useMemo(() => {
     const f = fields.find((x) => x.patchKey === "states");
-    return f?.options?.map((o) => o.name) ?? ["实体", "电子书", "私印", "预定中", "购物车", "无"];
+    return f?.options?.map((o) => o.name) ?? [...OWNERSHIP_STATES];
   }, [fields]);
 
   const catGroups = useMemo(() => {
@@ -308,6 +332,7 @@ export default function AiWorkbenchModal({
     setSingleAuthorOriginals(initialDraft?.authorOriginals?.join("、") || "");
     setSingleCountry(initialDraft?.country || "");
     setSingleMediaType(initialDraft?.mediaType === "漫画" ? "漫画" : "小说");
+    singleMediaEdited.current = false;
     setSingleSeriesName(initialDraft?.seriesName || "");
     setSingleSeriesOriginal(initialDraft?.seriesOriginal || "");
     setSingleRow(readSingleFromDraft(initialDraft));
@@ -318,14 +343,15 @@ export default function AiWorkbenchModal({
     setSharedCountry(initialDraft?.country || "");
     setSharedMediaType(initialDraft?.mediaType === "漫画" ? "漫画" : "小说");
     setSharedCats(initialDraft?.categories ? [...initialDraft.categories] : []);
-    setDoubanOn(Boolean(edIsbn));
+    const edSubject = initialDraft?.editions?.[0]?.doubanSubject;
+    setDoubanOn(Boolean(edIsbn || edSubject));
     setOverwrite(false);
     setTraceOpen(false);
     void window.bookAi.settings().then((r) => {
       if (r.ok) {
         setSettings(r.value);
         setWikiOn(r.value.wiki !== false);
-        if (edIsbn) setDoubanOn(true);
+        if (edIsbn || edSubject) setDoubanOn(true);
       }
     }).catch(() => undefined);
     void api.newBookOptions().then((opts) => {
@@ -461,9 +487,12 @@ export default function AiWorkbenchModal({
     if (item.authors.length && (forceOverwrite || !singleClueAuthor.trim())) setSingleClueAuthor(item.authors.join("、"));
     if (item.authorOriginals?.length && (forceOverwrite || !singleAuthorOriginals.trim())) setSingleAuthorOriginals(item.authorOriginals.join("、"));
     if (item.country && (forceOverwrite || !singleCountry.trim())) setSingleCountry(item.country);
-    if (item.mediaType && (forceOverwrite || !singleMediaType)) setSingleMediaType(item.mediaType === "漫画" ? "漫画" : "小说");
+    if (item.mediaType && (forceOverwrite || (purpose !== "existing" && !singleMediaEdited.current))) {
+      setSingleMediaType(item.mediaType === "漫画" ? "漫画" : "小说");
+    }
     if (item.seriesName && (forceOverwrite || !singleSeriesName.trim())) setSingleSeriesName(item.seriesName);
-    if (item.seriesOriginal && (forceOverwrite || !singleSeriesOriginal.trim())) setSingleSeriesOriginal(item.seriesOriginal);
+    if (item.seriesOriginal && (forceOverwrite || !singleSeriesOriginal.trim() ||
+      singleSeriesOriginal.trim() === singleSeriesName.trim())) setSingleSeriesOriginal(item.seriesOriginal);
   };
 
   const mergeSeriesResults = (items: BookAiCandidate[], targetRowId?: string) => {
@@ -517,13 +546,20 @@ export default function AiWorkbenchModal({
       : (isSeries ? sharedSeriesName.trim() : (singleClueTitle.trim() || singleRow.title.trim()));
     const queryAuthor = isSeries ? sharedAuthors.trim() : singleClueAuthor.trim();
     const firstIsbn = targetRow ? targetRow.firstEditionIsbn.trim() : singleClueFirstIsbn.trim();
-    const edIsbn = targetRow ? targetRow.editionIsbn.trim() : singleClueEditionIsbn.trim();
+    const ref = editionReference(targetRow ? targetRow.editionIsbn : singleClueEditionIsbn);
+    const edIsbn = ref && "isbn" in ref ? ref.isbn : "";
+    const edSubject = (ref && "doubanSubject" in ref ? ref.doubanSubject : "") ||
+      (!isSeries || targetRow ? normalizeDoubanSubject(targetRow?.editionDoubanSubject || singleRow.editionDoubanSubject) || "" : "");
+    if (!isSeries && singleClueEditionIsbn.trim() && !ref) {
+      setError("藏本 ISBN 或豆瓣条目格式无效");
+      return;
+    }
     const edIsbns = isSeries && !targetRow
       ? volRows.map((r) => r.editionIsbn.trim()).filter(Boolean)
       : (edIsbn ? [edIsbn] : []);
 
-    if (!queryTitle && !firstIsbn && !edIsbns.length) {
-      setError("请至少输入书名/系列名或 ISBN");
+    if (!queryTitle && !firstIsbn && !edIsbns.length && !edSubject) {
+      setError("请至少输入书名、系列名、ISBN 或豆瓣条目");
       return;
     }
 
@@ -541,6 +577,7 @@ export default function AiWorkbenchModal({
         author: queryAuthor,
         ...(firstIsbn ? { firstEditionIsbn: firstIsbn } : {}),
         ...(edIsbn ? { editionIsbn: edIsbn } : {}),
+        ...(edSubject ? { editionDoubanSubject: edSubject } : {}),
         ...(edIsbns.length > 0 ? { editionIsbns: edIsbns } : {}),
         ...(isSeries && !targetRow ? {
           series: {
@@ -558,7 +595,7 @@ export default function AiWorkbenchModal({
         } : {}),
         toolsOverride: {
           wiki: wikiOn,
-          doubanIsbn: doubanOn || edIsbns.length > 0
+          doubanIsbn: doubanOn
         },
         categories: knownCategories
       });
@@ -638,20 +675,13 @@ export default function AiWorkbenchModal({
   }
 
   function buildSingleDraft(extraCats: string[] = []): DraftBookInput {
-    const ed = rowToEdition(singleRow);
     const prevEds = initialDraft?.editions;
+    const ed = rowToEdition(singleRow, prevEds?.[0]);
     let nextEditions: BookEdition[] | undefined;
     if (prevEds?.length) {
       if (ed) {
         const cloned = prevEds.map((item) => ({ ...item, isbns: item.isbns.map((x) => ({ ...x })) }));
         const first = cloned[0];
-        const firstIsbnNow = first.isbns.find((x) => x.isbn.trim())?.isbn || "";
-        const editedIsbn = ed.isbns[0]?.isbn || "";
-        const nextIsbns = editedIsbn && editedIsbn !== firstIsbnNow
-          ? (first.isbns.length
-            ? [{ ...first.isbns[0], isbn: editedIsbn }, ...first.isbns.slice(1)]
-            : ed.isbns)
-          : first.isbns;
         cloned[0] = {
           ...first,
           name: ed.name || first.name,
@@ -659,7 +689,8 @@ export default function AiWorkbenchModal({
           publisher: ed.publisher || first.publisher,
           boxSet: ed.boxSet || first.boxSet,
           ...(ed.doubanSubject || first.doubanSubject ? { doubanSubject: ed.doubanSubject || first.doubanSubject } : {}),
-          isbns: nextIsbns
+          partCount: ed.partCount,
+          isbns: ed.isbns
         };
         nextEditions = cloned;
       }
@@ -726,6 +757,11 @@ export default function AiWorkbenchModal({
 
   async function submitSingle() {
     setError("");
+    const count = Number(singleRow.editionPartCount);
+    if (singleRow.editionPartCount && (!Number.isInteger(count) || count < 1 || count > 20)) {
+      setError("藏本册数须为 1～20 的整数");
+      return;
+    }
     if (purpose === "draft" || purpose === "existing") {
       if (purpose === "existing" && newCats.some((n) => n.checked) && canCreateCategory) {
         setSaving(true);
@@ -757,6 +793,11 @@ export default function AiWorkbenchModal({
     const active = volRows.filter((r) => r.include && (r.title.trim() || r.originalTitle.trim()));
     if (!active.length) { setError("请至少勾选并填写一卷书名"); return; }
     if (active.some((r) => !r.title.trim())) { setError("请填写所有勾选卷册的中文书名"); return; }
+    if (active.some((r) => r.editionPartCount && (!Number.isInteger(Number(r.editionPartCount)) ||
+        Number(r.editionPartCount) < 1 || Number(r.editionPartCount) > 20))) {
+      setError("藏本册数须为 1～20 的整数");
+      return;
+    }
     setSaving(true);
     try {
       const createdNew = await ensureCheckedNewCategories();
@@ -945,12 +986,21 @@ export default function AiWorkbenchModal({
                   <input
                     className={singleClueEditionIsbn.trim() ? "auto-lit" : ""}
                     value={singleClueEditionIsbn}
+                    aria-label="藏本 ISBN"
                     onChange={(e) => {
                       const val = e.target.value;
                       setSingleClueEditionIsbn(val);
-                      if (val.trim()) setDoubanOn(true);
+                      if (editionReference(val)) setDoubanOn(true);
                     }}
-                    placeholder="如 9787513352116"
+                    onBlur={(e) => {
+                      const identified = editionReference(e.currentTarget.value);
+                      if (identified) {
+                        setSingleRow((row) => "isbn" in identified
+                          ? { ...row, editionIsbn: identified.isbn, editionDoubanSubject: row.editionIsbn === identified.isbn ? row.editionDoubanSubject : "" }
+                          : { ...row, editionDoubanSubject: identified.doubanSubject, editionIsbn: row.editionDoubanSubject === identified.doubanSubject ? row.editionIsbn : "" });
+                      }
+                    }}
+                    placeholder="ISBN 或豆瓣条目链接"
                   />
                 </div>
               </>
@@ -1065,12 +1115,16 @@ export default function AiWorkbenchModal({
                   <div className="aiwb-kv"><label>国籍</label><input value={singleCountry} onChange={(e) => setSingleCountry(e.target.value)} /></div>
                   <div className="aiwb-kv">
                     <label>媒介</label>
-                    <select value={singleMediaType} onChange={(e) => setSingleMediaType(e.target.value === "漫画" ? "漫画" : "小说")}>
+                    <select value={singleMediaType} onChange={(e) => {
+                      singleMediaEdited.current = true;
+                      setSingleMediaType(e.target.value === "漫画" ? "漫画" : "小说");
+                    }}>
                       <option value="小说">小说</option>
                       <option value="漫画">漫画</option>
                     </select>
                   </div>
                   <div className="aiwb-kv"><label>系列名</label><input value={singleSeriesName} onChange={(e) => setSingleSeriesName(e.target.value)} /></div>
+                  <div className="aiwb-kv"><label>系列原名</label><input aria-label="系列原名" value={singleSeriesOriginal} onChange={(e) => setSingleSeriesOriginal(e.target.value)} /></div>
                   <div className="aiwb-kv"><label>卷号</label><input value={singleRow.seriesIndex} onChange={(e) => setSingleRow((r) => ({ ...r, seriesIndex: e.target.value }))} /></div>
                 </div>
                 <div className="aiwb-card">
@@ -1081,8 +1135,27 @@ export default function AiWorkbenchModal({
                   <div className="aiwb-kv"><label>版本名</label><input value={singleRow.editionName} onChange={(e) => setSingleRow((r) => ({ ...r, editionName: e.target.value }))} /></div>
                   <div className="aiwb-kv"><label>现版出版社</label><input value={singleRow.editionPublisher} onChange={(e) => setSingleRow((r) => ({ ...r, editionPublisher: e.target.value }))} /></div>
                   <div className="aiwb-kv"><label>现版日期</label><input value={singleRow.editionPublishDate} onChange={(e) => setSingleRow((r) => ({ ...r, editionPublishDate: e.target.value }))} /></div>
-                  <div className="aiwb-kv"><label>现版 ISBN</label><input value={singleRow.editionIsbn} onChange={(e) => setSingleRow((r) => ({ ...r, editionIsbn: e.target.value }))} /></div>
-                  <div className="aiwb-kv"><label>豆瓣 Subject</label><input value={singleRow.editionDoubanSubject} onChange={(e) => setSingleRow((r) => ({ ...r, editionDoubanSubject: e.target.value }))} /></div>
+                  <div className="aiwb-kv"><label>套装名</label><input aria-label="套装名" value={singleRow.editionBoxSet} onChange={(e) => setSingleRow((r) => ({ ...r, editionBoxSet: e.target.value }))} /></div>
+                  <div className="aiwb-kv"><label>册数</label><input aria-label="册数" type="number" min={1} max={20} step={1} value={singleRow.editionPartCount} onChange={(e) => setSingleRow((r) => ({ ...r, editionPartCount: e.target.value }))} /></div>
+                  <div className="aiwb-kv"><label>现版 ISBN</label><input aria-label="现版 ISBN" value={singleRow.editionIsbn} onChange={(e) => {
+                    const value = e.target.value;
+                    const ref = editionReference(value);
+                    setSingleClueEditionIsbn(value);
+                    if (ref) setDoubanOn(true);
+                    setSingleRow((r) => ref && "doubanSubject" in ref && !/^\d+$/.test(value)
+                      ? { ...r, editionDoubanSubject: ref.doubanSubject, editionIsbn: r.editionDoubanSubject === ref.doubanSubject ? r.editionIsbn : "" }
+                      : { ...r, editionIsbn: ref && "isbn" in ref ? ref.isbn : value,
+                        editionDoubanSubject: ref && "isbn" in ref && ref.isbn !== r.editionIsbn ? "" : r.editionDoubanSubject });
+                  }} onBlur={(e) => {
+                    const ref = editionReference(e.currentTarget.value);
+                    if (ref && "doubanSubject" in ref) setSingleRow((r) => ({ ...r, editionDoubanSubject: ref.doubanSubject, editionIsbn: "" }));
+                  }} placeholder="ISBN 或豆瓣条目链接" /></div>
+                  <div className="aiwb-kv"><label>豆瓣 Subject</label><input aria-label="豆瓣 Subject" value={singleRow.editionDoubanSubject} onChange={(e) => {
+                    const value = e.target.value;
+                    const id = normalizeDoubanSubject(value);
+                    if (id) setDoubanOn(true);
+                    setSingleRow((r) => ({ ...r, editionDoubanSubject: id ?? value }));
+                  }} /></div>
                   <div className="aiwb-kv">
                     <label>拥有状态</label>
                     <select value={singleRow.states} onChange={(e) => setSingleRow((r) => ({ ...r, states: e.target.value }))}>

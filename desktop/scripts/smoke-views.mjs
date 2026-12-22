@@ -501,6 +501,113 @@ fs.watchFile(closeRequest, { interval: 100, persistent: false }, (stat) => {
     app = await launch();
     await waitForApp();
 
+    if (process.argv.includes("--ai-isbn-only")) {
+      await until("左侧发货筛选出现", () => query('.side button.facet[title^="发货 ·"]'));
+      check("左侧发货、购物车和预定中共用同一标签样式", await run(() => {
+        const names = ["发货", "购物车", "预定中"];
+        const labels = names.map(name =>
+          document.querySelector(`.side button.facet[title^="${name} ·"]`)?.firstElementChild);
+        if (!labels.every((label, index) => label?.matches("span") &&
+          !label.attributes.length && !label.childElementCount &&
+          label.textContent === names[index])) return false;
+        const expected = getComputedStyle(labels[0]);
+        return labels.slice(1).every(label => {
+          const actual = getComputedStyle(label);
+          return ["font", "padding", "background-color", "border-top-color"].every(property =>
+            actual.getPropertyValue(property) === expected.getPropertyValue(property));
+        });
+      }));
+      const icon = 'tr[data-book-id="n1"] .iconcell';
+      await until("测试书目出现", () => query(icon));
+      await run((selector) => document.querySelector(selector).click(), icon);
+      await until("详情库存栏出现", () => query(".drawer.on .catalog-inventory"));
+      const shipping = '.drawer.on .catalog-inventory button[aria-label="发货"]';
+      await run((selector) => document.querySelector(selector).click(), shipping);
+      check("右侧发货图标选中时有边框", await run((selector) => {
+        const button = document.querySelector(selector);
+        return button.getAttribute("aria-pressed") === "true" &&
+          getComputedStyle(button).borderTopColor !== "rgba(0, 0, 0, 0)";
+      }, shipping));
+      await run((selector) => document.querySelector(selector).click(), shipping);
+      await run(() => document.querySelector('.drawer.on button[title="AI 补缺此书缺失字段"]').click());
+      await until("AI 补缺打开", () => query('.aiwb-shell[aria-label="AI 补缺"]'));
+      const setInput = (label, value) => run((name, value) => {
+        const input = document.querySelector(`.aiwb-shell input[aria-label="${name}"]`);
+        input.focus();
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, value);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        input.blur();
+      }, label, value);
+      const readInput = (label) => run((name) => document.querySelector(`.aiwb-shell input[aria-label="${name}"]`).value, label);
+      await setInput("藏本 ISBN", "https://book.douban.com/subject/37270350/");
+      check("在藏本 ISBN 线索识别豆瓣条目链接", await readInput("豆瓣 Subject") === "37270350" && await readInput("现版 ISBN") === "");
+      await setInput("藏本 ISBN", "https://book.douban.com/isbn/978-7-5583-5226-3/");
+      check("在藏本 ISBN 线索识别豆瓣 ISBN 链接", await readInput("现版 ISBN") === "9787558352263");
+      await setInput("豆瓣 Subject", "https://book.douban.com/subject/37270350/");
+      await setInput("套装名", "合成两册套装");
+      await setInput("册数", "2");
+      await setInput("系列原名", "合成シリーズ");
+      await run(() => [...document.querySelectorAll(".aiwb-shell button")].find(button => button.textContent.trim() === "填入草稿").click());
+      await until("AI 补缺退出", async () => !(await query(".aiwb-shell")));
+      await run(() => document.querySelector('.drawer.on button[aria-label="关闭"]').click());
+      await until("AI 补缺的藏本和系列原名落盘", () => run(async () => {
+        const { book } = await window.api.getBook("n1");
+        const edition = book.editions?.[0];
+        return book.seriesOriginal === "合成シリーズ" && edition?.boxSet === "合成两册套装" &&
+          edition?.partCount === 2 && edition?.isbns[0]?.isbn === "9787558352263" &&
+          edition?.doubanSubject === "37270350";
+      }));
+      checkNoExceptions();
+      return;
+    }
+
+    if (process.argv.includes("--shipping-only")) {
+      const stateCell = 'tr[data-book-id="n1"] td[data-col="states"]';
+      await until("测试书目的拥有列出现", () => query(stateCell));
+      await run((selector) => document.querySelector(selector).click(), stateCell);
+      await until("打开拥有下拉", () => query(".active-cell .mp-pop"));
+      const choose = (state) => run((name) =>
+        document.querySelector(`.active-cell .mp-i[data-pick-name="${name}"]`).click(), state);
+      for (const state of ["购物车", "发货", "实体", "私印"]) {
+        await choose(state);
+        await until("保存拥有状态 " + state, () => run(async (name) =>
+          (await window.api.getBook("n1")).book.states.includes(name), state));
+      }
+      const saved = await run(async () => (await window.api.getBook("n1")).book.states.sort());
+      assert.deepEqual(saved, ["发货", "实体", "私印"]);
+      await choose("无");
+      await until("表格选无清除发货", () => run(async () => {
+        const { states } = (await window.api.getBook("n1")).book;
+        return states.includes("无") && !states.includes("发货");
+      }));
+      await run(() => document.querySelector(".table thead th").click());
+      await run(() => [...document.querySelectorAll(".toolbar button")].find(button =>
+        button.textContent.trim() === "新增书目" || button.getAttribute("aria-label") === "新增书目").click());
+      const rail = ".new-book-drawer .catalog-inventory";
+      await until("打开新增书目库存栏", () => query(rail));
+      check("发货货车图标紧跟购物车", await run((selector) => {
+        const cart = document.querySelector(selector + ' button[aria-label="购物车"]');
+        return cart?.nextElementSibling?.getAttribute("aria-label") === "发货" &&
+          !!cart.nextElementSibling.querySelector("svg path");
+      }, rail));
+      const railButton = (state, action) => run((selector, title, operation) => {
+        const button = document.querySelector(selector + ' button[aria-label="' + title + '"]');
+        if (operation === "click") button.click();
+        else return button.getAttribute("aria-pressed") === "true";
+      }, rail, state, action);
+      const pressed = (state) => railButton(state, "pressed");
+      await railButton("预定中", "click");
+      await railButton("发货", "click");
+      check("侧栏发货清除预定与无", await pressed("发货") && !(await pressed("预定中")) && !(await pressed("无")));
+      await railButton("实体书", "click");
+      await railButton("私印", "click");
+      check("侧栏发货可同时保留实体和私印", await pressed("发货") && await pressed("实体书") && await pressed("私印"));
+      await railButton("无", "click");
+      check("侧栏点无清除发货并保留私印", !(await pressed("发货")) && await pressed("无") && await pressed("私印"));
+      checkNoExceptions();
+      return;
+    }
+
     /* ---- 一、默认清单与「全部」 ---- */
     const defaults = await tabNames();
     check(

@@ -3,11 +3,14 @@ import type { BookPatch, BookRow, CatNode } from "../../shared/types";
 import { categoryTagStyle } from "./CategoryTagDialog";
 import { stablePaletteIndex } from "./appearanceAlgorithms.mjs";
 import { normalizeFieldOrder } from "./useFieldOrder";
+import { normalizeOwnershipStates, SHIPPING_STATE } from "../../shared/ownershipStates";
+import { SHIPPING_TRUCK_PATH } from "./stateColors";
 
 const inventory = [
   ["无", "#666a70", "#ecebed", "M19 5a10 10 0 1 0 0 14A10 10 0 0 0 19 5zM5 19 19 5"],
   ["预定中", "#816622", "#faf0cd", "M6 3v4m10-4v4M3 8h17M19 11V6H3v13h8m9 1a4 4 0 1 1 0-6 4 4 0 0 1 0 6Zm-3-5v2l1 1"],
   ["购物车", "#994c20", "#fbe7d5", "M2 5h3l2.8 10h10.6l2.1-7H6m3 10a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3Zm8 0a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3Z"],
+  [SHIPPING_STATE, "#8f394b", "#f6dfe4", SHIPPING_TRUCK_PATH],
   ["电子书", "#346982", "#e1f0fa", "M5 3h14v18H5zm3 4h8m-8 3h8m-8 3h4m-1 5h2"],
   ["实体", "#386447", "#e4eee1", "M4 4h5v16H4zm5 0h5v16H9zm6 2 4-1 4 14-4 1zM5 8h3m2 0h3"],
   ["私印", "#705783", "#efe6f6", "M7 8V3h10v5M7 17H4V9h16v8h-3M7 14h10v7H7zm10-2h.1"]
@@ -17,15 +20,21 @@ const main = ["实体", "预定中", "购物车", "无"];
 export function InventoryRail({ book, editable, onChange }: {
   book: BookRow; editable: boolean; onChange: (states: string[]) => void;
 }) {
-  const selected = book.states.find(s => main.includes(s)) || "无";
+  const shipping = book.states.includes(SHIPPING_STATE);
+  const selected = book.states.find(s => main.includes(s)) ?? (shipping ? undefined : "无");
   return <div className="catalog-inventory" role="group" aria-label="库存状态">
     {inventory.map(([key, ink, fill, path]) => {
       const label = key === "实体" ? "实体书" : key;
       const active = main.includes(key) ? selected === key : book.states.includes(key);
       return <button key={key} type="button" title={label} aria-label={label} aria-pressed={active} disabled={!editable}
         style={{ "--stock-ink": ink, "--stock-fill": fill } as React.CSSProperties} onClick={() => {
-          if (!main.includes(key)) onChange(active ? book.states.filter(s => s !== key) : [...book.states, key]);
-          else onChange([...book.states.filter(s => !main.includes(s)), active ? "无" : key]);
+          if (!main.includes(key)) {
+            onChange(normalizeOwnershipStates(active ? book.states.filter(s => s !== key) : [...book.states, key]));
+          } else {
+            const retained = book.states.filter(s => !main.includes(s));
+            if (!active || !shipping) retained.push(active ? "无" : key);
+            onChange(normalizeOwnershipStates(retained));
+          }
         }}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"
           strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={path} /></svg></button>;
     })}

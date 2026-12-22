@@ -8,6 +8,7 @@ import { bookAiCategories, object, smallText } from "./services/bookAiResult";
 import { providerUrl } from "./services/bookAiTools";
 import { readConfig, writeConfig, type AppConfig } from "./services/libraryService";
 import { migratedPreference } from "../shared/migratedPreference";
+import { editionReference, normalizeDoubanSubject } from "../shared/isbn";
 
 const TASK_TIMEOUT = 180_000;
 const PREVIOUS_V14_DEFAULT_PROMPT = `你是藏书库的书目编目助手。根据书名和可选作者确认作品和卷册。作者未提供时从来源补全。同名作品或卷册不明确时列出候选并说明区别。
@@ -210,7 +211,10 @@ export function registerBookAiIpc(window: () => BrowserWindow | null) {
     const id = smallText(request?.id, 64);
     const title = smallText(request?.title);
     const firstEditionIsbn = smallText(request?.firstEditionIsbn, 60);
-    const editionIsbn = smallText(request?.editionIsbn, 60);
+    const editionClue = editionReference(smallText(request?.editionIsbn, 300));
+    const editionIsbn = editionClue && "isbn" in editionClue ? editionClue.isbn : "";
+    const editionDoubanSubject = normalizeDoubanSubject(smallText(request?.editionDoubanSubject, 300)) ||
+      (editionClue && "doubanSubject" in editionClue ? editionClue.doubanSubject : "");
     const editionIsbns = Array.isArray(request?.editionIsbns)
       ? [...new Set(request.editionIsbns.slice(0, 50).map((item) => smallText(item, 60)).filter(Boolean))]
       : [];
@@ -231,7 +235,7 @@ export function registerBookAiIpc(window: () => BrowserWindow | null) {
           }];
         })
       : [];
-    if (!id || (!title && !firstEditionIsbn && !editionIsbn && !editionIsbns.length)) throw new Error("请先输入书名或 ISBN");
+    if (!id || (!title && !firstEditionIsbn && !editionIsbn && !editionDoubanSubject && !editionIsbns.length)) throw new Error("请先输入书名、ISBN 或豆瓣条目");
     const inputSeries = object(request?.series);
     const series = inputSeries && Array.isArray(inputSeries.members) ? {
       originalName: smallText(inputSeries.originalName),
@@ -252,13 +256,13 @@ export function registerBookAiIpc(window: () => BrowserWindow | null) {
     const runSettings: BookAiSettings = {
       ...settings,
       wiki: typeof override?.wiki === "boolean" ? override.wiki : settings.wiki,
-      douban: typeof override?.doubanIsbn === "boolean" ? override.doubanIsbn : (settings.douban || Boolean(editionIsbn) || editionIsbns.length > 0),
+      douban: typeof override?.doubanIsbn === "boolean" ? override.doubanIsbn : (settings.douban || Boolean(editionIsbn || editionDoubanSubject) || editionIsbns.length > 0),
       tools: allowedCustom ? settings.tools.filter((item) => allowedCustom.has(item.name)) : settings.tools
     };
     pending?.controller.abort();
     const controller = new AbortController();
     pending = { id, controller };
-    const isbnCount = new Set([editionIsbn, ...editionIsbns, ...draftVolumes.map((v) => v.editionIsbn || "")].filter(Boolean)).size;
+    const isbnCount = new Set([editionIsbn, editionDoubanSubject, ...editionIsbns, ...draftVolumes.map((v) => v.editionIsbn || "")].filter(Boolean)).size;
     const extraWait = runSettings.douban
       ? Math.min(300_000, runSettings.doubanIntervalSeconds * 1000 * Math.max(2, Math.min(50, isbnCount || (series ? 15 : 4))))
       : 0;
@@ -276,6 +280,7 @@ export function registerBookAiIpc(window: () => BrowserWindow | null) {
         author: smallText(request?.author),
         ...(firstEditionIsbn ? { firstEditionIsbn } : {}),
         ...(editionIsbn ? { editionIsbn } : {}),
+        ...(editionDoubanSubject ? { editionDoubanSubject } : {}),
         ...(editionIsbns.length ? { editionIsbns } : {}),
         ...(draftVolumes.length ? { draftVolumes } : {}),
         categories: bookAiCategories(request?.categories),

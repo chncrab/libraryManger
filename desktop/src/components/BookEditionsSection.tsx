@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import api from "../api";
-import { doubanSubjectUrl, normalizeDoubanSubject, type BookEdition, type EditionIsbnItem } from "../../shared/isbn";
+import { defaultPartLabels, doubanSubjectUrl, normalizeDoubanSubject, type BookEdition, type EditionIsbnItem } from "../../shared/isbn";
 import { normalizeIsbn } from "../../shared/isbnCore";
 import type { BookPatch } from "../../shared/types";
 import Confirm from "./Confirm";
@@ -10,13 +10,6 @@ interface DraftIsbnRow {
   label: string;
   isbn: string;
   customLabel: boolean;
-}
-
-function defaultPartLabels(count: number): string[] {
-  if (count === 2) return ["上册", "下册"];
-  if (count === 3) return ["上册", "中册", "下册"];
-  if (count >= 4) return Array.from({ length: count }, (_, i) => `第 ${i + 1} 册`);
-  return [""];
 }
 
 function formatIsbnPrefix(label: string, idx: number): string {

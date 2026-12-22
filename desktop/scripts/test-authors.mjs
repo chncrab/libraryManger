@@ -42,7 +42,7 @@ try {
   db.close();
 
   db = openLibraryDb(file);
-  assert.equal(db.prepare("SELECT max(version) AS version FROM schema_migrations").get().version, 27);
+  assert.equal(db.prepare("SELECT name FROM schema_migrations WHERE version = 27").get()?.name, "author_profiles");
   db.prepare("INSERT INTO author_review_owners VALUES (?,?)").run(2, "reader2");
   const local = authorCommands(() => db, "local", () => covers, () => "");
   const peer = authorCommands(() => db, "reader2", () => covers, () => "");
