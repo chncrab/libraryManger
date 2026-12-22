@@ -244,12 +244,6 @@ async function closeReadingBackdrop() {
   await until("Reading dialog stayed open after a backdrop click", () => evaluate(() => !document.querySelector(".reading-dialog[open]")));
 }
 
-async function dragPoint(x, y, dx, dy) {
-  await debugCommand("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 });
-  await debugCommand("Input.dispatchMouseEvent", { type: "mouseMoved", x: x + dx, y: y + dy, button: "left", buttons: 1 });
-  await debugCommand("Input.dispatchMouseEvent", { type: "mouseReleased", x: x + dx, y: y + dy, button: "left", clickCount: 1 });
-}
-
 const has = (selector, text) => evaluate((sel, content) =>
   !!document.querySelector(sel)?.textContent.includes(content), selector, text);
 const filled = (selector, value) => evaluate((sel, text) => {
@@ -933,60 +927,34 @@ async function run() {
   await until("Series drawer did not render", () => has(seriesDrawer, "补全系列"));
   assert.equal(await has(seriesDrawer, "调整阅读顺序"), false);
   assert.equal(await has(seriesDrawer, "库内已登记"), false);
-  await click("补全系列", seriesDrawer);
-  const completion = ".series-completion";
-  await until("The preselected series did not show an editable row", () => evaluate(() =>
-    !!document.querySelector('.series-completion tbody input[aria-label="书名"]')));
-  assert.ok(await has(completion + " thead", "原版 ISBN"));
-  assert.ok(await has(completion + " thead", "现版 ISBN"));
-  assert.equal(await has(completion + " thead", "想读时间"), false);
-  assert.equal(await has(completion + " thead", "备注"), false);
-  assert.equal(await has(completion + " thead", "评分"), false);
-  assert.equal(await has(completion + " thead", "作者"), false);
-  const dialogBounds = () => evaluate(() => {
-    const { x, y, width, height } = document.querySelector(".series-completion").getBoundingClientRect();
-    return { x, y, width, height };
-  });
-  await delay(320);
-  const originalBounds = await dialogBounds();
-  await dragPoint(originalBounds.x + 110, originalBounds.y + 18, 25, 20);
-  const moved = await dialogBounds();
-  assert.ok(moved.x > originalBounds.x && moved.y > originalBounds.y);
-  await dragPoint(moved.x + moved.width - 6, moved.y + moved.height - 6, -34, 42);
-  const resized = await dialogBounds();
-  assert.ok(resized.width < moved.width && resized.height > moved.height);
-  assert.ok(await evaluate(() => {
-    const separator = document.querySelector('.series-completion [aria-label="调整书名列宽"]');
-    const width = Number(separator.getAttribute("aria-valuenow"));
-    separator.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
-    return width > 0;
-  }));
-  assert.ok(await filled(completion + ' input[aria-label="卷号"]', "3"));
-  assert.ok(await filled(completion + ' input[aria-label="书名"]', "保留手填卷名"));
   const configured = await evaluate(async () => window.bookAi.save({
     baseUrl: "http://127.0.0.1:48290/v1", model: "synthetic-book-model", prompt: "生成合成书目。",
     wiki: true, douban: false, doubanIntervalSeconds: 60, tools: []
   }));
   assert.ok(configured.ok, configured.message);
-  await until("The AI action did not become available", () => evaluate(() =>
-    [...document.querySelectorAll(".series-completion button")].some((button) => button.textContent === "AI 补全" && !button.disabled)));
-  await click("AI 补全", completion);
-  await until("AI dialog did not open with live output while the stream was running", () => evaluate(() => {
-    const dlg = document.querySelector(".book-ai-dialog");
-    return !!dlg &&
-      dlg.querySelector('[data-ai-section="output"] h4')?.textContent.includes("AI 实时输出") &&
-      dlg.querySelector(".book-ai-live-pre")?.textContent.includes("合成 AI 补全卷");
-  }));
-  await until("AI did not fill the publication date on the hand-edited draft row", () => evaluate(() =>
-    document.querySelector('.series-completion input[aria-label="出版日期"]')?.value === "2024-02-01" &&
-    document.querySelector('.book-ai-dialog [data-ai-section="output"] h4')?.textContent.includes("AI 最终输出") &&
-    !!document.querySelector('.book-ai-dialog [data-ai-section="results"]')));
-  assert.equal(await has(".book-ai-dialog .book-ai-live-pre", "内部推理不显示"), false);
-  await click("完成并回到草稿", ".book-ai-dialog");
-  await until("Book AI dialog did not close", () => evaluate(() => !document.querySelector(".book-ai-dialog")));
-  assert.equal(await evaluate(() => document.querySelector('.series-completion input[aria-label="书名"]').value), "保留手填卷名");
-  assert.equal(await evaluate(() => document.querySelectorAll(".series-completion tbody tr").length), 1);
-  await click("确定添加 1 卷", completion);
+  await click("补全系列", seriesDrawer);
+  const completion = ".aiwb-shell.mode-series";
+  await until("The selected series did not appear in the workbench", () => evaluate((scope) =>
+    document.querySelector(scope + " .aiwb-clue-field select")?.selectedOptions[0]?.textContent.includes("北线纪行") &&
+    !!document.querySelector(scope + " tbody .aiwb-c2 input"), completion));
+  const headings = await evaluate((scope) =>
+    [...document.querySelectorAll(scope + " thead th")].map((cell) => cell.textContent.trim()), completion);
+  for (const field of ["卷号", "书名", "首发日期", "原版 ISBN", "现版 ISBN", "套装", "册数", "豆瓣 Subject"]) {
+    assert.ok(headings.includes(field), "Missing workbench column: " + field);
+  }
+  for (const field of ["想读时间", "备注", "评分", "作者"]) assert.ok(!headings.includes(field));
+  const workbenchField = (field) => completion + " tbody tr:first-child td:nth-child(" + (headings.indexOf(field) + 1) + ") input";
+  assert.ok(await filled(workbenchField("卷号"), "3"));
+  assert.ok(await filled(workbenchField("书名"), "保留手填卷名"));
+  await click("补全全部卷", completion);
+  await until("AI streaming output was not visible", () => evaluate((scope) =>
+    !!document.querySelector(scope + " .aiwb-trace-badge.running") &&
+    document.querySelector(scope + " .aiwb-trace-out")?.textContent.includes("合成 AI 补全卷"), completion));
+  await until("AI did not fill the publication date on the hand-edited draft row", () => evaluate((selector) =>
+    document.querySelector(selector)?.value === "2024-02-01", workbenchField("首发日期")));
+  assert.equal(await has(completion + " .aiwb-trace-out", "内部推理不显示"), false);
+  assert.equal(await evaluate((selector) => document.querySelector(selector).value, workbenchField("书名")), "保留手填卷名");
+  await click("批量入库（1 卷）", completion);
   await until("The series drawer did not show the newly added volume", () => has(seriesDrawer, "保留手填卷名"));
   await click("关闭", seriesDrawer);
   await evaluate(() => [...document.querySelectorAll(".viewtabs .vt-tab")].find((node) =>
