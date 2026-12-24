@@ -57,11 +57,11 @@ export function useBookDrafts(enabled: boolean, fields: FieldDef[], onSaved: (bo
     setNasDraftDirty(marker.current, pending.current.size > 0);
   }
 
-  async function submit(key: number, draft: Draft, expected: BookRow): Promise<BookRow | null> {
+  async function submit(key: number, draft: Draft, expected: BookRow, tableEdit = false): Promise<BookRow | null> {
     pending.current.set(key, { ...draft, busy: true, error: undefined });
     publish();
     try {
-      const saved = await api.updateBook(expected.id, draft.patch, expected);
+      const saved = await api.updateBook(expected.id, draft.patch, expected, undefined, tableEdit);
       if (!saved) throw new Error("书目没有保存，请核对 NAS 上的记录");
       pending.current.delete(key);
       if (active.current) onSaved(saved);
@@ -76,8 +76,8 @@ export function useBookDrafts(enabled: boolean, fields: FieldDef[], onSaved: (bo
     } finally { publish(); }
   }
 
-  function save(original: BookRow, patch: BookPatch) {
-    return submit(++nextId.current, { original, patch, busy: false }, original);
+  function save(original: BookRow, patch: BookPatch, tableEdit = false) {
+    return submit(++nextId.current, { original, patch, busy: false }, original, tableEdit);
   }
 
   function discard(key: number) {

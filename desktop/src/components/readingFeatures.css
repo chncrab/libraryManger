@@ -460,3 +460,26 @@
 }
 .reading-annual-choices label { display: block; padding: 3px; }
 .series-complete-trigger { flex: none; white-space: nowrap; }
+
+/* ---------- v0.3.20 详情笔记与重读删除提醒 ---------- */
+.detail-notes-box { display: grid; gap: 6px; }
+.detail-notes-list { display: grid; gap: 4px; }
+.detail-note-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg2);
+  color: inherit;
+  text-align: left;
+  font-size: 12px;
+  cursor: pointer;
+}
+.detail-note-row:hover { border-color: var(--acc); background: var(--bg3); }
+.detail-note-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.detail-notes-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.reading-note-reassign { margin-top: 8px; padding: 8px 10px; border-radius: 6px; background: var(--bg2); border: 1px solid var(--line); font-size: 12px; }
+.reading-note-reassign label { display: flex; align-items: center; gap: 8px; margin-top: 6px; }

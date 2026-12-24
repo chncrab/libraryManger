@@ -3,6 +3,7 @@ import api from "../api";
 import { setNasDraftDirty } from "../nas/drafts";
 import { isReadingDay, localReadingDay } from "../../shared/readingFeatures";
 import type { ReadingAttempt, ReadingAttemptInput } from "../../shared/readingFeatures";
+import type { NoteReadingRef } from "../../shared/readingNotes";
 import "./readingFeatures.css";
 
 function historyDate(row: ReadingAttempt): string {
@@ -41,6 +42,8 @@ export default function ReadingHistory({ bookId, scope = "", editable, nas, refr
   const [editing, setEditing] = useState<ReadingAttempt>();
   const [draft, setDraft] = useState<ReadingAttemptInput>();
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [linkedNotes, setLinkedNotes] = useState<NoteReadingRef[]>([]);
+  const [reassignTo, setReassignTo] = useState<string>("");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const dialog = useRef<HTMLDialogElement>(null);
@@ -91,6 +94,8 @@ export default function ReadingHistory({ bookId, scope = "", editable, nas, refr
     setEditing(undefined);
     setDraft(undefined);
     setConfirmDelete(false);
+    setLinkedNotes([]);
+    setReassignTo("");
     setMessage("");
   }
 
@@ -221,27 +226,60 @@ export default function ReadingHistory({ bookId, scope = "", editable, nas, refr
             </fieldset>
             {message ? <p role="status">{message}</p> : null}
             {confirmDelete ? (
-              <p>{activeRows && activeRows.length <= 1 ? "删除该阅读记录？删除后当前阅读状态与评分将清空。"
-                : editing && !activeRows?.some((row) => row.id < editing.id) ? "删除这条阅读记录？其他阅读记录会保留。"
-                : "删除这次重读记录？其他阅读记录会保留。"}</p>
+              <div className="reading-delete-warn">
+                <p>{activeRows && activeRows.length <= 1 ? "删除该阅读记录？删除后当前阅读状态与评分将清空。"
+                  : editing && !activeRows?.some((row) => row.id < editing.id) ? "删除这条阅读记录？其他阅读记录会保留。"
+                  : "删除这次重读记录？其他阅读记录会保留。"}</p>
+                {linkedNotes.length > 0 ? (
+                  <div className="reading-note-reassign">
+                    <p>有 {linkedNotes.length} 条私人笔记关联到此阅读记录，删除后笔记正文会保留：</p>
+                    <label>
+                      处理方式
+                      <select className="mini" value={reassignTo} onChange={(e) => setReassignTo(e.target.value)}>
+                        <option value="">解除关联（保留笔记）</option>
+                        {(activeRows || []).filter((r) => editing && r.id !== editing.id).map((r) => (
+                          <option key={r.id} value={String(r.id)}>转关联到 {historyDate(r)}</option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                ) : null}
+              </div>
             ) : null}
             <div className="reading-feature-actions">
               {confirmDelete ? (
                 <>
                   <button type="button" className="mini danger" disabled={busy} onClick={() => {
                     if (!editing) return;
-                    if (onStagedDelete) {
-                      onStagedDelete(editing);
-                      closeEditor();
-                      return;
-                    }
-                    void run(() => api.deleteReadingReread(bookId, editing.id, editing.revision), "阅读记录未删除");
-                  }}>确认删除</button>
+                    const proceed = async () => {
+                      if (linkedNotes.length > 0) {
+                        const target = reassignTo ? Number(reassignTo) : null;
+                        await api.notesReassignReading(editing.id, target);
+                      }
+                      if (onStagedDelete) {
+                        onStagedDelete(editing);
+                        closeEditor();
+                        return;
+                      }
+                      await run(() => api.deleteReadingReread(bookId, editing.id, editing.revision), "阅读记录未删除");
+                    };
+                    void proceed();
+                  }}>{linkedNotes.length > 0 ? (reassignTo ? "转关联并删除" : "解除关联并删除") : "确认删除"}</button>
                   <button type="button" className="mini" disabled={busy} onClick={() => setConfirmDelete(false)}>返回编辑</button>
                 </>
               ) : (
                 <>
-                  {editable ? <button type="button" className="mini danger" disabled={busy} onClick={() => setConfirmDelete(true)}>删除该记录</button> : null}
+                  {editable ? <button type="button" className="mini danger" disabled={busy} onClick={() => {
+                    if (!editing) return;
+                    void api.notesForReading(editing.id).then((res) => {
+                      setLinkedNotes(res.notes);
+                      setReassignTo("");
+                      setConfirmDelete(true);
+                    }).catch(() => {
+                      setLinkedNotes([]);
+                      setConfirmDelete(true);
+                    });
+                  }}>删除该记录</button> : null}
                   <button type="button" className="mini" disabled={busy} onClick={closeEditor}>{editable ? "取消" : "关闭"}</button>
                   {editable ? <button type="submit" className="mini primary" disabled={busy}>保存</button> : null}
                 </>

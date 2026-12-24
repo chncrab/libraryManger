@@ -10,6 +10,7 @@ import { ToolPanel } from "./ToolPanels";
 import RichEditor, { type RichHandle } from "./RichEditor";
 import ReviewFrontmatter, { frontmatterChanges } from "./ReviewFrontmatter";
 import type { ReviewFileContent, ReviewFrontmatterField, ReviewIoSummary, ReviewRow } from "../../shared/types";
+import type { LinkedQuoteRef, ReviewBacklink } from "../../shared/readingNotes";
 import { setNasDraftDirty } from "../nas/drafts";
 import "./ReviewLib.css";
 
@@ -32,6 +33,14 @@ interface Props {
   readOnly?: boolean;
   canManageLibrary?: boolean;
   nas?: boolean;
+  embedded?: boolean;
+  externalSelKey?: string | null;
+  linkedQuoteRef?: LinkedQuoteRef | null;
+  backlinks?: ReviewBacklink[];
+  onOpenNote?: (noteId: string) => void;
+  onSaveExcerpt?: (payload: { reviewId: number; bookId: string | null; seriesId: number | null; quote: string; blockIndex: number }) => void;
+  reviewMenuRequest?: { x: number; y: number; nonce: number } | null;
+  reviewRefreshNonce?: number;
 }
 
 import { RATING_TIER_LABEL, reviewGradeOf, type RatingTierKey } from "./ratingTiers";
@@ -101,9 +110,18 @@ export default function ReviewLib({
   onRefreshDir,
   readOnly = false,
   canManageLibrary = true,
-  nas = false
+  nas = false,
+  embedded = false,
+  externalSelKey,
+  linkedQuoteRef,
+  backlinks,
+  onOpenNote,
+  onSaveExcerpt,
+  reviewMenuRequest,
+  reviewRefreshNonce
 }: Props) {
-  const [selKey, setSelKey] = useState<string | null>(editOnOpen ? focusKey ?? null : null);
+  const [selKey, setSelKey] = useState<string | null>(editOnOpen ? focusKey ?? null : externalSelKey ?? null);
+  const [refNotice, setRefNotice] = useState("");
   const [sort, setSort] = useState<ReviewSort | null>(null);
   const [sortMenu, setSortMenu] = useState<{ x: number; y: number } | null>(null);
   const [grade, setGrade] = useState("all");
@@ -188,7 +206,8 @@ export default function ReviewLib({
   }, [reviews, q, sort, grade, hits]);
 
   /* 换筛选后当前选中的那条可能被筛掉，自动落到第一条 */
-  const cur = list.find((r) => keyOf(r) === selKey) || list[0] || null;
+  const effectiveSelKey = externalSelKey !== undefined ? externalSelKey : selKey;
+  const cur = (embedded ? reviews : list).find((r) => keyOf(r) === effectiveSelKey) || (embedded ? null : list[0] || null);
   const curKey = cur ? keyOf(cur) : "";
   const dirBad = !!dirInfo && !dirInfo.exist;
 
@@ -952,11 +971,119 @@ export default function ReviewLib({
     if (k === "del") setDel(r);
   };
 
+  useEffect(() => {
+    if (!reviewMenuRequest) return;
+    setMenu({ x: reviewMenuRequest.x, y: reviewMenuRequest.y });
+  }, [reviewMenuRequest]);
+
+  useEffect(() => {
+    if (!reviewRefreshNonce) return;
+    if (readOnly) onChanged();
+    else void afterSavingEdits(doRefresh);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reviewRefreshNonce]);
+
+  useEffect(() => {
+    setRefNotice("");
+    if (!linkedQuoteRef || !cur || cur.id !== linkedQuoteRef.reviewId || !linkedQuoteRef.quote.trim()) return;
+    const isPreview = editView === "preview" || (!editing && editView !== "source");
+    if (!isPreview) return;
+    const timer = window.requestAnimationFrame(() => {
+      const container = editRootRef.current?.querySelector<HTMLElement>(".rvm-body .md");
+      if (!container) return;
+      container.querySelectorAll("mark.linked-quote").forEach((mark) => {
+        const textNode = document.createTextNode(mark.textContent || "");
+        mark.replaceWith(textNode);
+      });
+      container.normalize();
+      const blocks = [...container.querySelectorAll<HTMLElement>("p, blockquote, h1, h2, h3, h4, h5, h6, li")];
+      const needle = linkedQuoteRef.quote.trim();
+      const hits: { el: HTMLElement; idx: number; pos: number }[] = [];
+      blocks.forEach((el, idx) => {
+        const txt = el.textContent || "";
+        const pos = txt.indexOf(needle);
+        if (pos >= 0) hits.push({ el, idx, pos });
+      });
+      const preferred = hits.filter((h) => h.idx === linkedQuoteRef.blockIndex);
+      const chosen = preferred.length === 1 ? preferred[0] : hits.length === 1 ? hits[0] : null;
+      if (!chosen) {
+        setRefNotice("原段落已变动或无法唯一定位，笔记中仍保留原摘录。");
+        return;
+      }
+      const walker = document.createTreeWalker(chosen.el, NodeFilter.SHOW_TEXT);
+      let node = walker.nextNode();
+      let offset = 0;
+      while (node) {
+        const val = node.nodeValue || "";
+        const at = val.indexOf(needle);
+        if (at >= 0 || (offset <= chosen.pos && offset + val.length >= chosen.pos + needle.length)) {
+          const start = at >= 0 ? at : chosen.pos - offset;
+          const range = document.createRange();
+          range.setStart(node, Math.max(0, start));
+          range.setEnd(node, Math.min(val.length, start + needle.length));
+          const mark = document.createElement("mark");
+          mark.className = "linked-quote";
+          try {
+            range.surroundContents(mark);
+            mark.scrollIntoView({ block: "nearest" });
+            setRefNotice("");
+          } catch {
+            setRefNotice("原段落已变动或无法唯一定位，笔记中仍保留原摘录。");
+          }
+          return;
+        }
+        offset += val.length;
+        node = walker.nextNode();
+      }
+      setRefNotice("原段落已变动或无法唯一定位，笔记中仍保留原摘录。");
+    });
+    return () => window.cancelAnimationFrame(timer);
+  }, [linkedQuoteRef, cur, snap?.md, draft, editView, editing]);
+
+  const handleSaveExcerpt = () => {
+    if (!cur || !onSaveExcerpt) return;
+    const bodyEl = editRootRef.current?.querySelector<HTMLElement>(".rvm-body .md, .rv-src-prev");
+    const selection = window.getSelection();
+    let quote = "";
+    let blockIndex = -1;
+    if (selection && bodyEl && selection.anchorNode && selection.focusNode &&
+        bodyEl.contains(selection.anchorNode) && bodyEl.contains(selection.focusNode)) {
+      const selected = selection.toString().trim();
+      if (selected) {
+        quote = selected;
+        const blocks = [...bodyEl.querySelectorAll<HTMLElement>("p, blockquote, h1, h2, h3, h4, h5, h6, li")];
+        blockIndex = blocks.findIndex((el) => el.contains(selection.anchorNode!));
+      }
+    }
+    if (!quote) {
+      const lines = (editing ? draft : snap?.md || "").split(/\r?\n/);
+      const firstQuote = lines.find((line) => /^\s*>\s*\S/.test(line));
+      if (firstQuote) quote = firstQuote.replace(/^\s*>\s*/, "").trim();
+      else {
+        const firstPara = lines.find((line) => line.trim() && !/^\s*(?:#{1,6}\s|[-*_]{3,}\s*$)/.test(line));
+        quote = firstPara ? firstPara.trim().slice(0, 240) : "";
+      }
+    }
+    if (!quote) {
+      say("这篇书评还没有可摘录的文字");
+      return;
+    }
+    onSaveExcerpt({
+      reviewId: cur.id,
+      bookId: cur.bookId ?? null,
+      seriesId: cur.seriesId ?? null,
+      quote,
+      blockIndex
+    });
+  };
+
   const body = editing ? draft : snap?.md || "";
   const previewing = editView === "preview" || (!editing && editView !== "source");
 
   return (
-    <div className={"rvlib" + (dragging ? " rvlib-dragging" : "")}>
+    <div className={"rvlib" + (embedded ? " is-embedded" : "") + (dragging ? " rvlib-dragging" : "")}>
+      {!embedded ? (
+      <>
       <aside className="rvs" style={{ width: asideW }}>
         <div className="rvs-h">
           {onBackToAuthor && <button type="button" className="mini" onClick={() => void afterSavingEdits(async () => onBackToAuthor())}>← 作者页</button>}
@@ -1032,6 +1159,8 @@ export default function ReviewLib({
           setDragging(false);
         }}
       />
+      </>
+      ) : null}
 
       <section className="rvm">
         {dirBad ? (
@@ -1065,6 +1194,11 @@ export default function ReviewLib({
                   关联
                 </button>
               ) : null}
+              {!editing && onSaveExcerpt && cur.kind !== "orphan" ? (
+                <button type="button" className="mini" onMouseDown={(e) => e.preventDefault()} onClick={handleSaveExcerpt}>
+                  保存为摘录
+                </button>
+              ) : null}
               {editing ? (
                 <>
                   <button className="mini primary" onClick={saveNow} disabled={saving} title="立刻保存，并把这篇写成书评文件夹里的 md">
@@ -1095,6 +1229,27 @@ export default function ReviewLib({
               seriesId={cur.seriesId}
               onOpenBook={onOpenBook}
             />
+
+            {backlinks && backlinks.length > 0 && onOpenNote ? (
+              <div className="rvm-links">
+                <span>关联笔记</span>
+                {backlinks.map((link) => (
+                  <button
+                    key={link.noteId}
+                    type="button"
+                    className="mini xs"
+                    title={link.quoteSnapshot || link.title}
+                    onClick={() => onOpenNote(link.noteId)}
+                  >
+                    {link.title} ↗
+                  </button>
+                ))}
+              </div>
+            ) : null}
+
+            {refNotice ? (
+              <div className="rvm-reference" role="status">{refNotice}</div>
+            ) : null}
 
             <div className="rvm-edit" ref={editRootRef} style={{ "--rv-zoom": zoom } as CSSProperties}>
               <div className="rv-views">

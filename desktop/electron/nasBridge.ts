@@ -130,7 +130,9 @@ export async function handleNasChannel(channel: string, args: unknown[], ctx: Co
     return result;
   }
   if (!origin) throw new Error("请重新登录 NAS");
-  if (channel === "books:update") return callNasCommand(channel, args[3] ? [args[0],args[1],args[3]] : args.slice(0, 2), args[2]);
+  if (channel === "books:update") {
+    return callNasCommand(channel, args[3] ? [args[0], args[1], args[3]] : args.slice(0, 2), args[2], args[4] === true);
+  }
 
   if (channel.startsWith("skins:")) {
     if (channel === "skins:list") {

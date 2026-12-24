@@ -21,6 +21,7 @@ import { DetailCategories, InventoryRail } from "./DetailCatalogControls";
 import { loadJson, saveJson } from "../store";
 import type { RequestFinish } from "./FinishDialog";
 import ReadingHistory from "./ReadingHistory";
+import type { ReadingNoteRow } from "../../shared/readingNotes";
 import AuthorWorks from "./AuthorWorks";
 import AuthorFollowButton from "./AuthorFollowButton";
 import AiWorkbenchModal from "./AiWorkbenchModal";
@@ -58,6 +59,9 @@ interface Props {
   canRecordReading?: boolean;
   onPickAuthorBook?: (id: string, from: DetailReturnView) => void;
   onOpenAuthor?: (bookId: string, author: string) => void;
+  onOpenNote?: (noteId: string) => void;
+  onNewNote?: (bookId: string) => void;
+  onOpenBookNotes?: (bookId: string) => void;
   onBack?: (view: DetailReturnView) => void;
   onForward?: (view: DetailReturnView) => void;
   returnView?: DetailReturnView;
@@ -80,7 +84,7 @@ function writeDetailCache(key: string, value: Loaded) {
 
 /* 详情是右侧抽屉，点外侧遮罩或按 Esc 收起，和 demo 一致；字段全部可直接改，改完自动落库 */
 export default function DetailPanel({ id, fields, cats, flushRef, onClose, onSaved, canMaintain = true, canManageLibrary = true,
-  canEditField, offline, refresh, saveNasBook, readingFeatures, canRecordReading, onPickAuthorBook, onOpenAuthor, onBack, onForward, returnView,
+  canEditField, offline, refresh, saveNasBook, readingFeatures, canRecordReading, onPickAuthorBook, onOpenAuthor, onOpenNote, onNewNote, onOpenBookNotes, onBack, onForward, returnView,
   appearance, scope, modern, canPin, bookPosition, onReading, requestFinish, atomicReading }: Props) {
   const drawerRef = useRef<HTMLElement>(null);
   const [data, setData] = useState<Loaded | null>(null);
@@ -235,6 +239,9 @@ export default function DetailPanel({ id, fields, cats, flushRef, onClose, onSav
             canRecordReading={canRecordReading}
             onPickAuthorBook={onPickAuthorBook}
             onOpenAuthor={onOpenAuthor}
+            onOpenNote={onOpenNote}
+            onNewNote={onNewNote}
+            onOpenBookNotes={onOpenBookNotes}
             onBack={onBack}
             onForward={onForward}
             appearance={appearance}
@@ -282,7 +289,7 @@ export interface DetailLayout {
 }
 
 export const editableFieldGroups = ["publication", "basic", "history"];
-export const defaultSectionOrder = ["basic", "publication", "inventory", "tags", "history", "readingAxis", "authorWorks", "review"];
+export const defaultSectionOrder = ["basic", "publication", "inventory", "tags", "history", "readingAxis", "authorWorks", "notes", "review"];
 
 /** 中国作者且中/原名完全一致时默认折叠进空字段；港台繁中异形或外国作者正常展开 */
 export function isFoldedAuthorOriginal(country: string, authors: string[], originals: string[]): boolean {
@@ -353,6 +360,9 @@ function Body({
   canRecordReading,
   onPickAuthorBook,
   onOpenAuthor,
+  onOpenNote,
+  onNewNote,
+  onOpenBookNotes,
   onBack,
   onForward, appearance, scope, modern, layout, saveLayout, pinned, onPin, bookPosition, onReading, requestFinish, atomicReading, pendingTags, onMarkTags,
   returnView,
@@ -376,6 +386,9 @@ function Body({
   canRecordReading?: boolean;
   onPickAuthorBook?: Props["onPickAuthorBook"];
   onOpenAuthor?: Props["onOpenAuthor"];
+  onOpenNote?: Props["onOpenNote"];
+  onNewNote?: Props["onNewNote"];
+  onOpenBookNotes?: Props["onOpenBookNotes"];
   onBack?: Props["onBack"];
   onForward?: Props["onForward"];
   appearance: CatalogAppearance;
@@ -494,6 +507,12 @@ function Body({
   const [historyOpen, setHistoryOpen] = useState(returnView?.historyOpen ?? layout.sections?.readingAxis ?? true);
   const [historyHint, setHistoryHint] = useState("");
   const [authorOpen, setAuthorOpen] = useState(!!returnView?.author || (layout.sections?.authorWorks ?? false));
+  const [bookNotes, setBookNotes] = useState<ReadingNoteRow[]>([]);
+  useEffect(() => {
+    let alive = true;
+    void api.notesForBook(b.id).then((list) => { if (alive) setBookNotes(list); }).catch(() => {});
+    return () => { alive = false; };
+  }, [b.id, refresh]);
   const [authorHint, setAuthorHint] = useState("");
 
   const flash = (t: string) => {
@@ -1106,6 +1125,7 @@ function Body({
   const visibleSectionIds = sectionOrder.filter((id) => {
     if (id === "readingAxis") return !!readingFeatures;
     if (id === "authorWorks") return !!(readingFeatures && onPickAuthorBook && b.authors.length);
+    if (id === "notes") return Boolean(onNewNote || bookNotes.length);
     if (id === "review") return !!data.review?.md;
     return true;
   });
@@ -1388,6 +1408,38 @@ function Body({
             }
           }
         ) : null;
+      case "notes":
+        return section(
+          "notes",
+          "摘录与笔记",
+          bookNotes.length ? `${bookNotes.length} 条` : "",
+          false,
+          <div className="detail-notes-box">
+            {bookNotes.length ? (
+              <div className="detail-notes-list">
+                {bookNotes.slice(0, 5).map((n) => (
+                  <button
+                    key={n.id}
+                    type="button"
+                    className="detail-note-row"
+                    onClick={() => onOpenNote?.(n.id)}
+                  >
+                    <span className="detail-note-text">{(n.quote || n.thought).slice(0, 64)}</span>
+                    <small className="dim">{n.recordedAt}</small>
+                  </button>
+                ))}
+              </div>
+            ) : <p className="dim" style={{ margin: "2px 0 8px", fontSize: 12 }}>暂无笔记或摘录</p>}
+            <div className="detail-notes-actions">
+              {canRecordReading && onNewNote ? (
+                <button type="button" className="mini xs" onClick={() => onNewNote(b.id)}>记一条笔记</button>
+              ) : null}
+              {onOpenBookNotes && bookNotes.length > 0 ? (
+                <button type="button" className="mini xs" onClick={() => onOpenBookNotes(b.id)}>查看全部笔记 ↗</button>
+              ) : null}
+            </div>
+          </div>
+        );
       case "review":
         return data.review?.md ? section("review", "我的书评", "", false, <div className="review">{data.review.md}</div>) : null;
       default:

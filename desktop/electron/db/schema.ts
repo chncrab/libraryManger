@@ -559,5 +559,37 @@ export const MIGRATIONS: Migration[] = [
       FROM fields f WHERE f.key = 'states'
        AND NOT EXISTS (SELECT 1 FROM field_options shipping WHERE shipping.field_id = f.id
                          AND shipping.name = '${SHIPPING_STATE}' AND shipping.deleted_at IS NULL);
+  ` },
+  { version: 30, name: "reading_notes_and_links", sql: `
+    CREATE TABLE IF NOT EXISTS reading_notes (
+      id TEXT PRIMARY KEY,
+      account_id TEXT NOT NULL,
+      book_id TEXT REFERENCES books(id) ON DELETE SET NULL,
+      series_id INTEGER REFERENCES series(id) ON DELETE SET NULL,
+      reading_entry_id INTEGER REFERENCES reading_entries(id) ON DELETE SET NULL,
+      edition_key TEXT NOT NULL DEFAULT 'electronic',
+      edition_label TEXT NOT NULL DEFAULT '',
+      quote TEXT NOT NULL DEFAULT '',
+      thought TEXT NOT NULL DEFAULT '',
+      markdown TEXT NOT NULL DEFAULT '',
+      location TEXT NOT NULL DEFAULT '',
+      recorded_at TEXT NOT NULL,
+      tags TEXT NOT NULL DEFAULT '[]',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_reading_notes_account ON reading_notes(account_id, recorded_at DESC, updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_reading_notes_book ON reading_notes(account_id, book_id);
+    CREATE INDEX IF NOT EXISTS idx_reading_notes_entry ON reading_notes(account_id, reading_entry_id);
+
+    CREATE TABLE IF NOT EXISTS note_review_links (
+      note_id TEXT NOT NULL REFERENCES reading_notes(id) ON DELETE CASCADE,
+      review_id INTEGER NOT NULL REFERENCES reviews(id) ON DELETE CASCADE,
+      quote_snapshot TEXT NOT NULL DEFAULT '',
+      block_index INTEGER NOT NULL DEFAULT -1,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (note_id, review_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_note_review_links_review ON note_review_links(review_id);
   ` }
 ];

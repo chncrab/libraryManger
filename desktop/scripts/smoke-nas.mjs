@@ -23,7 +23,7 @@ assert.ok(!occupied, "The CDP test port is already in use");
 // A loopback proxy counts requests and can fail one poll without touching the NAS container.
 const observed = { events: 0, failEvents: 0, lostWrites: 0, writeBodies: [], assets: new Map(), conditional: 0,
   assetsBySession: new Map(), firstRequestValidators: 0, versionReply: undefined, offline: false, commands: 0,
-  drawerWrites: null, listGate: null, listReads: null };
+  drawerWrites: null, listGate: null, listReads: null, tableWriteGate: null };
 const proxy = backend.protocol === "http:" && backend.hostname === "127.0.0.1" ? http.createServer(async (req, res) => {
   const route = new URL(req.url, backend);
   if (route.pathname === "/api/v1/commands") observed.commands++;
@@ -55,7 +55,8 @@ const proxy = backend.protocol === "http:" && backend.hostname === "127.0.0.1" ?
   }
   let body;
   let drop = false;
-  if ((observed.lostWrites || observed.drawerWrites || observed.listReads !== null) && route.pathname === "/api/v1/commands") {
+  let holdReply;
+  if ((observed.lostWrites || observed.drawerWrites || observed.listReads !== null || observed.tableWriteGate) && route.pathname === "/api/v1/commands") {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     body = Buffer.concat(chunks);
@@ -67,6 +68,10 @@ const proxy = backend.protocol === "http:" && backend.hostname === "127.0.0.1" ?
       }
     }
     if (command.name === "books:update") observed.drawerWrites?.push(command.args.slice(0, 2));
+    const subtitle = command.args[1]?.subtitle;
+    if (command.name === "books:update" && typeof subtitle === "string" && subtitle.startsWith("NAS 快改副标题")) {
+      holdReply = observed.tableWriteGate;
+    }
     if (command.name === "books:update" && command.args[1]?.rating === 9.4) {
       observed.writeBodies.push(body.toString());
       drop = observed.lostWrites-- > 1;
@@ -77,8 +82,13 @@ const proxy = backend.protocol === "http:" && backend.hostname === "127.0.0.1" ?
       response.resume().on("end", () => res.destroy());
       return;
     }
-    res.writeHead(response.statusCode, response.headers);
-    response.pipe(res);
+    const reply = () => {
+      if (res.destroyed) return;
+      res.writeHead(response.statusCode, response.headers);
+      response.pipe(res);
+    };
+    if (holdReply) void holdReply.then(reply);
+    else reply();
   });
   upstream.on("error", () => { if (!res.headersSent) res.writeHead(502); res.end(); });
   res.on("close", () => upstream.destroy());
@@ -296,6 +306,92 @@ function remembered() {
   return JSON.parse(saved);
 }
 
+async function rapidTableEdits() {
+  phase = "表格同一行快速修改多个字段";
+  await until("Table did not show the synthetic book", () => has(".table", "冬夜列车"));
+  await debugCommand("Page.bringToFront", {});
+  await debugCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
+  const writeCell = async (field, text, id = "demo-winter") => {
+    const cell = 'tr[data-book-id="' + id + '"] td[data-col="' + field + '"]';
+    assert.ok(await evaluate((selector) => {
+      const target = document.querySelector(selector);
+      target?.click();
+      return !!target;
+    }, cell), "Missing field " + field);
+    await until("The cell did not open: " + field, () => evaluate((selector) =>
+      document.activeElement === document.querySelector(selector), cell + " input"));
+    assert.ok(await filled(cell + " input", text));
+    assert.ok(await evaluate((selector) => {
+      const input = document.querySelector(selector);
+      if (document.activeElement !== input) return false;
+      input.blur();
+      return true;
+    }, cell + " input"));
+  };
+
+  assert.ok(proxy);
+  let release;
+  observed.tableWriteGate = new Promise(resolve => { release = resolve; });
+  observed.drawerWrites = [];
+  try {
+    await writeCell("subtitle", "NAS 快改副标题");
+    await until("First edit was not sent", () => observed.drawerWrites.length === 1);
+    await writeCell("originalTitle", "NAS 快改原作名");
+    await writeCell("originalSubtitle", "NAS 快改原作副标题");
+    await writeCell("subtitle", "NAS 跨行同时保存", "demo-spring");
+    await until("Saving another row waited for the first row's acknowledgement", () => evaluate(async () =>
+      (await window.api.getBook("demo-spring")).book.subtitle === "NAS 跨行同时保存"));
+    assert.equal(observed.drawerWrites.filter(([id]) => id === "demo-winter").length, 1, "The first acknowledgement was not held");
+  } finally {
+    release();
+    observed.tableWriteGate = null;
+    observed.drawerWrites = null;
+  }
+  await until("Rapid table edits did not all persist", () => evaluate(async () => {
+    const conflict = document.querySelector(".nas-draft-dialog [role='alert']");
+    if (conflict) throw new Error("同一客户端快速改格触发冲突：" + conflict.textContent);
+    const { book } = await window.api.getBook("demo-winter");
+    return book.subtitle === "NAS 快改副标题" && book.originalTitle === "NAS 快改原作名" &&
+      book.originalSubtitle === "NAS 快改原作副标题";
+  }));
+  console.log("Windows NAS 表格：同一行三格连续保存，其他行可同时提交，无误报冲突");
+
+  phase = "表格连改期间另一会话修改同一本书";
+  await until("Updated table row did not render", () =>
+    has('tr[data-book-id="demo-winter"] td[data-col="originalSubtitle"]', "NAS 快改原作副标题"));
+  const login = await fetch(backend.origin + "/api/v1/session", { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ username, password }) }).then(res => res.json());
+  assert.ok(login.token);
+  const headers = { "content-type": "application/json", authorization: "Bearer " + login.token };
+  const peerCommand = (name, args) => fetch(backend.origin + "/api/v1/commands", {
+    method: "POST", headers, body: JSON.stringify({ name, args, key: randomUUID() })
+  });
+  try {
+    observed.tableWriteGate = new Promise(resolve => { release = resolve; });
+    try {
+      await writeCell("subtitle", "NAS 快改副标题二");
+      await until("First edit did not reach NAS", async () => {
+        const reply = await peerCommand("books:get", ["demo-winter"]).then(res => res.json());
+        return reply.value?.book?.subtitle === "NAS 快改副标题二";
+      });
+      await writeCell("originalTitle", "本地尚未提交");
+      const peerWrite = await peerCommand("books:update", ["demo-winter", { originalTitle: "另一设备已经保存" }]);
+      assert.equal(peerWrite.status, 200);
+    } finally {
+      release();
+      observed.tableWriteGate = null;
+    }
+    await until("A genuine concurrent change did not preserve the draft", async () =>
+      await has(".nas-draft-dialog", "另一设备已经保存") && await has(".nas-draft-dialog", "本地尚未提交"));
+    const verified = await peerCommand("books:get", ["demo-winter"]).then(res => res.json());
+    assert.equal(verified.value?.book?.originalTitle, "另一设备已经保存");
+    await click("丢弃草稿", ".nas-draft-dialog");
+    console.log("Windows NAS 表格：跨会话改同一本仍提示冲突，服务端值和本地草稿均保留");
+  } finally {
+    await fetch(backend.origin + "/api/v1/session", { method: "DELETE", headers });
+  }
+}
+
 async function run() {
   await launch();
   await until("No local library gate", () => has(".gate", "连接 NAS"));
@@ -307,6 +403,10 @@ async function run() {
   assert.ok(await filled('input[name="password"]', password));
   await click("登录", ".nas-connect");
   await until("Original library view did not open after NAS login", () => has(".body", "冬夜列车"));
+  if (process.argv.includes("--table-edits-only")) {
+    await rapidTableEdits();
+    return;
+  }
   if (process.argv.includes("--authors-only")) {
     phase = "作者排序、跨入口关注和作品往返";
     const page = ".author-page:not([hidden])";

@@ -58,6 +58,10 @@ export function initReading(db: DB): void {
         UPDATE author_review_owners SET account_id='owner' WHERE account_id='local';
         INSERT INTO nas_reading_migrations VALUES (3);`);
     }
+    if (!db.prepare("SELECT 1 FROM nas_reading_migrations WHERE version = 4").get()) {
+      db.exec(`UPDATE reading_notes SET account_id='owner' WHERE account_id='local';
+        INSERT INTO nas_reading_migrations VALUES (4);`);
+    }
     db.exec(mirrorReadingSummary("nas_reading"));
   })();
 }

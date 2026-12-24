@@ -42,6 +42,7 @@ const ORDER_COL: Record<string, string> = {
       ELSE ${OWNERSHIP_STATES.length} END, bs.state LIMIT 1) COLLATE NOCASE`,
   ebook: "NULLIF(b.ebook_state, '') COLLATE NOCASE",
   updated: "b.updated_at",
+  createdAt: "b.created_at",
   grade:
     "CASE (SELECT r.grade FROM reviews r WHERE r.book_id = b.id AND r.deleted_at IS NULL) WHEN 'god' THEN 0 WHEN 'normal' THEN 1 WHEN 'bad' THEN 2 ELSE 3 END"
 };

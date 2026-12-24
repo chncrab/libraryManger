@@ -30,7 +30,7 @@ async function observe<T>(request: Promise<T>, id: string, action: string, batch
 const raw = window.api;
 const api: BooklibApi = {
   ...raw,
-  updateBook: (id, patch, expected, batch) => observe(raw.updateBook(id,patch,expected,batch),id,
+  updateBook: (id, patch, expected, batch, tableEdit) => observe(raw.updateBook(id,patch,expected,batch,tableEdit),id,
     patch.isRead ? "读毕" : patch.isReading ? "开始阅读" : "rating" in patch ? "修改评分" : "wishDay" in patch ? "修改想读" : "修改书目",batch),
   createDraftBook: (patch,batch) => observe(raw.createDraftBook(patch,batch),"","新增书目",batch),
   deleteBook: (id,batch) => observe(raw.deleteBook(id,batch),id,"移入回收站",batch),

@@ -15,8 +15,10 @@ import { recentStore, type RecentItem } from "./recentStore";
 import DetailPanel, { type DetailReturnView } from "./components/DetailPanel";
 import AuthorPage from "./components/AuthorPage";
 import useFloatingWindows from "./components/useFloatingWindows";
-import ReviewLib from "./components/ReviewLib";
-import ReadView from "./components/ReadView";
+import ReadingWorkspace, { type ReadSubTab } from "./components/ReadingWorkspace";
+import ReadingHome from "./components/ReadingHome";
+import ReadingExtras from "./components/ReadingExtras";
+import type { WritingLaunchRequest } from "./components/WritingStudio";
 import CtxMenu, { type CtxItem } from "./components/CtxMenu";
 import NasAccount from "./nas/NasAccount";
 import NasSyncIndicator from "./nas/NasSyncIndicator";
@@ -90,7 +92,7 @@ import type {
   SortSpec
 } from "../shared/types";
 
-type Page = "library" | "review" | "author" | "read";
+type Page = "home" | "library" | "author" | "read";
 
 const PAGE = 120;
 
@@ -179,15 +181,33 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
     if (result === undefined || result === true) action();
     else if (result !== false) void result.then((ok) => { if (ok) action(); });
   }, []);
+  const [readSubTab, setReadSubTab] = useState<ReadSubTab>(() => {
+    const saved = loadStr("readSubTab", "timeline");
+    return saved === "calendar" || saved === "stats" || saved === "writing" ? saved : "timeline";
+  });
+  useEffect(() => saveStr("readSubTab", readSubTab), [readSubTab]);
+  const [statsPresetMonth, setStatsPresetMonth] = useState<string | null>(null);
+  const [writingLaunch, setWritingLaunch] = useState<WritingLaunchRequest | null>(null);
+  const [sharedExtras, setSharedExtras] = useState<"next" | "annual" | null>(null);
+  const [writingReturn, setWritingReturn] = useState<{ page: Page; authorId: number | null; label: string } | null>(null);
+  const openWriting = useCallback((req: Omit<WritingLaunchRequest, "nonce">, back?: { page: Page; authorId: number | null; label: string }) => {
+    afterDetailSave(() => {
+      setWritingReturn(back ?? null);
+      setReviewQuery("");
+      setWritingLaunch({ ...req, nonce: Date.now() + Math.random() });
+      setReadSubTab("writing");
+      setPageState("read");
+    }, page === "library");
+  }, [afterDetailSave, page]);
   function canLeavePage(next: Page) {
-    if (nas && page === "review" && next !== page && hasNasDrafts() &&
-        !window.confirm("当前窗口还有未保存的草稿。确定离开书评页？")) return false;
+    if (nas && page === "read" && readSubTab === "writing" && next !== page && hasNasDrafts() &&
+        !window.confirm("当前窗口还有未保存的草稿。确定离开笔记与书评页？")) return false;
     return true;
   }
   function setPage(next: Page) {
     if (!canLeavePage(next)) return;
     if (next !== page) afterDetailSave(() => {
-      setReviewFromAuthor(null);
+      if (next !== "read") setReviewFromAuthor(null);
       setPageState(next);
     }, page === "library");
   }
@@ -451,13 +471,12 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
     }, (error: Error) => { if (root === authorScope.current) say(error.message || "作者页暂不可用"); });
   }
   function openAuthorReview(review: Pick<ReviewRow, "kind" | "id">) {
-    afterDetailSave(() => {
-      setReviewFromAuthor(authorId);
-      setReviewQuery("");
-      setReviewFocus(review.kind + ":" + review.id);
-      setBookSelection({ picked: [], trail: [] });
-      setPageState("review");
-    }, true);
+    setReviewFromAuthor(authorId);
+    setBookSelection({ picked: [], trail: [] });
+    openWriting(
+      { reviewKey: review.kind + ":" + review.id },
+      { page: "author", authorId, label: "← 作者页" }
+    );
   }
   const offsetRef = useRef(0);
   const loadingRef = useRef(false);
@@ -559,9 +578,9 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
   /* 任何写操作之后把书评清单也重拉一遍，删掉的那篇不该还留在左栏 */
   const reloadReviews = useCallback(() => api.reviews().then(setReviews), []);
   useEffect(() => {
-    if (!info?.hasLibrary || page !== "review") return;
+    if (!info?.hasLibrary || !(page === "read" && readSubTab === "writing")) return;
     void reloadReviews().catch((error) => { if (nas) say(error?.message || "此书评列表尚无可用缓存"); });
-  }, [page, tick, reloadReviews, info?.hasLibrary]);
+  }, [page, readSubTab, tick, reloadReviews, info?.hasLibrary]);
 
   /* 表格里的分类多选要用整棵树，分类管理改完也要跟着变。
      新建视图的编辑器在书评页也能打开，所以这里只按库门禁，不按页面 */
@@ -576,9 +595,9 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
   }, [tick, page, info?.hasLibrary]);
 
   useEffect(() => {
-    if (!info?.hasLibrary || page !== "review") return;
+    if (!info?.hasLibrary || !(page === "read" && readSubTab === "writing")) return;
     void api.reviewDirInfo().then(setDirInfo).catch(() => undefined);
-  }, [tick, page, info?.hasLibrary]);
+  }, [tick, page, readSubTab, info?.hasLibrary]);
 
   /* 在书库的 reviews 文件夹里改了 md，主进程同步完会喊一声，界面这边重取 */
   useEffect(() => api.onReviewsChanged(() => setTick((t) => t + 1)), []);
@@ -640,7 +659,9 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
         const available = putViews(r.views);
         if (!startupApplied.current) {
           startupApplied.current = true;
-          if (startupView === "firstShelf") {
+          if (startupView === "home") {
+            setPageState("home");
+          } else if (startupView === "firstShelf") {
             const first = available.find((v) => v.layout === "shelf");
             if (first) setViewId(first.id);
           } else if (startupView === "last") {
@@ -649,7 +670,12 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
               viewId: loadStr("lastViewId", FIXED_VIEW_ID)
             };
             const lp = last?.page;
-            if (lp === "review" || lp === "read" || lp === "library" || lp === "author") setPage(lp);
+            if (lp === "review") {
+              setReadSubTab("writing");
+              setPageState("read");
+            } else if (lp === "home" || lp === "read" || lp === "library" || lp === "author") {
+              setPageState(lp);
+            }
             const lv = last?.viewId;
             if (lv && (lv === FIXED_VIEW_ID || available.some((v) => v.id === lv))) setViewId(lv);
           }
@@ -1146,8 +1172,8 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
       setNewDraft(null);
       setBatchAdd(null);
     }
-    if (page !== "review") setReviewQuery("");
-  }, [page]);
+    if (!(page === "read" && readSubTab === "writing")) setReviewQuery("");
+  }, [page, readSubTab]);
 
   const selectView = (id: string) => afterDetailSave(() => {
     if (id !== viewId || page !== "library") setPicked([]);
@@ -1205,7 +1231,8 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
         }
         if (e.key === "3") {
           e.preventDefault();
-          setPage("review");
+          setReadSubTab("writing");
+          setPage("read");
           return;
         }
         if (e.key === "4") {
@@ -1407,7 +1434,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
 
   /* 表格里就地改字段走这条，落库后统一刷新，滚动位置由 keep 还原 */
   const patchBook = async (id: string, p: BookPatch, expected?: BookRow): Promise<BookRow | null> => {
-    if (nas && expected) return await bookDrafts.save(expected, p);
+    if (nas && expected) return await bookDrafts.save(expected, p, true);
     try {
       const nb = await api.updateBook(id, p);
       if (!nb) { say("保存失败"); return null; }
@@ -1543,8 +1570,8 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
       }));
       setEditFinishedReview(true);
       setReviewLaunch(n => n + 1);
-      if (page === "review") setPicked([]);
-      else setPage("review");
+      if (page === "read" && readSubTab === "writing") setPicked([]);
+      openWriting({ reviewKey: "book:" + result.id, editReview: true });
     } catch (error) {
       setReviewRetry({ scope: libraryScope, bookId, entryId, day, reread,
         reason: error instanceof Error ? error.message : "书评写入失败" });
@@ -1565,8 +1592,7 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
     }
     bump();
     setSerPanel(null);
-    setPage("review");
-    setReviewFocus("series:" + id);
+    openWriting({ reviewKey: "series:" + id });
   };
 
   /* 从系列详情进「全部」，只保留该系列的临时条件 */
@@ -1744,10 +1770,8 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
   async function openRecent(item: RecentItem) {
     if (item.kind === "review") {
       if (!reviews.some(r => r.kind+":"+r.id===item.id)) throw new Error("书评已不可用");
-      setReviewQuery("");
-      setReviewFocus(item.id);
-      setPage("review");
       if (item.position) reviewPosition.current = item;
+      openWriting({ reviewKey: item.id });
     } else if (item.kind === "series") {
       const series = (await api.seriesList()).find(row => String(row.id)===item.id);
       if (!series) throw new Error("系列已不可用");
@@ -2399,41 +2423,18 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
               )}
               placeholder={unit === "series" ? "搜系列名、原名（@ 选字段）" : "搜书名、作者、原名（@ 选字段）"}
             />
-          ) : page === "review" ? (
-            <div className="book-search-box">
-              <input
-                key="review-search"
-                ref={searchRef}
-                className={"search" + (reviewQuery ? " has-clear" : "")}
-                aria-label="搜索书评"
-                value={reviewQuery}
-                onChange={(e) => setReviewQuery(e.target.value)}
-                placeholder="搜书名或正文"
-              />
-              {reviewQuery ? (
-                <button
-                  type="button"
-                  className="book-search-clear"
-                  onClick={() => { setReviewQuery(""); searchRef.current?.focus(); }}
-                  aria-label="清除内容"
-                  title="清除内容"
-                >
-                  ×
-                </button>
-              ) : null}
-            </div>
           ) : null}
         </div>
         <div className="topbar-center">
           <div className="seg">
+            <button className={page === "home" ? "on" : ""} onClick={() => setPage("home")}>
+              首页
+            </button>
             <button className={page === "library" ? "on" : ""} onClick={() => {
               if (page !== "library") setPicked([]);
               setPage("library");
             }}>
               书库
-            </button>
-            <button className={page === "review" ? "on" : ""} onClick={() => setPage("review")}>
-              书评
             </button>
             <button className={page === "author" ? "on" : ""} onClick={openAuthorIndex}>
               作者
@@ -2499,21 +2500,69 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
         e.preventDefault();
         window.getSelection()?.removeAllRanges();
       }}>
-        {page === "read" ? (
-          <ReadView key={"rv-" + viewPrefsGen} ver={tick} nas={nas} onPick={(id) => pickBook(id)} detailOpen={!!selected}
-            readingFeatures={readingFeatures} canRecordReading={canRead} onSaved={bump} />
-        ) : page === "review" ? (
-          <ReviewLib
-            restorePosition={reviewPosition}
-            key={`rl-${viewPrefsGen}-${reviewLaunch}`}
-            saveBeforeFinish={saveReviewBeforeFinish}
-            editOnOpen={editFinishedReview}
-            readOnly={!canMaintain}
-            canManageLibrary={canManageLibrary}
+        {page === "home" ? (
+          <ReadingHome
+            key={"home:" + libraryScope}
+            scope={libraryScope}
+            ver={tick}
             nas={nas}
+            nasStatus={nasStatus}
+            nasConfirmedAt={nasActivity.confirmedAt}
+            canRead={canRead}
+            canAdd={canAdd}
+            onPickBook={(id) => pickBook(id)}
+            onOpenStatsMonth={(month) => {
+              setStatsPresetMonth(month);
+              setReadSubTab("stats");
+              setPage("read");
+            }}
+            onOpenCatalogAdded={() => {
+              setPage("library");
+              setViewId(FIXED_VIEW_ID);
+              setSorts([{ key: "createdAt", dir: -1 }]);
+            }}
+            onOpenNext={() => setSharedExtras("next")}
+            onAddBook={() => {
+              setPage("library");
+              void beginNewBook(false);
+            }}
+            onConnectNas={() => { void leaveAccount(true); }}
+            onSaved={bump}
+            onSay={say}
+          />
+        ) : page === "read" ? (
+          <ReadingWorkspace
+            key={"read:" + libraryScope}
+            subTab={readSubTab}
+            onSubTab={(next) => {
+              if (nas && readSubTab === "writing" && next !== "writing" && hasNasDrafts() &&
+                  !window.confirm("当前窗口还有未保存的草稿。确定离开笔记与书评？")) return;
+              setReadSubTab(next);
+            }}
+            ver={tick}
+            nas={nas}
+            detailOpen={!!selected}
+            readingFeatures={readingFeatures}
+            canRecordReading={canRead}
+            canMaintain={canMaintain}
+            canManageLibrary={canManageLibrary}
             reviews={reviews}
-            q={reviewQuery}
-            onBackToAuthor={reviewFromAuthor !== null ? () => {
+            reviewQuery={reviewQuery}
+            statsPresetMonth={statsPresetMonth}
+            onStatsPresetConsumed={() => setStatsPresetMonth(null)}
+            writingLaunch={writingLaunch}
+            onWritingLaunchConsumed={() => setWritingLaunch(null)}
+            onBack={writingReturn ? () => {
+              if (!canLeavePage(writingReturn.page)) return;
+              const target = writingReturn;
+              afterDetailSave(() => {
+                setWritingReturn(null);
+                if (target.page === "author") setAuthorId(target.authorId);
+                setReviewFromAuthor(null);
+                setBookSelection({ picked: [], trail: [] });
+                setPageState(target.page);
+              }, true);
+            } : reviewFromAuthor !== null ? () => {
               if (!canLeavePage("author")) return;
               afterDetailSave(() => {
                 setAuthorId(reviewFromAuthor);
@@ -2522,21 +2571,24 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
                 setPageState("author");
               }, true);
             } : undefined}
-            onOpenBook={pickBook}
-            focusKey={reviewFocus}
-            onFocusDone={() => { setReviewFocus(null); setEditFinishedReview(false); }}
-            onGoto={(id) => {
+            backLabel={writingReturn?.label || "← 作者页"}
+            saveBeforeFinish={saveReviewBeforeFinish}
+            restorePosition={reviewPosition}
+            dirInfo={dirInfo}
+            onRefreshDir={() => api.reviewDirInfo().then(setDirInfo)}
+            onPickBook={(id) => pickBook(id)}
+            onGotoBook={(id) => {
               setPage("library");
               setViewId(FIXED_VIEW_ID);
               pickBook(id);
             }}
             onChanged={bump}
             onSay={say}
-            dirInfo={dirInfo}
-            onRefreshDir={() => api.reviewDirInfo().then(setDirInfo)}
+            onOpenExtras={(kind) => setSharedExtras(kind)}
+            viewPrefsGen={viewPrefsGen}
           />
         ) : null}
-        <AuthorPage key={libraryScope} id={authorId} active={page === "author"} revision={tick}
+        <AuthorPage key={"author:" + libraryScope} id={authorId} active={page === "author"} revision={tick}
           canMaintain={canMaintain} canWrite={!nas || nasWritable} scrollRef={authorScroll}
           onOpen={openAuthor} onBack={backFromAuthor} onBook={(id) => pickBook(id)}
           onSeries={(id) => {
@@ -2691,8 +2743,22 @@ export default function App({ startupError, onStartupReady, nas, nasNotice, nasA
         refresh={tick} saveNasBook={nas ? bookDrafts.save : undefined} offline={nasStatus === "offline" || nasStatus === "connecting"}
         readingFeatures={readingFeatures} canRecordReading={canRead} onPickAuthorBook={pickAuthorBook}
         onOpenAuthor={openBookAuthor}
+        onOpenNote={(noteId) => openWriting({ noteId }, { page, authorId, label: "← 返回" })}
+        onNewNote={(bookId) => openWriting({ newNoteForBook: bookId }, { page, authorId, label: "← 返回" })}
+        onOpenBookNotes={(bookId) => openWriting({ filterBookId: bookId }, { page, authorId, label: "← 返回" })}
         onBack={bookSelection.trail.length ? backToBook : undefined}
         onForward={bookSelection.forward?.length ? forwardToBook : undefined} returnView={bookSelection.returnView} />
+      {sharedExtras ? (
+        <ReadingExtras
+          kind={sharedExtras}
+          editable={canRead}
+          detailOpen={!!selected}
+          refresh={tick}
+          onClose={() => setSharedExtras(null)}
+          onPick={(id) => { setSharedExtras(null); pickBook(id); }}
+          onSaved={bump}
+        />
+      ) : null}
       {page === "library" && newDraft ? (
         <NewBookDrawer initial={newDraft} fields={fields} cats={cats} nas={nas} canCreateCategory={canAddDraftCategory}
           appearance={catalogAppearance} scope={libraryScope} modern={quickFacetsSupported}

@@ -825,6 +825,18 @@ export interface BooklibApi {
   deleteReadingReread(id: string, entry: number, revision: number): Promise<ReadingFeatureResult<ReadingAttempt[]>>;
   readingRecommendations(): Promise<InsightBook[]>;
   readingAnnual(): Promise<{ books: InsightBook[]; readings: InsightReading[] }>;
+  readingHome(today?: string): Promise<import("./readingHome").ReadingHomeData>;
+  readingAnalytics(filter?: import("./readingAnalytics").AnalyticsFilter): Promise<import("./readingAnalytics").AnalyticsResponse>;
+  readingAnalyticsDetails(filter: import("./readingAnalytics").AnalyticsFilter | undefined, detailKey: string, offset?: number, limit?: number): Promise<import("./readingAnalytics").AnalyticsDetailPage>;
+  notesList(query?: import("./readingNotes").NoteQuery): Promise<import("./readingNotes").ReadingNoteRow[]>;
+  notesGet(id: string): Promise<import("./readingNotes").ReadingNoteRow | null>;
+  notesForBook(bookId: string): Promise<import("./readingNotes").ReadingNoteRow[]>;
+  notesByReview(reviewId: number): Promise<import("./readingNotes").ReviewBacklink[]>;
+  notesForReading(entryId: number): Promise<{ count: number; notes: import("./readingNotes").NoteReadingRef[] }>;
+  notesSave(input: import("./readingNotes").NoteSaveInput): Promise<{ ok: true; note: import("./readingNotes").ReadingNoteRow } | { ok: false; msg: string }>;
+  notesDelete(id: string): Promise<{ ok: boolean; msg?: string }>;
+  notesSetLinks(noteId: string, links: import("./readingNotes").NoteLinkInput[]): Promise<{ ok: boolean; sources?: import("./readingNotes").NoteSourceLink[]; msg?: string }>;
+  notesReassignReading(fromEntryId: number, toEntryId: number | null): Promise<{ ok: boolean; updated: number; msg?: string }>;
   authorWorks(author: string): Promise<AuthorWorks>;
   listAuthors(bookId?: string): Promise<AuthorDetails[]>;
   authorProfile(id: number): Promise<AuthorProfile | null>;
@@ -844,7 +856,7 @@ export interface BooklibApi {
   reviewFileName(kind: string, id: number): Promise<string>;
   setRead(id: string, read: boolean): Promise<boolean>;
   setRating(id: string, rating: number | null): Promise<boolean>;
-  updateBook(id: string, patch: BookPatch, expected?: BookRow, batch?: string): Promise<BookRow | null>;
+  updateBook(id: string, patch: BookPatch, expected?: BookRow, batch?: string, tableEdit?: boolean): Promise<BookRow | null>;
   isbnMatches(isbns: string[], bookId: string): Promise<IsbnMatch[]>;
   legacyIsbns(bookId: string): Promise<string[]>;
   lookupIsbn(query: IsbnQuery, requestId: string): Promise<IsbnLookupResult>;

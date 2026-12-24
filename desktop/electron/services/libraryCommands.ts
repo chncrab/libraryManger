@@ -14,6 +14,8 @@ import { readReviewFile, reviewFileVersion, reconcileReviewFiles } from "./revie
 import { getIndexedReview, readIndexedReview, createFileReview, updateFileReview, moveFileReview, deleteFileReview, refreshLinkedReviewFront } from "./reviewFileEdits";
 import { bulkEditReviewFiles } from "./reviewFileTools";
 import { readTimeline, readStats } from "./readService";
+import { readingAnalyticsCommands } from "./readingAnalyticsService";
+import { noteCommands } from "./noteService";
 import { readingFeatureCommands } from "./readingFeatures";
 import { activityCommands } from "./activity";
 import { listFields, createField, updateField, changeFieldType, removeField, restoreField, moveField, addFieldOption, renameFieldOption, removeFieldOption } from "./fieldService";
@@ -45,6 +47,8 @@ export function libraryCommands({ D, paths, reviewRuntime, flushReviews, notify,
 
   const commands = {
     ...readingFeatureCommands(D, readingAccount),
+    ...readingAnalyticsCommands(D, readingAccount ?? "local"),
+    ...noteCommands(D, readingAccount ?? "local"),
     ...authorCommands(D, readingAccount ?? "local", coverDir, reviewDir),
     "books:list": (q: BookQuery) => listBooks(D(), q || {}),
     "books:isbnMatches": (isbns: string[], id: string) => isbnMatches(D(), isbns, id),

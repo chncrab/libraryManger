@@ -20,7 +20,7 @@ import LegacySyncTools, { type LegacySyncOptions } from "../nas/LegacySyncTools"
 import { CatalogAppearanceSettings, defaultCatalogAppearance, type CatalogAppearance } from "./CatalogAppearance";
 
 export { DEFAULT_RATING_SCHEME, RATING_SCHEMES, TAG_SCHEMES, normalizeRatingScheme, type RatingScheme, type TagScheme };
-export type StartupViewPref = "all" | "firstShelf" | "last";
+export type StartupViewPref = "home" | "all" | "firstShelf" | "last";
 export type SettingsTab = "general" | "library" | "backup" | "skin" | "ai" | "about";
 
 export function normalizeTagScheme(v: string): TagScheme {
@@ -28,7 +28,7 @@ export function normalizeTagScheme(v: string): TagScheme {
 }
 
 export function normalizeStartupView(v: string): StartupViewPref {
-  return v === "firstShelf" || v === "last" ? v : "all";
+  return v === "home" || v === "firstShelf" || v === "last" ? v : "all";
 }
 
 interface Props {
@@ -267,6 +267,9 @@ export default function SettingsDialog({
                     <span className="dim">每次启动或切换书库后默认打开的视图</span>
                   </div>
                   <div className="seg">
+                    <button type="button" className={startupView === "home" ? "on" : ""} onClick={() => onChangeStartupView("home")}>
+                      个人阅读首页
+                    </button>
                     <button type="button" className={startupView === "all" ? "on" : ""} onClick={() => onChangeStartupView("all")}>
                       打开「全部」
                     </button>
