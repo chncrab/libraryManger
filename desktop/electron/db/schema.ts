@@ -6,6 +6,7 @@
 import { rebuildAllFts } from "./fts";
 import { mirrorReadingSummary, MONOTONIC_READING_ENTRIES_SCHEMA, READING_FEATURES_SCHEMA } from "./readingEntriesSchema";
 import type { DB } from "./index";
+import { SHIPPING_COLOR, SHIPPING_STATE } from "../../shared/ownershipStates";
 
 export type Migration = {
   version: number;
@@ -524,5 +525,71 @@ export const MIGRATIONS: Migration[] = [
     INSERT OR IGNORE INTO fields (key, label, type, builtin, col, patch_key, width, ord, in_table, searchable, filterable)
     SELECT 'authorOriginals', '作者原名', 'text', 2, '', 'authorOriginals', 140, ord + 1, 1, 1, 0
       FROM fields WHERE key = 'authors';
-  `, after: (db) => rebuildAllFts(db) }
+  `, after: (db) => rebuildAllFts(db) },
+  { version: 27, name: "author_profiles", sql: `
+    ALTER TABLE authors ADD COLUMN aliases TEXT NOT NULL DEFAULT '[]';
+    ALTER TABLE authors ADD COLUMN bio TEXT NOT NULL DEFAULT '';
+    ALTER TABLE authors ADD COLUMN avatar_file TEXT NOT NULL DEFAULT '';
+    ALTER TABLE authors ADD COLUMN avatar_revision TEXT NOT NULL DEFAULT '';
+    ALTER TABLE authors ADD COLUMN updated_at TEXT NOT NULL DEFAULT '';
+    CREATE INDEX IF NOT EXISTS book_authors_author ON book_authors(author_id, book_id);
+    CREATE TABLE author_favorites (
+      account_id TEXT NOT NULL,
+      author_id INTEGER NOT NULL REFERENCES authors(id) ON DELETE CASCADE,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (account_id, author_id)
+    );
+    CREATE TABLE author_review_owners (
+      review_id INTEGER PRIMARY KEY REFERENCES reviews(id) ON DELETE CASCADE,
+      account_id TEXT NOT NULL
+    );
+  ` },
+  { version: 29, name: "shipping_ownership_state", sql: `
+    UPDATE field_options SET ord = ord + 1
+     WHERE field_id = (SELECT id FROM fields WHERE key = 'states')
+       AND ord > (SELECT MIN(cart.ord) FROM field_options cart
+                   WHERE cart.field_id = field_options.field_id AND cart.name = '购物车' AND cart.deleted_at IS NULL)
+       AND NOT EXISTS (SELECT 1 FROM field_options shipping WHERE shipping.field_id = field_options.field_id
+                         AND shipping.name = '${SHIPPING_STATE}' AND shipping.deleted_at IS NULL);
+    INSERT INTO field_options (field_id, name, color, ord)
+      SELECT f.id, '${SHIPPING_STATE}', '${SHIPPING_COLOR}', COALESCE(
+        (SELECT MIN(cart.ord) + 1 FROM field_options cart
+          WHERE cart.field_id = f.id AND cart.name = '购物车' AND cart.deleted_at IS NULL),
+        (SELECT COALESCE(MAX(existing.ord), 0) + 1 FROM field_options existing WHERE existing.field_id = f.id))
+      FROM fields f WHERE f.key = 'states'
+       AND NOT EXISTS (SELECT 1 FROM field_options shipping WHERE shipping.field_id = f.id
+                         AND shipping.name = '${SHIPPING_STATE}' AND shipping.deleted_at IS NULL);
+  ` },
+  { version: 30, name: "reading_notes_and_links", sql: `
+    CREATE TABLE IF NOT EXISTS reading_notes (
+      id TEXT PRIMARY KEY,
+      account_id TEXT NOT NULL,
+      book_id TEXT REFERENCES books(id) ON DELETE SET NULL,
+      series_id INTEGER REFERENCES series(id) ON DELETE SET NULL,
+      reading_entry_id INTEGER REFERENCES reading_entries(id) ON DELETE SET NULL,
+      edition_key TEXT NOT NULL DEFAULT 'electronic',
+      edition_label TEXT NOT NULL DEFAULT '',
+      quote TEXT NOT NULL DEFAULT '',
+      thought TEXT NOT NULL DEFAULT '',
+      markdown TEXT NOT NULL DEFAULT '',
+      location TEXT NOT NULL DEFAULT '',
+      recorded_at TEXT NOT NULL,
+      tags TEXT NOT NULL DEFAULT '[]',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_reading_notes_account ON reading_notes(account_id, recorded_at DESC, updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_reading_notes_book ON reading_notes(account_id, book_id);
+    CREATE INDEX IF NOT EXISTS idx_reading_notes_entry ON reading_notes(account_id, reading_entry_id);
+
+    CREATE TABLE IF NOT EXISTS note_review_links (
+      note_id TEXT NOT NULL REFERENCES reading_notes(id) ON DELETE CASCADE,
+      review_id INTEGER NOT NULL REFERENCES reviews(id) ON DELETE CASCADE,
+      quote_snapshot TEXT NOT NULL DEFAULT '',
+      block_index INTEGER NOT NULL DEFAULT -1,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (note_id, review_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_note_review_links_review ON note_review_links(review_id);
+  ` }
 ];

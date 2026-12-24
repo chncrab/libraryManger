@@ -39,6 +39,8 @@ interface Props {
   readingFeatures?: boolean;
   canRecordReading?: boolean;
   onSaved?: () => void;
+  externalMode?: "timeline" | "calendar";
+  embedded?: boolean;
 }
 
 const LAYOUT_KEY = "readLayout";
@@ -155,7 +157,7 @@ function YearBox({
   );
 }
 
-export default function ReadView({ ver, onPick, detailOpen, nas, readingFeatures, canRecordReading, onSaved }: Props) {
+export default function ReadView({ ver, onPick, detailOpen, nas, readingFeatures, canRecordReading, onSaved, externalMode, embedded }: Props) {
   const todayStr = useMemo(localDay, []);
   const today = useMemo(() => dayNum(todayStr), [todayStr]);
   const currentY = dayParts(today).y;
@@ -166,9 +168,10 @@ export default function ReadView({ ver, onPick, detailOpen, nas, readingFeatures
   const [error, setError] = useState("");
   const [reload, setReload] = useState(0);
   const [extras, setExtras] = useState<"next" | "annual">();
-  const [mode, setMode] = useState<"timeline" | "calendar">(() =>
+  const [modeState, setMode] = useState<"timeline" | "calendar">(() =>
     loadStr(MODE_KEY, "timeline") === "calendar" ? "calendar" : "timeline"
   );
+  const mode = externalMode ?? modeState;
   const [layout, setLayout] = useState<"feed" | "axis">(() =>
     loadStr(LAYOUT_KEY, "feed") === "axis" ? "axis" : "feed"
   );
@@ -446,7 +449,7 @@ export default function ReadView({ ver, onPick, detailOpen, nas, readingFeatures
 
         {!error && stats ? (
           <div className="rd-right">
-            {readingFeatures ? <>
+            {!embedded && readingFeatures ? <>
               <button type="button" className="mini" onClick={() => setExtras("next")}>下一本</button>
               <button type="button" className="mini" onClick={() => setExtras("annual")}>年度回顾</button>
             </> : null}
@@ -465,28 +468,31 @@ export default function ReadView({ ver, onPick, detailOpen, nas, readingFeatures
               今天
             </button>
 
-            <button
-              className="mini rd-to-cal"
-              onClick={() => {
-                if (mode === "calendar") {
-                  /* 只有从日历回时间线才扩年份区间，保证目标日真的在轴里 */
-                  focusTo(focusDay, true);
-                  setMode("timeline");
-                } else openCalendar(true);
-              }}
-              title={mode === "calendar" ? "在时间线显示当前焦点" : "在日历中显示当前焦点"}
-            >
-              {mode === "calendar" ? "在时间线显示" : "在日历中显示"}
-            </button>
+            {!embedded ? (
+              <>
+                <button
+                  className="mini rd-to-cal"
+                  onClick={() => {
+                    if (mode === "calendar") {
+                      focusTo(focusDay, true);
+                      setMode("timeline");
+                    } else openCalendar(true);
+                  }}
+                  title={mode === "calendar" ? "在时间线显示当前焦点" : "在日历中显示当前焦点"}
+                >
+                  {mode === "calendar" ? "在时间线显示" : "在日历中显示"}
+                </button>
 
-            <div className="seg rd-mode">
-              <button className={mode === "timeline" ? "on" : ""} onClick={() => setMode("timeline")}>
-                时间线
-              </button>
-              <button className={mode === "calendar" ? "on" : ""} onClick={() => openCalendar()}>
-                日历
-              </button>
-            </div>
+                <div className="seg rd-mode">
+                  <button className={mode === "timeline" ? "on" : ""} onClick={() => setMode("timeline")}>
+                    时间线
+                  </button>
+                  <button className={mode === "calendar" ? "on" : ""} onClick={() => openCalendar()}>
+                    日历
+                  </button>
+                </div>
+              </>
+            ) : null}
           </div>
         ) : null}
       </div>

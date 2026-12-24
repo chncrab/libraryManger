@@ -616,6 +616,10 @@ export function updateFileReview(
     ? findByFileName(db, finalName) || getIndexedReview(db, kind, id)
     : findEditedReview(db, finalName, expectedVersion);
   if (!actual) return { ok: false, msg: "对账未找到书评", fileName: finalName };
+  if (renaming && kind !== "orphan" && actual.kind !== "orphan" && actual.id !== row.id) {
+    db.prepare("UPDATE OR IGNORE note_review_links SET review_id=? WHERE review_id=?").run(actual.id, row.id);
+    db.prepare("DELETE FROM note_review_links WHERE review_id=?").run(row.id);
+  }
 
   let version = "";
   try {

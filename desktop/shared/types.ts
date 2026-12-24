@@ -2,7 +2,7 @@
 
 import type { BookSearchField } from "./bookSearch";
 import type { BookFilterGroup, BookFilterRule } from "./filterRules";
-import type { CatalogFacetRule, ReadingFacet } from "./catalogFacets";
+import type { CatalogFacetJoins, CatalogFacetRule, ReadingFacet } from "./catalogFacets";
 import type { NewBookInput, NewBookOptions, NewBookResult } from "./bookCreation";
 import type { SkinInstallResult, SkinListResult } from "./skins";
 import type { ViewPreferenceKey, ViewPreferences } from "./viewPreferences";
@@ -10,6 +10,7 @@ import type { BookEdition, EditionIsbn, IsbnLookupResult, IsbnMatch, IsbnQuery, 
 import type { UpdateInstallResult, UpdateStatus } from "./updates";
 import type { ReadingAttempt, ReadingAttemptInput, ReadingVersion, StagedReadingOp, ReadingFeatureResult, SeriesOrder, AuthorWorks } from "./readingFeatures";
 import type { InsightBook, InsightReading } from "./readingInsights";
+import type { AuthorDetails, AuthorMergePreview, AuthorPatch, AuthorProfile } from "./authors";
 
 export type MediaType = "小说" | "漫画";
 
@@ -198,7 +199,9 @@ export type ReadFilter = "all" | ReadingFacet;
 
 export interface BookQuery {
   quickFacets?: CatalogFacetRule[];
+  quickFacetJoins?: CatalogFacetJoins;
   presetQuickFacets?: CatalogFacetRule[];
+  presetQuickFacetJoins?: CatalogFacetJoins;
   presetAdvanced?: AdvFilter;
   presetExcludeCategories?: string[];
   /** 当前录入的书目临时排到表格顶部，后续仍按视图顺序排列。 */
@@ -241,7 +244,9 @@ export interface ListResult {
  */
 export interface SeriesQuery {
   quickFacets?: CatalogFacetRule[];
+  quickFacetJoins?: CatalogFacetJoins;
   presetQuickFacets?: CatalogFacetRule[];
+  presetQuickFacetJoins?: CatalogFacetJoins;
   presetAdvanced?: AdvFilter;
   presetExcludeCategories?: string[];
   media?: string;
@@ -274,6 +279,7 @@ export type ViewLayout = "shelf" | "table";
 /** 视图保存下来的预筛选。进视图后的临时条件在它之上再与一层 */
 export interface LibraryViewFilter {
   quickFacets?: CatalogFacetRule[];
+  quickFacetJoins?: CatalogFacetJoins;
   excludeCategories?: string[];
   advanced?: AdvFilter;
   /** 空串表示全媒介 */
@@ -819,7 +825,27 @@ export interface BooklibApi {
   deleteReadingReread(id: string, entry: number, revision: number): Promise<ReadingFeatureResult<ReadingAttempt[]>>;
   readingRecommendations(): Promise<InsightBook[]>;
   readingAnnual(): Promise<{ books: InsightBook[]; readings: InsightReading[] }>;
+  readingHome(today?: string): Promise<import("./readingHome").ReadingHomeData>;
+  readingAnalytics(filter?: import("./readingAnalytics").AnalyticsFilter): Promise<import("./readingAnalytics").AnalyticsResponse>;
+  readingAnalyticsDetails(filter: import("./readingAnalytics").AnalyticsFilter | undefined, detailKey: string, offset?: number, limit?: number): Promise<import("./readingAnalytics").AnalyticsDetailPage>;
+  notesList(query?: import("./readingNotes").NoteQuery): Promise<import("./readingNotes").ReadingNoteRow[]>;
+  notesGet(id: string): Promise<import("./readingNotes").ReadingNoteRow | null>;
+  notesForBook(bookId: string): Promise<import("./readingNotes").ReadingNoteRow[]>;
+  notesByReview(reviewId: number): Promise<import("./readingNotes").ReviewBacklink[]>;
+  notesForReading(entryId: number): Promise<{ count: number; notes: import("./readingNotes").NoteReadingRef[] }>;
+  notesSave(input: import("./readingNotes").NoteSaveInput): Promise<{ ok: true; note: import("./readingNotes").ReadingNoteRow } | { ok: false; msg: string }>;
+  notesDelete(id: string): Promise<{ ok: boolean; msg?: string }>;
+  notesSetLinks(noteId: string, links: import("./readingNotes").NoteLinkInput[]): Promise<{ ok: boolean; sources?: import("./readingNotes").NoteSourceLink[]; msg?: string }>;
+  notesReassignReading(fromEntryId: number, toEntryId: number | null): Promise<{ ok: boolean; updated: number; msg?: string }>;
   authorWorks(author: string): Promise<AuthorWorks>;
+  listAuthors(bookId?: string): Promise<AuthorDetails[]>;
+  authorProfile(id: number): Promise<AuthorProfile | null>;
+  setAuthorFavorite(id: number, favorite: boolean): Promise<boolean>;
+  updateAuthorProfile(id: number, patch: AuthorPatch): Promise<boolean>;
+  setAuthorAvatar(id: number, image: string): Promise<string>;
+  clearAuthorAvatar(id: number): Promise<boolean>;
+  previewAuthorMerge(source: number, target: number): Promise<AuthorMergePreview>;
+  mergeAuthors(source: number, target: number, expected: AuthorMergePreview): Promise<number>;
   saveAuthorWish(author: string, wish: { title: string; publication: string }): Promise<ReadingFeatureResult<AuthorWorks>>;
   changeAuthorWish(author: string, id: number, book: string | null): Promise<ReadingFeatureResult<AuthorWorks>>;
   saveAuthorPick(author: string, book: string, note: string): Promise<ReadingFeatureResult<AuthorWorks>>;
@@ -830,7 +856,7 @@ export interface BooklibApi {
   reviewFileName(kind: string, id: number): Promise<string>;
   setRead(id: string, read: boolean): Promise<boolean>;
   setRating(id: string, rating: number | null): Promise<boolean>;
-  updateBook(id: string, patch: BookPatch, expected?: BookRow, batch?: string): Promise<BookRow | null>;
+  updateBook(id: string, patch: BookPatch, expected?: BookRow, batch?: string, tableEdit?: boolean): Promise<BookRow | null>;
   isbnMatches(isbns: string[], bookId: string): Promise<IsbnMatch[]>;
   legacyIsbns(bookId: string): Promise<string[]>;
   lookupIsbn(query: IsbnQuery, requestId: string): Promise<IsbnLookupResult>;

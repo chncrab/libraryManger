@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import api, { coverUrl } from "../api";
 import { localReadingDay } from "../../shared/readingFeatures";
 import { drawNextRecommendation, recommendBooks, summariseYear, type InsightBook, type InsightReading, type YearSummary } from "../../shared/readingInsights";
+import { noteDisplayTitle, type ReadingNoteRow } from "../../shared/readingNotes";
 import "./readingFeatures.css";
 
 export default function ReadingExtras({ kind, editable, detailOpen, refresh, onClose, onPick, onSaved }: {
@@ -186,9 +187,16 @@ function wrapText(context: CanvasRenderingContext2D, value: string, maxWidth: nu
   return lines;
 }
 
-function drawAnnual(canvas: HTMLCanvasElement, year: number, report: YearSummary, books: InsightBook[], quotes: Record<string, string>) {
+function drawAnnual(
+  canvas: HTMLCanvasElement,
+  year: number,
+  report: YearSummary,
+  books: InsightBook[],
+  quotes: Record<string, string>,
+  extraExcerpts: { title: string; quote: string }[] = []
+) {
   canvas.width = 1040;
-  canvas.height = 390 + books.length * 102 + Math.min(report.series.length, 3) * 38;
+  canvas.height = 390 + books.length * 102 + extraExcerpts.length * 82 + Math.min(report.series.length, 3) * 38;
   const context = canvas.getContext("2d");
   if (!context) return;
   const font = (size: number, bold = false) => { context.font = `${bold ? "bold " : ""}${size}px "Microsoft YaHei", sans-serif`; };
@@ -222,6 +230,16 @@ function drawAnnual(canvas: HTMLCanvasElement, year: number, report: YearSummary
     wrapText(context, caption, 875, 2).forEach((line, i) => context.fillText(line, 86, top + 29 + i * 24));
     top += 102;
   }
+  for (const excerpt of extraExcerpts) {
+    context.fillStyle = "#5b7d64";
+    context.fillRect(62, top - 24, 4, 48);
+    context.fillStyle = "#283d35";
+    font(20, true);
+    context.fillText(wrapText(context, excerpt.title, 885, 1)[0] || "", 82, top);
+    font(18);
+    wrapText(context, excerpt.quote, 880, 2).forEach((line, i) => context.fillText(line, 82, top + 26 + i * 22));
+    top += 82;
+  }
   if (report.series.length) {
     font(22, true);
     context.fillText("读完库内已登记的系列卷", 62, top);
@@ -236,6 +254,8 @@ function drawAnnual(canvas: HTMLCanvasElement, year: number, report: YearSummary
 function Annual() {
   const [data, setData] = useState<{ books: InsightBook[]; readings: InsightReading[] }>();
   const [year, setYear] = useState(new Date().getFullYear());
+  const [yearNotes, setYearNotes] = useState<ReadingNoteRow[]>([]);
+  const [pickedNoteIds, setPickedNoteIds] = useState<string[]>([]);
   const [selected, setSelected] = useState<string[]>([]);
   const [quotes, setQuotes] = useState<Record<string, string>>({});
   const [quoteFeedback, setQuoteFeedback] = useState<Record<string, string>>({});
@@ -262,8 +282,21 @@ function Annual() {
     [chosenYear, year, selected, choices]);
   const displayedBooks = useMemo(() => displayed.flatMap((id) => choices.find((book) => book.id === id) ?? []), [displayed, choices]);
   useEffect(() => {
-    if (report && canvas.current) drawAnnual(canvas.current, year, report, displayedBooks, quotes);
-  }, [report, year, displayedBooks, quotes]);
+    let current = true;
+    void api.notesList({ from: `${year}-01-01`, to: `${year}-12-31` })
+      .then((rows) => { if (current) setYearNotes(rows.filter((n) => n.quote.trim())); })
+      .catch(() => { if (current) setYearNotes([]); });
+    return () => { current = false; };
+  }, [year]);
+  const pickedExcerpts = useMemo(
+    () => yearNotes
+      .filter((n) => pickedNoteIds.includes(n.id))
+      .map((n) => ({ title: noteDisplayTitle(n), quote: n.quote })),
+    [yearNotes, pickedNoteIds]
+  );
+  useEffect(() => {
+    if (report && canvas.current) drawAnnual(canvas.current, year, report, displayedBooks, quotes, pickedExcerpts);
+  }, [report, year, displayedBooks, quotes, pickedExcerpts]);
 
   async function quote(book: InsightBook) {
     setQuoting(book.id);
@@ -328,6 +361,25 @@ function Annual() {
           {quoteFeedback[book.id] ? <p className="reading-quote-feedback dim" role="status">{quoteFeedback[book.id]}</p> : null}
         </div>)}
       </> : <p className="dim">这一年暂无带读完日期的记录</p>}
+      {yearNotes.length ? (
+        <fieldset className="reading-annual-choices">
+          <legend>本年摘录与笔记候选（仅纳入勾选内容）</legend>
+          {yearNotes.map((note) => {
+            const checked = pickedNoteIds.includes(note.id);
+            return (
+              <label key={note.id}>
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  onChange={() => setPickedNoteIds((prev) =>
+                    checked ? prev.filter((id) => id !== note.id) : [...prev, note.id])}
+                />
+                <span>{noteDisplayTitle(note)} · {note.quote.slice(0, 48)}{note.quote.length > 48 ? "…" : ""}</span>
+              </label>
+            );
+          })}
+        </fieldset>
+      ) : null}
     </> : !message ? <p className="dim">正在汇总阅读记录…</p> : null}
   </div>;
 }

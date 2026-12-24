@@ -149,7 +149,7 @@ try {
   const replacement = commands["read:startEntry"]("one", "2026-02-06").value[0];
   assert.ok(replacement.id > extra.id);
   assert.equal(commands["read:deleteReread"]("one", extra.id, extra.revision).ok, false);
-  const idsOf = rules => listBooks(db, { quickFacets: rules, limit: 20 }).rows.map(book => book.id);
+  const idsOf = (rules, quickFacetJoins) => listBooks(db, { quickFacets: rules, quickFacetJoins, limit: 20 }).rows.map(book => book.id);
   assert.deepEqual(idsOf([{ kind: "read", value: "reread" }]), ["one"]);
   assert.deepEqual(idsOf([{ kind: "read", value: "read" }]), ["one"]);
   assert.equal(listBooks(db, { quickFacets: [{ kind: "read", value: "reading" }] }).rows[0].rereading, true);
@@ -173,7 +173,28 @@ try {
   assert.ok(db.prepare("SELECT 1 FROM categories WHERE name=?").get(tag.name));
   updateBook(db, "three", { categories: [], states: ["无", "电子书", "私印"], catalogTags: { prune: [tag.name] } });
   assert.equal(db.prepare("SELECT 1 FROM categories WHERE name=?").get(tag.name), undefined);
-  assert.deepEqual(idsOf([{ kind: "state", value: "无" }, { kind: "state", value: "电子书" }, { kind: "state", value: "私印" }]), ["three"]);
+  assert.deepEqual(new Set(idsOf([{ kind: "state", value: "无" }, { kind: "state", value: "电子书" }, { kind: "state", value: "私印" }])), new Set(["one", "three", "standalone"]));
+  assert.deepEqual(idsOf([{ kind: "state", value: "无" }, { kind: "state", value: "电子书" }, { kind: "state", value: "私印" }], { state: "and" }), ["three"]);
+  const tagA = { name: "合成标签A", parentId, color: "#537249" };
+  const tagB = { name: "合成标签B", parentId, color: "#495372" };
+  const tagEx = { name: "合成排除", parentId, color: "#724949" };
+  updateBook(db, "one", { categories: [tagA.name], catalogTags: { create: [tagA] } });
+  updateBook(db, "three", { categories: [tagA.name, tagB.name], catalogTags: { create: [tagB] } });
+  updateBook(db, "standalone", { categories: [tagB.name, tagEx.name], catalogTags: { create: [tagEx] } });
+  assert.deepEqual(new Set(idsOf([{ kind: "category", value: tagA.name }, { kind: "category", value: tagB.name }])), new Set(["one", "three", "standalone"]));
+  assert.deepEqual(idsOf([{ kind: "category", value: tagA.name }, { kind: "category", value: tagB.name }], { category: "and" }), ["three"]);
+  assert.deepEqual(new Set(idsOf([
+    { kind: "category", value: tagA.name },
+    { kind: "category", value: tagB.name },
+    { kind: "category", value: tagEx.name, excluded: true }
+  ])), new Set(["one", "three"]));
+  const orCatCounts = facets(db, "", { quickFacets: [{ kind: "category", value: tagA.name }] }).quickCounts;
+  assert.equal(orCatCounts["category:" + tagB.name], 2);
+  const andCatCounts = facets(db, "", { quickFacets: [{ kind: "category", value: tagA.name }], quickFacetJoins: { category: "and" } }).quickCounts;
+  assert.equal(andCatCounts["category:" + tagB.name], 1);
+  updateBook(db, "one", { categories: [], catalogTags: { prune: [tagA.name, tagB.name, tagEx.name] } });
+  updateBook(db, "three", { categories: [], catalogTags: { prune: [tagA.name, tagB.name, tagEx.name] } });
+  updateBook(db, "standalone", { categories: [], catalogTags: { prune: [tagA.name, tagB.name, tagEx.name] } });
   assert.ok(commands["read:saveWish"]("standalone", "2026-01-15").ok);
   assert.equal(readingWishDay(db, "standalone"), "2026-01-15");
   const draft = [
@@ -217,6 +238,17 @@ try {
   assert.deepEqual(listBooks(db, { quickFacets: [{ kind: "country", value: "日本" }], limit: 20 }).rows.map(b => b.id), ["one"]);
   assert.deepEqual(listBooks(db, { sorts: [{ key: "country", dir: 1 }], limit: 20 }).rows.map(b => b.id), ["three", "one", "standalone"]);
   assert.deepEqual(listBooks(db, { sorts: [{ key: "country", dir: -1 }], limit: 20 }).rows.map(b => b.id), ["standalone", "one", "three"]);
+  assert.deepEqual(listBooks(db, { sorts: [{ key: "publishDate", dir: 1 }], limit: 20 }).rows.map(b => b.id), ["one", "three", "standalone"]);
+  assert.deepEqual(listBooks(db, { sorts: [{ key: "publishDate", dir: -1 }], limit: 20 }).rows.map(b => b.id), ["three", "one", "standalone"]);
+  assert.equal(listBooks(db, { sorts: [{ key: "read", dir: -1 }], limit: 20 }).rows[0].id, "one");
+  assert.equal(listBooks(db, { sorts: [{ key: "readDate", dir: -1 }], limit: 20 }).rows[0].id, "one");
+  updateBook(db, "one", { subtitle: "副B" });
+  updateBook(db, "three", { subtitle: "副A" });
+  updateBook(db, "standalone", { subtitle: "" });
+  assert.deepEqual(listBooks(db, { sorts: [{ key: "subtitle", dir: 1 }], limit: 20 }).rows.map(b => b.id), ["three", "one", "standalone"]);
+  for (const key of ["authors", "author", "categories", "states", "originalTitle", "originalSubtitle", "media", "series", "ebook"]) {
+    assert.equal(listBooks(db, { sorts: [{ key, dir: 1 }], limit: 20 }).rows.length, 3, "sort key should execute: " + key);
+  }
   console.log("本地阅读功能通过：旧数据迁移、历史与摘要兼容、缺卷、排序、重读年报和作者作品表");
 } finally {
   if (db?.open) db.close();

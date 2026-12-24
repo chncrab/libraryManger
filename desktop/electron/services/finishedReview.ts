@@ -54,6 +54,7 @@ export function prepareFinishedReview(
     if (!result.ok) return result;
     if (!result.id || result.kind !== "book") return { ok: false, msg: "新书评未能绑定到本书" };
     id = result.id;
+    db.prepare("INSERT OR IGNORE INTO author_review_owners VALUES (?,?)").run(id, account);
   }
   const file = readIndexedReview(db, dir, "book", id);
   if (!file || file.bookId !== bookId) return { ok: false, msg: "书评文件或绑定已变更" };

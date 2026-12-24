@@ -2709,10 +2709,11 @@ button {
 /* ---------- 工具栏下方浮层 ---------- */
 .tp-mask { position: fixed; inset: 0; z-index: 70; }
 .tpanel {
-  position: absolute;
+  position: fixed;
   z-index: 71;
   left: 250px;
   top: 86px;
+  max-width: calc(100vw - 16px);
   max-height: calc(100vh - 140px);
   overflow-y: auto;
   background: var(--surface-raised);

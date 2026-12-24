@@ -6,6 +6,7 @@ import { stateColor, stateTagStyle } from "./stateColors";
 import { coverUrl } from "../api";
 import { setNasDraftDirty } from "../nas/drafts";
 import { localReadingDay } from "../../shared/readingFeatures";
+import { normalizeOwnershipStates } from "../../shared/ownershipStates";
 
 /**
  * 字段的取值、提交、控件三件事都在这里。
@@ -133,7 +134,7 @@ export function patchOf(f: FieldDef, values: string[]): BookPatch {
     case "categories":
       return { categories: list };
     case "states":
-      return { states: list };
+      return { states: normalizeOwnershipStates(list) };
     default:
       return { [f.patchKey]: one } as BookPatch;
   }

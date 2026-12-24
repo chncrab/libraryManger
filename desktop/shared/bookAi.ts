@@ -1,4 +1,5 @@
 import type { SeriesVolume } from "./bookCreation";
+import type { AuthorSuggestion } from "./authors";
 
 export const BOOK_AI_GROUPS = ["地区", "题材", "细分题材", "标签"] as const;
 export type BookAiGroup = typeof BOOK_AI_GROUPS[number];
@@ -48,6 +49,7 @@ export type BookAiEdition = {
   publisher?: string;
   isbn?: string;
   boxSet?: string;
+  partCount?: number;
   doubanSubject?: string;
 };
 
@@ -87,6 +89,7 @@ export type BookAiRequest = {
   author: string;
   firstEditionIsbn?: string;
   editionIsbn?: string;
+  editionDoubanSubject?: string;
   editionIsbns?: string[];
   draftVolumes?: { title?: string; seriesIndex?: number | null; firstEditionIsbn?: string; editionIsbn?: string }[];
   toolsOverride?: BookAiToolsOverride;
@@ -94,6 +97,7 @@ export type BookAiRequest = {
   series?: { originalName: string; members: SeriesVolume[] };
 };
 export interface BookAiApi {
+  author(input: { name: string; originalName: string; country: string; sampleTitles: string[] }): Promise<BookAiResult<AuthorSuggestion>>;
   settings(): Promise<BookAiResult<BookAiPublicSettings>>;
   save(settings: BookAiSettings, apiKey?: string): Promise<BookAiResult<BookAiPublicSettings>>;
   test(settings: BookAiSettings, apiKey?: string): Promise<BookAiResult<{ tools: boolean }>>;
@@ -103,6 +107,8 @@ export interface BookAiApi {
 }
 
 export const BOOK_AI_PUBLICATION_DATE_RULE = "如果只查到年月，出版日填当月 1 日。如果只查到年份，出版日填当年 1 月 1 日。";
+export const BOOK_AI_SERIES_RULE = "漫画同一系列的单行本只把作品名写入 title 和 originalTitle。把单行本封面或目录标题尾部的卷号写入 seriesIndex，例如「作品名（16）」拆为「作品名」和 16。保留书名本身的数字。seriesOriginal 填作品系列的原文名，例如日文书目的「○○シリーズ」。出版社利用的丛书名只放 edition.boxSet。小说卷号须对应这部作品及其实际所属系列，优先用作者书目或出版社明确标注的番号。不同口径或缺少依据时留空，禁止按结果顺序或丛书号猜测。";
+export const BOOK_AI_EDITION_RULE = "edition.partCount 是当前藏本实际有几册，须有上下册或套装资料佐证。不要把页数、系列总卷数或当前卷号填成册数。豆瓣已核实的 subject 编号写入 edition.doubanSubject，ISBN 写入 edition.isbn。";
 
 export const DEFAULT_BOOK_AI_PROMPT = `你是藏书库的书目编目助手。根据用户提供的书名、可选作者、可选原版/初版 ISBN 与可选藏书 ISBN，核验作品归属、初版书目资料、当前藏本版本信息与分类标签。同名作品或卷册不明确时列出候选并说明区别。
 
@@ -114,6 +120,9 @@ export const DEFAULT_BOOK_AI_PROMPT = `你是藏书库的书目编目助手。�
 - 基本信息：title（中文书名；外文作品必须填中文译名，严禁把外文原作名直接写入 title；若暂未查到正式中文译名可按通用中文译名填写并在 note 中注明，外文原名一律只填 originalTitle）、subtitle（中文副标题）、originalTitle（原作名，保留原文）、originalSubtitle（原作副标题，保留原文）、authors（作者姓名数组，作者未提供时从可靠来源补全）、authorOriginals（作者原名数组，与 authors 顺序一一对应，保留原语种写法）、mediaType（媒介，仅填「小说」或「漫画」）。
 - 出版与系列：seriesName（系列名）、seriesOriginal（系列原名）、seriesIndex（卷号，优先使用明确编号；仅在完整核实同一正传各卷出版顺序时从第 1 卷顺推并标记 inferredVolume=true，不确定留空）、country（作者公开可核验的真实国籍）、publishDate（原语种最早可核实的首发/初版出版日期，${BOOK_AI_PUBLICATION_DATE_RULE}）、firstEditionPublisher（初版出版社）、firstEditionIsbn（原版/初版 ISBN，规范为 10 或 13 位纯号码）。
 - 库存藏本（edition 对象）：仅在能核实具体藏本（例如查得藏书 ISBN 对应版本）时填写：publisher（藏本出版社）、publishDate（藏本出版日期，同样遵守年月补 1 日规则）、isbn（藏书 ISBN）、boxSet（丛书/套装名，如有）及可选 name（如「简体版」「台版」「精装版」等简短版本标识）。
+
+${BOOK_AI_SERIES_RULE}
+${BOOK_AI_EDITION_RULE}
 
 【分类与标签（categories）】
 优先从用户传入的 knownCategories 中匹配已有名称与对应分组：

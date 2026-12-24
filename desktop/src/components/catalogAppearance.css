@@ -620,6 +620,19 @@
 .quick-section:hover .quick-heading:not(.ghost-suppressed) .quick-ghost-action,
 .quick-ghost-action:focus-visible { opacity: 1; pointer-events: auto; }
 .quick-ghost-action:hover:not(:disabled) { background: var(--bg3); color: var(--fg); }
+.quick-join-toggle { min-width: 22px; padding: 2px 5px; text-align: center; }
+.quick-join-toggle.is-and,
+.quick-heading.ghost-suppressed .quick-join-toggle.is-and {
+  opacity: 1;
+  pointer-events: auto;
+  color: var(--acc2);
+  background: var(--acc-soft);
+  font-weight: 600;
+}
+.quick-join-toggle.is-and:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--acc) 18%, transparent);
+  color: var(--acc2);
+}
 button.quick-facet {
   width: 100%; text-align: left; display: flex; align-items: center; justify-content: space-between; gap: 4px;
   padding: 3px 7px; border: 1px solid transparent; color: var(--fg); font: inherit; background: transparent;

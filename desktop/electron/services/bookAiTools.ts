@@ -1,4 +1,7 @@
-import type { BookAiSettings, BookAiToolEvent } from "../../shared/bookAi";
+import type { BookAiEdition, BookAiSettings, BookAiToolEvent } from "../../shared/bookAi";
+import { editionReference, normalizeDoubanSubject } from "../../shared/isbn";
+import { normalizeIsbn } from "../../shared/isbnCore";
+import { normalizePublicationDate } from "../../shared/publicationDate";
 import { DEFAULT_INTERVAL_SECONDS } from "../../shared/intervalSeconds";
 import { readSmallJson, readSmallText, retryAfterTime } from "../httpJson";
 import { evidenceUrl, object, smallText } from "./bookAiResult";
@@ -6,7 +9,7 @@ import type { ChatTool } from "./chatToolLoop";
 import { BlockedError, normIsbn, parseSubject, subjectIdOf } from "./coverFetch";
 import { createRequestGate, RequestCooldownError, type RequestGate } from "./requestGate";
 
-export type Evidence = { url: string; title: string; text: string; pageid?: number };
+export type Evidence = { url: string; title: string; text: string; pageid?: number; edition?: BookAiEdition };
 type Reply = Evidence[] | { error: string };
 type Fetcher = typeof fetch;
 const LANGS = ["ja", "zh", "en"] as const;
@@ -168,12 +171,15 @@ export function lookupTools(settings: Pick<BookAiSettings, "wiki" | "douban" | "
     return [{ ...page, text: smallText(object(result?.parse)?.wikitext, 12_000) || page.text }];
   });
 
-  const doubanIsbn = tool("douban_isbn_lookup", "Fetch exact Douban book page details directly via https://book.douban.com/isbn/{isbn}/ using an ISBN-10 or ISBN-13.", {
+  const doubanIsbn = tool("douban_isbn_lookup", "Fetch exact Douban book details using an ISBN, a Douban ISBN URL, or subject:<id>/a Douban subject URL.", {
     isbn: QUERY
   }, async (args, signal) => {
-    const isbn = normIsbn(smallText(args.isbn, 60));
-    if (!isbn) return { error: "请提供有效的 10 位或 13 位 ISBN" };
-    const saved = recentDouban.get(isbn);
+    const ref = editionReference(smallText(args.isbn, 250));
+    if (!ref) return { error: "请提供有效的 ISBN 或豆瓣条目" };
+    const isbn = "isbn" in ref ? ref.isbn : "";
+    const requestedSubject = "doubanSubject" in ref ? ref.doubanSubject : "";
+    const key = isbn || "subject:" + requestedSubject;
+    const saved = recentDouban.get(key);
     if (saved && Date.now() - saved.at < TWELVE_HOURS) return saved.output;
     if (doubanCalls >= maxDoubanCalls) return { error: "本次豆瓣 ISBN 查询次数已用完" };
     doubanCalls++;
@@ -198,7 +204,7 @@ export function lookupTools(settings: Pick<BookAiSettings, "wiki" | "douban" | "
     try {
       const { finalUrl, text } = await gate.run(signal, async () => {
         const now = Date.now();
-        const entryUrl = `https://book.douban.com/isbn/${isbn}/`;
+        const entryUrl = isbn ? `https://book.douban.com/isbn/${isbn}/` : `https://book.douban.com/subject/${requestedSubject}/`;
         let currentUrl = entryUrl;
         let { response, cooldown } = await fetchDoubanPage(entryUrl, now);
         if (response.status >= 300 && response.status < 400) {
@@ -232,9 +238,12 @@ export function lookupTools(settings: Pick<BookAiSettings, "wiki" | "douban" | "
         return { finalUrl: currentUrl, text: html };
       }, settings.doubanIntervalSeconds * 1000);
 
-      if (!text) return { error: "豆瓣未收录该 ISBN" };
-      const subjectId = subjectIdOf(text);
+      if (!text) return { error: "豆瓣未找到该藏本" };
+      const subjectId = subjectIdOf(text) || normalizeDoubanSubject(finalUrl) || "";
       const subject = parseSubject(text, subjectId);
+      const foundIsbn = normalizeIsbn(subject.info.ISBN || "");
+      if (isbn && foundIsbn !== isbn) return { error: "豆瓣条目的 ISBN 与请求不符，请核对条目后输入 Subject" };
+      if (requestedSubject && requestedSubject !== subjectId) return { error: "豆瓣条目跳转到了不同的 Subject" };
       const tags = extractDoubanTags(text);
       if (!subject.title && !Object.keys(subject.info).length) {
         return { error: "未能从豆瓣页面解析到书目详情" };
@@ -242,12 +251,21 @@ export function lookupTools(settings: Pick<BookAiSettings, "wiki" | "douban" | "
       const canonicalUrl = subjectId
         ? `https://book.douban.com/subject/${subjectId}/`
         : finalUrl;
+      const partCount = /^(\d{1,2})\s*(?:册|冊)?$/.exec(subject.info["册数"] || subject.info["全套册数"] || "")?.[1];
+      const edition: BookAiEdition = {
+        ...(foundIsbn ? { isbn: foundIsbn } : {}),
+        ...(subjectId ? { doubanSubject: subjectId } : {}),
+        ...(subject.publisher ? { publisher: subject.publisher } : {}),
+        ...(subject.year ? { publishDate: normalizePublicationDate(subject.year) || subject.year } : {}),
+        ...((subject.info["套装"] || subject.info["丛书"]) ? { boxSet: subject.info["套装"] || subject.info["丛书"] } : {}),
+        ...(partCount && Number(partCount) >= 1 && Number(partCount) <= 20 ? { partCount: Number(partCount) } : {})
+      };
       const output: Evidence[] = [{
         url: canonicalUrl,
-        title: subject.title || `ISBN ${isbn}`,
+        title: subject.title || (isbn ? `ISBN ${isbn}` : `豆瓣 Subject ${subjectId}`),
+        edition,
         text: smallText(JSON.stringify({
-          isbn,
-          ...(subjectId ? { doubanSubject: subjectId } : {}),
+          ...edition,
           title: subject.title,
           authors: subject.authors,
           publisher: subject.publisher,
@@ -257,7 +275,10 @@ export function lookupTools(settings: Pick<BookAiSettings, "wiki" | "douban" | "
         }), 2400)
       }];
       if (recentDouban.size >= 128) recentDouban.delete(recentDouban.keys().next().value!);
-      recentDouban.set(isbn, { at: Date.now(), output });
+      const cache = { at: Date.now(), output };
+      recentDouban.set(key, cache);
+      if (foundIsbn && key !== foundIsbn) recentDouban.set(foundIsbn, cache);
+      if (subjectId && key !== "subject:" + subjectId) recentDouban.set("subject:" + subjectId, cache);
       return output;
     } catch (error) {
       if (error instanceof RequestCooldownError) return { error: "豆瓣正在冷却，请使用其他来源" };
@@ -287,6 +308,9 @@ export function lookupTools(settings: Pick<BookAiSettings, "wiki" | "douban" | "
     tools,
     links,
     evidence,
+    exactEdition(query: string, signal: AbortSignal) {
+      return doubanIsbn.run({ isbn: query }, signal);
+    },
     async fallback(query: string, signal: AbortSignal, fallbackOptions?: { editionIsbn?: string; editionIsbns?: string[] }) {
       const editionIsbns = [...new Set([
         fallbackOptions?.editionIsbn,

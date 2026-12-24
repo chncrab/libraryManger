@@ -1,9 +1,9 @@
 import { cloneElement, useEffect, useRef, useState, type ReactElement, type SetStateAction } from "react";
-import type { BookPatch, BookRow, FieldDef } from "../../shared/types";
+import type { BookPatch, BookRow, FieldDef, SortSpec } from "../../shared/types";
 import { gradeIcon } from "./GridView";
 import { FieldCell, valuesOf } from "./FieldRenderer";
 import type { PickItem } from "./Pickers";
-import type { ColDef } from "../columns";
+import { sortKeyForColumn, type ColDef } from "../columns";
 import ColumnResizeHandle from "./ColumnResizeHandle";
 import { useSheet } from "./useSheet";
 import { fitColumn, useFrozenColumns, useSheetLayout } from "./sheetLayout";
@@ -24,6 +24,8 @@ interface Props {
   cats?: PickItem[];
   /** 被列设置隐藏掉的列 */
   hidden: string[];
+  sorts?: SortSpec[];
+  onSort?: (key: string) => void;
   onSelect: (id: string, multi?: boolean) => void;
   onCtx: (e: React.MouseEvent, b: BookRow, cell: BookFilterCell) => void;
   onPatch: (id: string, p: BookPatch, expected?: BookRow) => void | Promise<BookRow | null | void>;
@@ -35,7 +37,7 @@ interface Props {
 }
 
 /* 每一格按字段类型出控件，与详情页共用同一套，不再逐列手写 */
-export default function TableView({ rows, selected, fields, cats, hidden, onSelect, onCtx, onPatch, newBookId, canEditField, nas, offline,
+export default function TableView({ rows, selected, fields, cats, hidden, sorts, onSort, onSelect, onCtx, onPatch, newBookId, canEditField, nas, offline,
   viewId, canAdd, batchSelection, onBatch }: Props) {
   const { columns, layout, resize, move } = useSheetLayout(viewId, fields.filter(f => f.inTable && !f.deletedAt), hidden);
   const cols = columns.map(({ field, width }) => ({ ...field, width }));
@@ -69,6 +71,7 @@ export default function TableView({ rows, selected, fields, cats, hidden, onSele
   const [dragging, setDragging] = useState<string | null>(null);
   const [over, setOver] = useState<string | null>(null);
   const noDrag = useRef(false);
+  const suppressClick = useRef(false);
   /* 每个新书 ID 只自动开一次书名编辑 */
   const autoOpened = useRef<Set<string>>(new Set());
 
@@ -140,23 +143,42 @@ export default function TableView({ rows, selected, fields, cats, hidden, onSele
       <thead>
         <tr>
           {batchSelection && <th className="sheet-gutter" scope="col">选择</th>}
-          {cols.map((c) => (
+          {cols.map((c) => {
+            const sortable = !!onSort && c.type !== "longtext" && c.type !== "image";
+            const sortKey = sortKeyForColumn(c.key);
+            const sortIndex = sortable && sorts ? sorts.findIndex((s) => sortKeyForColumn(s.key) === sortKey) : -1;
+            const activeSort = sortIndex >= 0 ? sorts![sortIndex] : undefined;
+            return (
             <th
               key={c.key}
               data-col={c.key}
               style={frozen(c.key)}
+              aria-sort={sortable ? (sortIndex === 0 && activeSort ? (activeSort.dir === 1 ? "ascending" : "descending") : "none") : undefined}
               onDoubleClick={e => {
                 if ((e.target as Element).closest(".col-resize")) resize(c.key, fitColumn(e.currentTarget.closest("table")!, e.currentTarget.cellIndex), true);
               }}
-              title={c.key === "grade" ? "点图标进详情" : undefined}
+              onClick={(e) => {
+                if (!sortable) return;
+                if (suppressClick.current || (e.target instanceof Element && e.target.closest(".col-resize"))) {
+                  suppressClick.current = false;
+                  return;
+                }
+                onSort!(sortKey);
+              }}
+              title={sortable
+                ? (c.key === "grade" ? "点击按「书评」排序；拖动调整列顺序" : "点击按「" + c.label + "」排序；拖动调整列顺序")
+                : (c.key === "grade" ? "点图标进详情" : undefined)}
               draggable
               className={[
+                sortable ? "col-sortable" : "",
+                activeSort ? (sortIndex === 0 ? "col-sorted col-sorted-primary" : "col-sorted") : "",
                 dragging === c.key ? "col-dragging" : "",
                 over === c.key && dragging !== c.key ? "col-over" : ""
               ].filter(Boolean).join(" ") || undefined}
               onPointerDown={(e) => {
                 /* 从列宽手柄按下时不发起整列拖动 */
                 noDrag.current = e.target instanceof Element && !!e.target.closest(".col-resize");
+                suppressClick.current = noDrag.current;
               }}
               onPointerUp={() => { noDrag.current = false; }}
               onDragStart={(e) => {
@@ -164,6 +186,7 @@ export default function TableView({ rows, selected, fields, cats, hidden, onSele
                   e.preventDefault();
                   return;
                 }
+                suppressClick.current = true;
                 e.dataTransfer.effectAllowed = "move";
                 e.dataTransfer.setData("text/plain", c.key);
                 setDragging(c.key);
@@ -186,12 +209,19 @@ export default function TableView({ rows, selected, fields, cats, hidden, onSele
                 noDrag.current = false;
                 setDragging(null);
                 setOver(null);
+                window.setTimeout(() => { suppressClick.current = false; }, 0);
               }}
             >
-              {c.label}
+              <span className="th-label">{c.label}</span>
+              {activeSort ? (
+                <span className="col-sort-ind" aria-hidden="true">
+                  {activeSort.dir === 1 ? "↑" : "↓"}
+                </span>
+              ) : null}
               <ColumnResizeHandle label={c.label} width={c.width} onResize={(width, save) => resize(c.key, width, save)} />
             </th>
-          ))}
+            );
+          })}
         </tr>
       </thead>
       <tbody>

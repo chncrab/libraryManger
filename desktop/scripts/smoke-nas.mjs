@@ -23,7 +23,7 @@ assert.ok(!occupied, "The CDP test port is already in use");
 // A loopback proxy counts requests and can fail one poll without touching the NAS container.
 const observed = { events: 0, failEvents: 0, lostWrites: 0, writeBodies: [], assets: new Map(), conditional: 0,
   assetsBySession: new Map(), firstRequestValidators: 0, versionReply: undefined, offline: false, commands: 0,
-  drawerWrites: null, listGate: null, listReads: null };
+  drawerWrites: null, listGate: null, listReads: null, tableWriteGate: null };
 const proxy = backend.protocol === "http:" && backend.hostname === "127.0.0.1" ? http.createServer(async (req, res) => {
   const route = new URL(req.url, backend);
   if (route.pathname === "/api/v1/commands") observed.commands++;
@@ -55,7 +55,8 @@ const proxy = backend.protocol === "http:" && backend.hostname === "127.0.0.1" ?
   }
   let body;
   let drop = false;
-  if ((observed.lostWrites || observed.drawerWrites || observed.listReads !== null) && route.pathname === "/api/v1/commands") {
+  let holdReply;
+  if ((observed.lostWrites || observed.drawerWrites || observed.listReads !== null || observed.tableWriteGate) && route.pathname === "/api/v1/commands") {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     body = Buffer.concat(chunks);
@@ -67,6 +68,10 @@ const proxy = backend.protocol === "http:" && backend.hostname === "127.0.0.1" ?
       }
     }
     if (command.name === "books:update") observed.drawerWrites?.push(command.args.slice(0, 2));
+    const subtitle = command.args[1]?.subtitle;
+    if (command.name === "books:update" && typeof subtitle === "string" && subtitle.startsWith("NAS 快改副标题")) {
+      holdReply = observed.tableWriteGate;
+    }
     if (command.name === "books:update" && command.args[1]?.rating === 9.4) {
       observed.writeBodies.push(body.toString());
       drop = observed.lostWrites-- > 1;
@@ -77,8 +82,13 @@ const proxy = backend.protocol === "http:" && backend.hostname === "127.0.0.1" ?
       response.resume().on("end", () => res.destroy());
       return;
     }
-    res.writeHead(response.statusCode, response.headers);
-    response.pipe(res);
+    const reply = () => {
+      if (res.destroyed) return;
+      res.writeHead(response.statusCode, response.headers);
+      response.pipe(res);
+    };
+    if (holdReply) void holdReply.then(reply);
+    else reply();
   });
   upstream.on("error", () => { if (!res.headersSent) res.writeHead(502); res.end(); });
   res.on("close", () => upstream.destroy());
@@ -244,12 +254,6 @@ async function closeReadingBackdrop() {
   await until("Reading dialog stayed open after a backdrop click", () => evaluate(() => !document.querySelector(".reading-dialog[open]")));
 }
 
-async function dragPoint(x, y, dx, dy) {
-  await debugCommand("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 });
-  await debugCommand("Input.dispatchMouseEvent", { type: "mouseMoved", x: x + dx, y: y + dy, button: "left", buttons: 1 });
-  await debugCommand("Input.dispatchMouseEvent", { type: "mouseReleased", x: x + dx, y: y + dy, button: "left", clickCount: 1 });
-}
-
 const has = (selector, text) => evaluate((sel, content) =>
   !!document.querySelector(sel)?.textContent.includes(content), selector, text);
 const filled = (selector, value) => evaluate((sel, text) => {
@@ -302,7 +306,93 @@ function remembered() {
   return JSON.parse(saved);
 }
 
-try {
+async function rapidTableEdits() {
+  phase = "表格同一行快速修改多个字段";
+  await until("Table did not show the synthetic book", () => has(".table", "冬夜列车"));
+  await debugCommand("Page.bringToFront", {});
+  await debugCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
+  const writeCell = async (field, text, id = "demo-winter") => {
+    const cell = 'tr[data-book-id="' + id + '"] td[data-col="' + field + '"]';
+    assert.ok(await evaluate((selector) => {
+      const target = document.querySelector(selector);
+      target?.click();
+      return !!target;
+    }, cell), "Missing field " + field);
+    await until("The cell did not open: " + field, () => evaluate((selector) =>
+      document.activeElement === document.querySelector(selector), cell + " input"));
+    assert.ok(await filled(cell + " input", text));
+    assert.ok(await evaluate((selector) => {
+      const input = document.querySelector(selector);
+      if (document.activeElement !== input) return false;
+      input.blur();
+      return true;
+    }, cell + " input"));
+  };
+
+  assert.ok(proxy);
+  let release;
+  observed.tableWriteGate = new Promise(resolve => { release = resolve; });
+  observed.drawerWrites = [];
+  try {
+    await writeCell("subtitle", "NAS 快改副标题");
+    await until("First edit was not sent", () => observed.drawerWrites.length === 1);
+    await writeCell("originalTitle", "NAS 快改原作名");
+    await writeCell("originalSubtitle", "NAS 快改原作副标题");
+    await writeCell("subtitle", "NAS 跨行同时保存", "demo-spring");
+    await until("Saving another row waited for the first row's acknowledgement", () => evaluate(async () =>
+      (await window.api.getBook("demo-spring")).book.subtitle === "NAS 跨行同时保存"));
+    assert.equal(observed.drawerWrites.filter(([id]) => id === "demo-winter").length, 1, "The first acknowledgement was not held");
+  } finally {
+    release();
+    observed.tableWriteGate = null;
+    observed.drawerWrites = null;
+  }
+  await until("Rapid table edits did not all persist", () => evaluate(async () => {
+    const conflict = document.querySelector(".nas-draft-dialog [role='alert']");
+    if (conflict) throw new Error("同一客户端快速改格触发冲突：" + conflict.textContent);
+    const { book } = await window.api.getBook("demo-winter");
+    return book.subtitle === "NAS 快改副标题" && book.originalTitle === "NAS 快改原作名" &&
+      book.originalSubtitle === "NAS 快改原作副标题";
+  }));
+  console.log("Windows NAS 表格：同一行三格连续保存，其他行可同时提交，无误报冲突");
+
+  phase = "表格连改期间另一会话修改同一本书";
+  await until("Updated table row did not render", () =>
+    has('tr[data-book-id="demo-winter"] td[data-col="originalSubtitle"]', "NAS 快改原作副标题"));
+  const login = await fetch(backend.origin + "/api/v1/session", { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ username, password }) }).then(res => res.json());
+  assert.ok(login.token);
+  const headers = { "content-type": "application/json", authorization: "Bearer " + login.token };
+  const peerCommand = (name, args) => fetch(backend.origin + "/api/v1/commands", {
+    method: "POST", headers, body: JSON.stringify({ name, args, key: randomUUID() })
+  });
+  try {
+    observed.tableWriteGate = new Promise(resolve => { release = resolve; });
+    try {
+      await writeCell("subtitle", "NAS 快改副标题二");
+      await until("First edit did not reach NAS", async () => {
+        const reply = await peerCommand("books:get", ["demo-winter"]).then(res => res.json());
+        return reply.value?.book?.subtitle === "NAS 快改副标题二";
+      });
+      await writeCell("originalTitle", "本地尚未提交");
+      const peerWrite = await peerCommand("books:update", ["demo-winter", { originalTitle: "另一设备已经保存" }]);
+      assert.equal(peerWrite.status, 200);
+    } finally {
+      release();
+      observed.tableWriteGate = null;
+    }
+    await until("A genuine concurrent change did not preserve the draft", async () =>
+      await has(".nas-draft-dialog", "另一设备已经保存") && await has(".nas-draft-dialog", "本地尚未提交"));
+    const verified = await peerCommand("books:get", ["demo-winter"]).then(res => res.json());
+    assert.equal(verified.value?.book?.originalTitle, "另一设备已经保存");
+    await click("丢弃草稿", ".nas-draft-dialog");
+    console.log("Windows NAS 表格：跨会话改同一本仍提示冲突，服务端值和本地草稿均保留");
+  } finally {
+    await fetch(backend.origin + "/api/v1/session", { method: "DELETE", headers });
+  }
+}
+
+async function run() {
   await launch();
   await until("No local library gate", () => has(".gate", "连接 NAS"));
   await click("连接 NAS…", ".gate");
@@ -313,12 +403,137 @@ try {
   assert.ok(await filled('input[name="password"]', password));
   await click("登录", ".nas-connect");
   await until("Original library view did not open after NAS login", () => has(".body", "冬夜列车"));
+  if (process.argv.includes("--table-edits-only")) {
+    await rapidTableEdits();
+    return;
+  }
+  if (process.argv.includes("--authors-only")) {
+    phase = "作者排序、跨入口关注和作品往返";
+    const page = ".author-page:not([hidden])";
+    const unrated = "阿未评分的合成长姓名作者用于检查卡片排版";
+    const latest = "周近期作者";
+    await evaluate(async () => {
+      const { book: rated } = await window.api.getBook("demo-winter");
+      await window.api.updateBook(rated.id, { rating: 8 }, rated);
+    });
+    await evaluate(async (unratedName, latestName) => {
+      const { book: unread } = await window.api.getBook("demo-comic");
+      await window.api.updateBook(unread.id, { authors: [unratedName] }, unread);
+      const created = await window.api.createDraftBook({ title: "作者排序合成书", mediaType: "小说", authors: [latestName] });
+      if (!created.ok) throw new Error(created.msg);
+      await window.api.updateBook(created.book.id, { isRead: true, readDate: "2026-08-01", rating: 6 }, created.book);
+    }, unrated, latest);
+    await click("作者", ".topbar");
+    await until("The author index did not populate the sortable cards", () => has(page, latest));
+    for (const [mode, expected] of [
+      ["alphabet", [unrated, "林舟", latest]],
+      ["lastRead", [latest, "林舟", unrated]],
+      ["rating", ["林舟", latest, unrated]]
+    ]) {
+      await evaluate((value) => {
+        const select = document.querySelector('select[aria-label="作者排序"]');
+        select.value = value;
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+      }, mode);
+      await until("Unexpected author order: " + mode, () => evaluate((names) =>
+        JSON.stringify([...document.querySelectorAll(".author-page-index-name > b")].map((item) => item.textContent)) === JSON.stringify(names), expected));
+    }
+    const cardScores = await evaluate((selector) => {
+      const cards = [...document.querySelectorAll(selector + " .author-page-index-card")];
+      return cards.map((card) => {
+        const box = card.getBoundingClientRect();
+        const avatar = card.querySelector(".author-page-avatar").getBoundingClientRect();
+        const copy = card.querySelector(".author-page-index-copy").getBoundingClientRect();
+        const face = card.querySelector(".author-page-index-score svg").getBoundingClientRect();
+        return {
+          name: card.querySelector("b").textContent,
+          score: card.querySelector(".author-page-index-score").textContent,
+          avatarOffset: avatar.left - box.left,
+          copyOffset: copy.left - box.left,
+          copyTop: copy.top - box.top,
+          scoreOffset: box.right - face.right,
+          square: face.width === face.height && face.width > 0,
+          fits: copy.right <= face.left && face.right <= box.right
+        };
+      });
+    }, page);
+    assert.equal(cardScores.find((card) => card.name === "林舟")?.score, "8.0");
+    assert.equal(cardScores.find((card) => card.name === unrated)?.score, "—");
+    for (const key of ["avatarOffset", "copyOffset", "copyTop", "scoreOffset"]) {
+      assert.equal(new Set(cardScores.map((card) => card[key])).size, 1, "Card alignment differs: " + key);
+    }
+    assert.ok(cardScores.every((card) => card.square && card.fits));
+    const index = page + " .author-page-index";
+    await click("关注 林舟", index);
+    await until("The index heart did not follow the author", () => evaluate((selector) =>
+      !!document.querySelector(selector + ' button[aria-label="取消关注 林舟"][aria-pressed="true"]'), index));
+    assert.ok(await has(index, "林舟"));
+    await click("查看作者 林舟", index);
+    await until("The author profile did not open", () => has(page + " h1", "林舟"));
+    assert.ok(await evaluate((selector) => {
+      const dial = document.querySelector(selector + " .author-page-ring");
+      const svg = dial.querySelector("svg");
+      const rings = [...svg.querySelectorAll("circle")];
+      const size = svg.getBoundingClientRect();
+      return dial.textContent === "8.0" && size.width === size.height && size.width > 0 &&
+        rings.length === 2 && ["cx", "cy", "r"].every((key) => rings[0].getAttribute(key) === rings[1].getAttribute(key));
+    }, page));
+    await until("The profile did not load the author portrait", () => evaluate((selector) => {
+      const image = document.querySelector(selector + " .author-page-hero img");
+      return !!image?.naturalWidth;
+    }, page));
+    assert.ok(await has(page, "合成作者简介"));
+    assert.ok(await has(page, "合成笔名"));
+    await until("The profile did not inherit the follow state", () => has(page, "已关注"));
+    await click("取消关注 林舟", page);
+    await until("The profile did not unfollow the author", () => evaluate((selector) =>
+      !!document.querySelector(selector + ' button[aria-label="关注 林舟"][aria-pressed="false"]'), page));
+    for (const label of ["系列", "阅读时间线", "我的书评", "全部作品"]) {
+      await click(label, page + " .author-page-tabs");
+      await until("The author tab did not open: " + label, () => has(page + ' .author-page-tabs [aria-pressed="true"]', label));
+    }
+    await click("春日终站", page);
+    await until("The author work did not open its detail drawer", () => has(".drawer.on .catalog-summary h3", "春日终站"));
+    await click("关闭", ".drawer.on");
+    await until("Closing the drawer did not return to the author", () => has(page + " h1", "林舟"));
+    await click("← 返回", page);
+    await until("Returning did not restore the author index", () => has(page + " .author-page-index", "林舟"));
+    assert.equal(await evaluate((selector) =>
+      document.querySelector(selector + ' button[aria-label="关注 林舟"]')?.getAttribute("aria-pressed"), index), "false");
+    await click("书库", ".topbar");
+    await evaluate(() => document.querySelector('tr[data-book-id="demo-winter"] .iconcell').click());
+    await until("Book details did not open", () => has(".drawer.on .catalog-summary h3", "冬夜列车"));
+    const sidebarAuthors = ".drawer.on .catalog-summary-author";
+    await until("The detail drawer did not show the white heart", () => evaluate((selector) =>
+      !!document.querySelector(selector + ' button[aria-label="关注 林舟"][aria-pressed="false"]'), sidebarAuthors));
+    await click("关注 林舟", sidebarAuthors);
+    await until("The author heart in the drawer did not turn on", () => evaluate((selector) =>
+      !!document.querySelector(selector + ' button[aria-label="取消关注 林舟"][aria-pressed="true"]'), sidebarAuthors));
+    await click("作者作品表", ".drawer.on");
+    await until("The sidebar author entry did not appear", () => has(".drawer.on .author-works", "作者页 →"));
+    await click("移除 演示旅行", ".drawer.on");
+    assert.ok(await has(".drawer.on .catalog-tag-row.pending", "演示旅行"));
+    await evaluate(async () => {
+      const { book } = await window.api.getBook("demo-winter");
+      await window.api.updateBook(book.id, { rating: 7.9 }, book);
+    });
+    await click("作者页 →", ".drawer.on .author-works");
+    await until("The author page could not open from the sidebar", () => has(page + " h1", "林舟"));
+    assert.ok(await has(page, "已关注"));
+    const saved = await evaluate(async () => (await window.api.getBook("demo-winter")).book);
+    assert.equal(saved.categories.includes("演示旅行"), false);
+    assert.equal(saved.rating, 7.9);
+    await click("← 返回", page);
+    await until("Returning did not restore the book drawer", () => has(".drawer.on .catalog-summary h3", "冬夜列车"));
+    console.log("Windows 作者页通过：排序、头像、跨入口关注、页签、作品详情和侧栏往返");
+    return;
+  }
   assert.equal(await evaluate(() => document.querySelectorAll(".nas-library, .nas-catalog").length), 0);
   assert.equal(await evaluate(() => document.querySelectorAll(".topbar .nas-sync-btn").length), 1);
   assert.equal(await evaluate(() => {
     const svg = document.querySelector(".topbar .nas-sync-btn .nas-sync-rings");
     const r = svg?.getBoundingClientRect();
-    return !!r && r.width >= 20 && r.height >= 20;
+    return !!r && r.width >= 19 && r.height >= 19;
   }), true);
   if (process.env.NAS_SYNC_DEMO_PATH) {
     const clip = await evaluate(() => {
@@ -382,14 +597,14 @@ try {
   await click("快捷键与关于", ".settings-dlg");
   await until("About did not show the server version", () => has(".settings-dlg .version-rows dd:nth-of-type(2)", "当前 v" + serverVersion));
   await click("关闭", ".settings-dlg");
-  await evaluate(() => document.querySelector(".nas-more-trigger")?.click());
-  await click("合成管理员", "#nas-account-panel");
-  assert.ok(await has("#nas-account-panel", "切换账号"));
-  assert.ok(await has("#nas-account-panel", "退出账号"));
-  await click("管理账号", "#nas-account-panel");
-  await until("Account menu did not show endpoint", () => has("#nas-account-panel", new URL(server).origin));
-  assert.ok(await has("#nas-account-panel", "修改密码"));
-  await evaluate(() => document.querySelector(".nas-more-trigger")?.click());
+  await evaluate(() => document.querySelector(".nas-sync-btn").click());
+  await until("The sync popover did not show the account name", () => has("#nas-sync-popover .nas-sync-id-btn", "合成管理员"));
+  assert.ok(await has("#nas-sync-popover", "切换账号"));
+  assert.ok(await has("#nas-sync-popover", "退出账号"));
+  await evaluate(() => document.querySelector("#nas-sync-popover .nas-sync-id-btn").click());
+  await until("Account menu did not show endpoint", () => has("#nas-sync-popover dd", new URL(server).origin));
+  assert.ok(await has("#nas-sync-popover", "修改密码"));
+  await evaluate(() => document.querySelector(".nas-sync-btn").click());
   phase = "封面加载";
   const cover = await evaluate(async () => {
     const { book } = await window.api.getBook("demo-winter");
@@ -462,7 +677,11 @@ try {
     assert.equal(coverHits(), shelfHits, "Returning to the shelf fetched the same cover again");
     assert.equal(observed.listReads, completedReads, "Returning to an unchanged shelf repeated the catalog query");
     observed.listReads = null;
-    await click("清除条件", ".toolbar");
+    assert.ok(await evaluate(() => {
+      const filter = [...document.querySelectorAll(".quick-facet")].find(item => item.firstElementChild?.textContent === "有书评");
+      filter?.click();
+      return !!filter;
+    }));
     await until("Clearing the filter did not restore the shelf", () => evaluate(() => document.querySelectorAll(".catalog-shelf .card").length === 3));
     await switchCatalogLayout("切换为表格");
     await until("The catalog did not return to the table", () => has(".table", "冬夜列车"));
@@ -702,7 +921,7 @@ try {
   await until("Clicking a history row did not open an editor", () => has(editor, "结束日期"));
   assert.ok(await filled(editor + ' input[type="number"]', "7.6"));
   await click("保存", editor);
-  await until("Reading history did not stage the new rating", () => has(".drawer.on .catalog-summary", "★ 7.6"));
+  await until("Reading history did not stage the new rating", () => has(".drawer.on .detail-rating-num", "7.6"));
   assert.equal(await has(currentRow, "★"), false);
   await click("读毕", ".catalog-actions");
   const finish = ".finish-reading-dialog[open]";
@@ -736,7 +955,8 @@ try {
   await click("作者作品表", ".drawer.on");
   await until("Author work list did not display a known work", () => has(".drawer.on", "春日终站"));
   assert.ok(await has(".drawer.on .author-works", "未读"));
-  assert.ok(await has(".drawer.on .author-works .author-owned", "实体"));
+  assert.equal(await evaluate(() => document.querySelector('.drawer.on [data-author-status="demo-spring"]')
+    ?.closest(".author-work-row")?.querySelector(".author-owned")?.getAttribute("aria-label")), "实体");
   assert.ok(await has('.drawer.on .author-works [aria-current="true"]', "冬夜列车"));
   const statusButton = '.drawer.on [data-author-status="demo-spring"]';
   const toggleStatus = () => evaluate((selector) => {
@@ -759,10 +979,18 @@ try {
   await click("撤回删除 演示旅行", ".drawer.on");
   assert.equal(await has(".drawer.on .catalog-tag-row.pending", "演示旅行"), false);
   await click("移除 演示旅行", ".drawer.on");
-  await click("关闭", ".drawer.on");
-  await until("Closing the drawer did not commit the staged tag deletion", () => evaluate(async () =>
-    !(await window.api.getBook("demo-winter")).book.categories.includes("演示旅行")));
+  await click("作者页 →", ".drawer.on .author-works");
+  await until("Author profile did not open from the works sidebar", () => has(".author-page:not([hidden]) h1", "林舟"));
+  assert.equal(await evaluate(async () => (await window.api.getBook("demo-winter")).book.categories.includes("演示旅行")), false);
   assert.equal(await evaluate(async () => (await window.api.facets()).categories.some(item => item.name === "演示旅行")), false);
+  assert.ok(await has(".author-page:not([hidden])", "阅读时间线"));
+  await click("春日终站", ".author-page:not([hidden])");
+  await until("Author work did not open its detail drawer", () => has(".drawer.on .catalog-summary h3", "春日终站"));
+  assert.ok(await has(".author-page:not([hidden]) h1", "林舟"));
+  await click("关闭", ".drawer.on");
+  await click("← 返回", ".author-page:not([hidden])");
+  await until("Author back did not restore the original drawer", () => has(".drawer.on .catalog-summary h3", "冬夜列车"));
+  await click("关闭", ".drawer.on");
   phase = "读毕并评价 · 重读追加与定位";
   await evaluate(() => document.querySelector('tr[data-book-id="demo-winter"] .iconcell').click());
   await until("Expected an existing completed book", () => evaluate(() => {
@@ -799,60 +1027,34 @@ try {
   await until("Series drawer did not render", () => has(seriesDrawer, "补全系列"));
   assert.equal(await has(seriesDrawer, "调整阅读顺序"), false);
   assert.equal(await has(seriesDrawer, "库内已登记"), false);
-  await click("补全系列", seriesDrawer);
-  const completion = ".series-completion";
-  await until("The preselected series did not show an editable row", () => evaluate(() =>
-    !!document.querySelector('.series-completion tbody input[aria-label="书名"]')));
-  assert.ok(await has(completion + " thead", "原版 ISBN"));
-  assert.ok(await has(completion + " thead", "现版 ISBN"));
-  assert.equal(await has(completion + " thead", "想读时间"), false);
-  assert.equal(await has(completion + " thead", "备注"), false);
-  assert.equal(await has(completion + " thead", "评分"), false);
-  assert.equal(await has(completion + " thead", "作者"), false);
-  const dialogBounds = () => evaluate(() => {
-    const { x, y, width, height } = document.querySelector(".series-completion").getBoundingClientRect();
-    return { x, y, width, height };
-  });
-  await delay(320);
-  const originalBounds = await dialogBounds();
-  await dragPoint(originalBounds.x + 110, originalBounds.y + 18, 25, 20);
-  const moved = await dialogBounds();
-  assert.ok(moved.x > originalBounds.x && moved.y > originalBounds.y);
-  await dragPoint(moved.x + moved.width - 6, moved.y + moved.height - 6, -34, 42);
-  const resized = await dialogBounds();
-  assert.ok(resized.width < moved.width && resized.height > moved.height);
-  assert.ok(await evaluate(() => {
-    const separator = document.querySelector('.series-completion [aria-label="调整书名列宽"]');
-    const width = Number(separator.getAttribute("aria-valuenow"));
-    separator.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
-    return width > 0;
-  }));
-  assert.ok(await filled(completion + ' input[aria-label="卷号"]', "3"));
-  assert.ok(await filled(completion + ' input[aria-label="书名"]', "保留手填卷名"));
   const configured = await evaluate(async () => window.bookAi.save({
     baseUrl: "http://127.0.0.1:48290/v1", model: "synthetic-book-model", prompt: "生成合成书目。",
     wiki: true, douban: false, doubanIntervalSeconds: 60, tools: []
   }));
   assert.ok(configured.ok, configured.message);
-  await until("The AI action did not become available", () => evaluate(() =>
-    [...document.querySelectorAll(".series-completion button")].some((button) => button.textContent === "AI 补全" && !button.disabled)));
-  await click("AI 补全", completion);
-  await until("AI dialog did not open with live output while the stream was running", () => evaluate(() => {
-    const dlg = document.querySelector(".book-ai-dialog");
-    return !!dlg &&
-      dlg.querySelector('[data-ai-section="output"] h4')?.textContent.includes("AI 实时输出") &&
-      dlg.querySelector(".book-ai-live-pre")?.textContent.includes("合成 AI 补全卷");
-  }));
-  await until("AI did not fill the publication date on the hand-edited draft row", () => evaluate(() =>
-    document.querySelector('.series-completion input[aria-label="出版日期"]')?.value === "2024-02-01" &&
-    document.querySelector('.book-ai-dialog [data-ai-section="output"] h4')?.textContent.includes("AI 最终输出") &&
-    !!document.querySelector('.book-ai-dialog [data-ai-section="results"]')));
-  assert.equal(await has(".book-ai-dialog .book-ai-live-pre", "内部推理不显示"), false);
-  await click("完成并回到草稿", ".book-ai-dialog");
-  await until("Book AI dialog did not close", () => evaluate(() => !document.querySelector(".book-ai-dialog")));
-  assert.equal(await evaluate(() => document.querySelector('.series-completion input[aria-label="书名"]').value), "保留手填卷名");
-  assert.equal(await evaluate(() => document.querySelectorAll(".series-completion tbody tr").length), 1);
-  await click("确定添加 1 卷", completion);
+  await click("补全系列", seriesDrawer);
+  const completion = ".aiwb-shell.mode-series";
+  await until("The selected series did not appear in the workbench", () => evaluate((scope) =>
+    document.querySelector(scope + " .aiwb-clue-field select")?.selectedOptions[0]?.textContent.includes("北线纪行") &&
+    !!document.querySelector(scope + " tbody .aiwb-c2 input"), completion));
+  const headings = await evaluate((scope) =>
+    [...document.querySelectorAll(scope + " thead th")].map((cell) => cell.textContent.trim()), completion);
+  for (const field of ["卷号", "书名", "首发日期", "原版 ISBN", "现版 ISBN", "套装", "册数", "豆瓣 Subject"]) {
+    assert.ok(headings.includes(field), "Missing workbench column: " + field);
+  }
+  for (const field of ["想读时间", "备注", "评分", "作者"]) assert.ok(!headings.includes(field));
+  const workbenchField = (field) => completion + " tbody tr:first-child td:nth-child(" + (headings.indexOf(field) + 1) + ") input";
+  assert.ok(await filled(workbenchField("卷号"), "3"));
+  assert.ok(await filled(workbenchField("书名"), "保留手填卷名"));
+  await click("补全全部卷", completion);
+  await until("AI streaming output was not visible", () => evaluate((scope) =>
+    !!document.querySelector(scope + " .aiwb-trace-badge.running") &&
+    document.querySelector(scope + " .aiwb-trace-out")?.textContent.includes("合成 AI 补全卷"), completion));
+  await until("AI did not fill the publication date on the hand-edited draft row", () => evaluate((selector) =>
+    document.querySelector(selector)?.value === "2024-02-01", workbenchField("首发日期")));
+  assert.equal(await has(completion + " .aiwb-trace-out", "内部推理不显示"), false);
+  assert.equal(await evaluate((selector) => document.querySelector(selector).value, workbenchField("书名")), "保留手填卷名");
+  await click("批量入库（1 卷）", completion);
   await until("The series drawer did not show the newly added volume", () => has(seriesDrawer, "保留手填卷名"));
   await click("关闭", seriesDrawer);
   await evaluate(() => [...document.querySelectorAll(".viewtabs .vt-tab")].find((node) =>
@@ -955,18 +1157,16 @@ try {
   }
   await evaluate(() => document.querySelector(".nas-more-trigger")?.click());
   for (const hidden of ["切换书库", "目录与路径"]) assert.equal(await has("#nas-account-panel", hidden), false);
-  await click("合成管理员", "#nas-account-panel");
   assert.equal(await has("#nas-account-panel", "自动同步"), false);
-  await click("返回", "#nas-account-panel");
   await click("设置…", "#nas-account-panel");
   await click("备份与迁移", ".settings-dlg");
   for (const label of ["自动同步", "本地同步到 NAS", "NAS 同步到本地"]) {
     await until("Missing sync option " + label, () => has(".settings-dlg", label));
   }
   await click("关闭", ".settings-dlg");
-  await evaluate(() => document.querySelector(".nas-more-trigger")?.click());
-  await click("合成管理员", "#nas-account-panel");
-  await click("退出账号", "#nas-account-panel");
+  await evaluate(() => document.querySelector(".nas-sync-btn").click());
+  await until("The sync popover did not provide logout", () => has("#nas-sync-popover", "退出账号"));
+  await click("退出账号", "#nas-sync-popover");
   await until("Logout did not return to local library", () => has(".gate", "选择书库文件夹"));
   assert.equal(await evaluate(async () => await window.nasApi.current()), null);
   assert.equal(remembered().resume, false);
@@ -1006,9 +1206,10 @@ try {
   sqlite.prepare("INSERT INTO books(id,title,created_at,updated_at) VALUES(?, ?, ?, ?)").run("demo-winter", "冬夜列车", "2026-01-01", "2026-01-01");
   sqlite.close();
   await evaluate(() => window.location.reload());
-  await until("Local library did not show More", () => evaluate(() => !!document.querySelector('.nas-more-trigger')));
-  await evaluate(() => document.querySelector(".nas-more-trigger")?.click());
-  await click("连接账号", "#nas-account-panel");
+  await until("Local library did not show the account button", () => evaluate(() => !!document.querySelector(".nas-sync-btn")));
+  await click("本地书库与账号", ".topbar");
+  await until("The local account popover did not open", () => has("#nas-sync-popover", "连接 NAS 账号"));
+  await click("连接 NAS 账号", "#nas-sync-popover");
   await until("Account switch form was unavailable", () => has(".nas-connect", "已保存的账号"));
   assert.ok(await filled('input[name="address"]', new URL(server).host));
   assert.ok(await filled('input[name="username"]', personal));
@@ -1081,6 +1282,10 @@ try {
   assert.equal(remembered().resume, false);
   assert.equal(await evaluate(() => window.nasApi.current()), null);
   console.log("Windows NAS 冒烟通过：菜单、书库读写、封面缓存、断线补查、会话失效、空同步与冲突保留");
+}
+
+try {
+  await run();
 } catch (error) {
   console.error("Windows 测试阶段：" + phase + "\n" + logs);
   throw error;

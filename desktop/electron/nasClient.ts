@@ -26,6 +26,7 @@ class NasFailure extends Error {
 }
 
 type CachedCover = { bytes: Uint8Array<ArrayBuffer>; type: string; version: string; etag?: string; checkedAt: number };
+type TableWriteHistory = { last: string; bases: string[] };
 type NasSession = {
   origin: string;
   token: string;
@@ -33,6 +34,7 @@ type NasSession = {
   details: NasConnection;
   window: WebContents;
   books: Map<string, string>;
+  tableWrites: Map<string, TableWriteHistory>;
   online: boolean;
   reconnecting: boolean;
   syncing: boolean;
@@ -64,7 +66,8 @@ const EVENT_NAMES = new Set(["library:reviews-changed", "reviews:saveState", "ca
 const CACHEABLE_COMMANDS = new Set([
   "books:list", "books:get", "books:facets", "books:countries", "series:avg", "series:list", "series:books", "series:review",
   "reviews:list", "reviews:read", "reviews:search", "reviews:fileName", "reviews:dirInfo", "read:timeline", "read:stats",
-  "series:readingOrder", "read:history", "read:recommendations", "read:annual", "authors:works",
+  "series:readingOrder", "read:history", "read:recommendations", "read:annual", "read:home", "read:analytics", "read:analyticsDetails", "authors:works",
+  "notes:list", "notes:get", "notes:byReview", "notes:forBook", "notes:forReading",
   "data:info", "cats:tree", "fields:list", "views:list", "covers:thumb", "covers:detail", "covers:queue", "covers:batchState"
 ]);
 
@@ -317,7 +320,10 @@ function poll(current: NasSession): void {
         current.coverEpoch++;
         current.covers.clear();
         current.coverBytes = 0;
-        if (oldScope !== cacheScope(current.details)) clearNasCache(oldScope);
+        if (oldScope !== cacheScope(current.details)) {
+          clearNasCache(oldScope);
+          current.tableWrites.clear();
+        }
         cacheNasLogin(current.details);
         current.window.send("nas:connection", current.details);
       }
@@ -329,8 +335,12 @@ function poll(current: NasSession): void {
       if (current !== session || current.window.isDestroyed()) return true;
       emit(current, data.events);
       const previous = current.revisions;
-      if (data.instance !== previous.instance) current.validateCoversAfter = Date.now();
-      const changed = data.instance !== previous.instance || data.catalogGeneration !== previous.catalogGeneration ||
+      const instanceChanged = data.instance !== previous.instance;
+      if (instanceChanged) {
+        current.validateCoversAfter = Date.now();
+        current.tableWrites.clear();
+      }
+      const changed = instanceChanged || data.catalogGeneration !== previous.catalogGeneration ||
         data.generation !== previous.generation;
       current.revisions = { instance: data.instance, catalogGeneration: data.catalogGeneration, generation: data.generation };
       if (typeof data.generation === "number") {
@@ -431,7 +441,8 @@ async function authenticateNas(origin: string, username: string, password: strin
 
 function makeSession(window: WebContents, details: NasConnection, controller: AbortController, token: string,
   revisions: Revisions): NasSession {
-  return { origin: details.address, token, controller, details, window, books: new Map(), online: !!token, reconnecting: false, syncing: false, synced: false,
+  return { origin: details.address, token, controller, details, window, books: new Map(), tableWrites: new Map(),
+    online: !!token, reconnecting: false, syncing: false, synced: false,
     covering: false, needsRefresh: !token, covers: new Map(), coverRequests: new Map(), coverBytes: 0, revisions,
     activity: { confirmedAt: readNasConfirmation(cacheScope(details)) },
     pending: new Set(), writing: 0, cacheEpoch: 0, coverEpoch: 0, validateCoversAfter: 0 };
@@ -485,13 +496,15 @@ export function restoreNasOnStartup(window: WebContents, started: () => void): P
   return restoring;
 }
 
+const bookVersion = (book: unknown): string => createHash("sha256").update(JSON.stringify(book)).digest("base64url");
+
 function rememberBooks(current: NonNullable<typeof session>, value: unknown): void {
   if (Array.isArray(value)) {
     for (const item of value) rememberBooks(current, item);
   } else if (value && typeof value === "object") {
     const item = value as Record<string, unknown>;
     if (typeof item.id === "string" && typeof item.coverV === "string" && Array.isArray(item.authors)) {
-      current.books.set(item.id, createHash("sha256").update(JSON.stringify(value)).digest("base64url"));
+      current.books.set(item.id, bookVersion(value));
       if (current.books.size > 6000) current.books.delete(current.books.keys().next().value || "");
     } else {
       if (item.rows) rememberBooks(current, item.rows);
@@ -503,15 +516,36 @@ function rememberBooks(current: NonNullable<typeof session>, value: unknown): vo
 const SERIAL_BOOK_WRITES = /^books:(update|delete|setRating|setRead)$/;
 const pendingBookCommands = new Map<string, Promise<unknown>>();
 
-export function callNasCommand<T = unknown>(name: string, args: unknown[] = [], expectedBook?: unknown): Promise<T> {
+export function callNasCommand<T = unknown>(name: string, args: unknown[] = [], expectedBook?: unknown, tableEdit = false): Promise<T> {
   const id = typeof args[0] === "string" ? args[0] : "";
   if (!id || !SERIAL_BOOK_WRITES.test(name)) return sendNasCommand(name, args);
   const current = session;
+  const expected = expectedBook ? bookVersion(expectedBook) : undefined;
   const key = (current?.token || "") + ":" + id;
   const previous = pendingBookCommands.get(key);
-  const task = (previous?.catch(() => undefined) || Promise.resolve()).then(() => {
+  const task = (previous?.catch(() => undefined) || Promise.resolve()).then(async () => {
     if (current !== session) throw new NasFailure("connection", "NAS 书库已切换");
-    return sendNasCommand<T>(name, args, expectedBook);
+    if (!current || !tableEdit || name !== "books:update" || !expected) return sendNasCommand<T>(name, args, expected);
+
+    // A second cell may open before the first cell's save refreshes the row.
+    // Advance only through versions acknowledged for this session's table writes.
+    const history = current.tableWrites.get(id);
+    const continues = history && (history.last === expected || history.bases.includes(expected));
+    const version = continues ? history.last : expected;
+    try {
+      const saved = await sendNasCommand<T>(name, args, version);
+      current.tableWrites.delete(id);
+      if (saved && typeof saved === "object" && "id" in saved && saved.id === id) {
+        const bases = continues ? [...history.bases] : [];
+        if (!bases.includes(version)) bases.push(version);
+        current.tableWrites.set(id, { last: bookVersion(saved), bases: bases.slice(-32) });
+        if (current.tableWrites.size > 256) current.tableWrites.delete(current.tableWrites.keys().next().value!);
+      }
+      return saved;
+    } catch (error) {
+      current.tableWrites.delete(id);
+      throw error;
+    }
   });
   pendingBookCommands.set(key, task);
   void task.finally(() => {
@@ -554,7 +588,7 @@ function waitForCommand<T>(current: NasSession, send: () => Promise<T>): Promise
   });
 }
 
-async function sendNasCommand<T = unknown>(name: string, args: unknown[], expectedBook?: unknown): Promise<T> {
+async function sendNasCommand<T = unknown>(name: string, args: unknown[], expectedVersion?: string): Promise<T> {
   const current = session;
   if (!current) throw new NasFailure("auth", "请重新登录 NAS");
   const id = typeof args[0] === "string" ? args[0] : "";
@@ -572,7 +606,7 @@ async function sendNasCommand<T = unknown>(name: string, args: unknown[], expect
   if (write && (!current.online || current.pending.size)) {
     throw new NasFailure("connection", "NAS 暂停写入，请恢复连接并确认在途保存后重试");
   }
-  if (versioned && !expectedBook && !current.books.has(id)) await callNasCommand("books:get", [id]);
+  if (versioned && !expectedVersion && !current.books.has(id)) await callNasCommand("books:get", [id]);
   if (current !== session || (write && (!current.online || current.pending.size))) {
     throw new NasFailure("connection", "NAS 连接已变化，请核对后重试");
   }
@@ -580,9 +614,7 @@ async function sendNasCommand<T = unknown>(name: string, args: unknown[], expect
     name,
     args: args.map((arg) => arg ?? null),
     key: write ? randomUUID() : undefined,
-    bookVersion: versioned
-      ? expectedBook ? createHash("sha256").update(JSON.stringify(expectedBook)).digest("base64url") : current.books.get(id)
-      : undefined
+    bookVersion: versioned ? expectedVersion ?? current.books.get(id) : undefined
   });
   const send = async () => {
     if (current !== session || current.controller.signal.aborted) throw new NasFailure("connection", "NAS 书库已切换");
@@ -618,7 +650,10 @@ async function sendNasCommand<T = unknown>(name: string, args: unknown[], expect
     }
     if (versioned || name === "covers:upload" || name === "covers:reset" || name === "covers:apply" ||
         name === "covers:setDefaultEdition" || name === "covers:fetchEdition") current.books.delete(id);
-    if (name === "backup:restore") current.books.clear();
+    if (name === "backup:restore") {
+      current.books.clear();
+      current.tableWrites.clear();
+    }
     if (!NAS_READ_COMMANDS.has(name) && !/^(files:|reviews:flush)/.test(name)) current.synced = false;
     rememberBooks(current, data.value);
     if (/^covers:batch(?:Start|Stop|State)$/.test(name)) updateCoverActivity(current, data.value);
@@ -777,7 +812,10 @@ export function registerNasIpc(ownsWindow: (event: IpcMainInvokeEvent) => boolea
       const { generation, ...value } = await synchronize(current.details, direction);
       current.syncGeneration = generation;
       current.synced = value.synced && (generation === undefined || (current.observedGeneration ?? 0) <= generation);
-      if (value.changedNas) current.books.clear();
+      if (value.changedNas) {
+        current.books.clear();
+        current.tableWrites.clear();
+      }
       if (value.syncedAt) current.details.lastSyncedAt = value.syncedAt;
       return value;
     } catch (error) {

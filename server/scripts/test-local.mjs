@@ -48,7 +48,8 @@ try {
   assert.ok(original);
   node("server/scripts/smoke-shared.mjs");
   node("server/scripts/smoke.mjs");
-  if (!process.argv.includes("--server-only")) node(path.join("desktop", "scripts", "smoke-nas.mjs"));
+  if (!process.argv.includes("--server-only")) node(path.join("desktop", "scripts", "smoke-nas.mjs"),
+    ...process.argv.filter((arg) => arg === "--authors-only" || arg === "--table-edits-only"));
   compose(["rm", "--stop", "--force", "booklib"]);
   assert.equal(id(), "");
   compose(["up", "-d", "--wait", "--wait-timeout", "60", "booklib"]);

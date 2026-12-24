@@ -11,13 +11,11 @@ import { rebuildFts } from "../db/fts";
 import { createCategory } from "./categoryService";
 import { saveReadingWish } from "./readingFeatures";
 import { ISBN_COLUMNS, saveBookEditions, validateBookEditions, validateEditionIsbn } from "./isbnStorage";
+import { normalizeOwnershipStates } from "../../shared/ownershipStates";
 
 /* 索引重写搬去了 db/fts，那边开库的迁移流程也要用。
    这里再导出一次，外部一直是从 editService 拿的 */
 export { rebuildFts };
-
-/** 拥有状态的取值域，写库前要过滤，避免手打错字造出脏值 */
-export const STATE_VALUES = ["实体", "私印", "预定中", "购物车", "电子书", "无"];
 
 function now(): string {
   return new Date().toISOString();
@@ -36,14 +34,20 @@ function localDay(): string {
  * 系列有原名与译名两个名字，界面上给的是译名，所以两个都要比，
  * 只比 name 会在每次保存时把同一个系列新建一遍。
  */
-function resolveSeries(db: DB, name: string, mediaType: string): number | null {
+function resolveSeries(db: DB, name: string, mediaType: string, originalName = ""): number | null {
   const n = name.trim();
   if (!n) return null;
   const hit = db
     .prepare("SELECT id FROM series WHERE media_type = ? AND (name = ? OR zh_name = ?) ORDER BY (name = ?) DESC")
     .get(mediaType, n, n, n) as any;
   if (hit) return hit.id;
-  const info = db.prepare("INSERT INTO series (media_type, name) VALUES (?, ?)").run(mediaType, n);
+  const original = originalName.trim();
+  if (original && original !== n) {
+    const originalHit = db.prepare("SELECT id FROM series WHERE media_type = ? AND name = ?").get(mediaType, original) as { id: number } | undefined;
+    if (originalHit) return originalHit.id;
+  }
+  const info = db.prepare("INSERT INTO series (media_type, name, zh_name) VALUES (?, ?, ?)")
+    .run(mediaType, original || n, original && original !== n ? n : "");
   return Number(info.lastInsertRowid);
 }
 
@@ -136,7 +140,10 @@ export function updateBook(db: DB, id: string, p: BookPatch, coversDir = ""): Bo
   let nextSeriesId: number | null | undefined;
   if (p.seriesName !== undefined) {
     const media = p.mediaType || cur.media_type;
-    nextSeriesId = resolveSeries(db, String(p.seriesName), media);
+    nextSeriesId = resolveSeries(db, String(p.seriesName), media, p.seriesOriginal || "");
+    put("series_id", nextSeriesId);
+  } else if (!cur.series_id && p.seriesOriginal?.trim()) {
+    nextSeriesId = resolveSeries(db, p.seriesOriginal, p.mediaType || cur.media_type);
     put("series_id", nextSeriesId);
   } else if (p.mediaType !== undefined && p.mediaType !== cur.media_type && cur.series_id) {
     /* 换媒介时系列也要跟着换到新媒介那一条，否则系列视图里小说漫画串了 */
@@ -145,12 +152,9 @@ export function updateBook(db: DB, id: string, p: BookPatch, coversDir = ""): Bo
     put("series_id", nextSeriesId);
   }
 
-  /* 单册原名覆盖只写 books 这一列，不碰 series 表，也不影响作者、分类这些关联。
-     换系列或脱离系列一律清掉；留在原系列时，空串与系列原名都表示清除，
-     提交的仍是当前显示值就保留旧覆盖，免得界面原样交回时把覆盖抹掉 */
-  if (nextSeriesId !== undefined && nextSeriesId !== cur.series_id) {
-    put("series_original_override", null);
-  } else if (p.seriesOriginal !== undefined) {
+  /* 换系列时清除旧覆盖，同时保留这次补丁明确提供的原名。 */
+  const seriesChanged = nextSeriesId !== undefined && nextSeriesId !== cur.series_id;
+  if (seriesChanged || p.seriesOriginal !== undefined) {
     const sid = nextSeriesId !== undefined ? nextSeriesId : cur.series_id;
     if (!sid) {
       put("series_original_override", null);
@@ -158,9 +162,9 @@ export function updateBook(db: DB, id: string, p: BookPatch, coversDir = ""): Bo
       const shared = String((db.prepare("SELECT name FROM series WHERE id = ?").get(sid) as any)?.name || "");
       const submitted = String(p.seriesOriginal == null ? "" : p.seriesOriginal).trim();
       const current = String(cur.series_original_override || "").trim() || shared;
-      if (submitted && submitted !== shared && submitted !== current) {
+      if (submitted && submitted !== shared && (seriesChanged || submitted !== current)) {
         put("series_original_override", submitted);
-      } else if (submitted !== current) {
+      } else if (seriesChanged || submitted !== current) {
         put("series_original_override", null);
       }
     }
@@ -262,7 +266,7 @@ export function updateBook(db: DB, id: string, p: BookPatch, coversDir = ""): Bo
     /* 电子和私印可以与任一实体库存状态并存。 */
     let ebookCol: string | null = null;
     if (p.states !== undefined) {
-      const names = [...new Set(p.states.filter((s) => STATE_VALUES.includes(s)))];
+      const names = normalizeOwnershipStates(p.states);
       db.prepare("DELETE FROM book_states WHERE book_id = ?").run(id);
       const ins = db.prepare("INSERT OR IGNORE INTO book_states (book_id, state) VALUES (?, ?)");
       for (const n of names) ins.run(id, n);
@@ -560,7 +564,7 @@ function completeSeries(db: DB, { seriesId, volumes }: NewBookInput): NewBookRes
           : {}),
         note: clean(volume.note, 20_000),
         categories: Array.isArray(volume.categories) ? volume.categories.map((value) => clean(value)).filter(Boolean) : undefined,
-        states: Array.isArray(volume.states) ? volume.states.filter((value) => STATE_VALUES.includes(value)) : undefined,
+        states: Array.isArray(volume.states) ? normalizeOwnershipStates(volume.states) : undefined,
         custom: volume.custom && typeof volume.custom === "object" && !Array.isArray(volume.custom) ?
           Object.fromEntries(Object.entries(volume.custom).filter(([, values]) => Array.isArray(values))
             .map(([key, values]) => [key, values.slice(0, 300).filter((value) => typeof value === "string")])) : undefined,

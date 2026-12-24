@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import type { SortSpec } from "../../shared/types";
+import { defaultBookSortDir, sortKeyForColumn } from "../columns";
 
 export const DEFAULT_SORTS: SortSpec[] = [{ key: "title", dir: 1 }];
 
@@ -30,7 +31,8 @@ interface SortBarProps {
  */
 export function SortChips({ sorts, onChange, sortables }: SortBarProps) {
   const [drag, setDrag] = useState<number | null>(null);
-  const labelOf = (key: string) => sortables.find((s) => s.key === key)?.label || key;
+  const labelOf = (key: string) =>
+    sortables.find((s) => s.key === key || s.key === sortKeyForColumn(key))?.label || key;
 
   const move = (from: number, to: number) => {
     if (from === to) return;
@@ -85,9 +87,9 @@ export function SortAdd({
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
   const btn = useRef<HTMLButtonElement>(null);
 
-  const dirOf: (key: string) => 1 | -1 =
-    defaultDir || ((key: string) => (key === "rating" || key === "read" || key === "year" ? -1 : 1));
-  const labelOf = (key: string) => sortables.find((s) => s.key === key)?.label || key;
+  const dirOf: (key: string) => 1 | -1 = defaultDir || defaultBookSortDir;
+  const labelOf = (key: string) =>
+    sortables.find((s) => s.key === key || s.key === sortKeyForColumn(key))?.label || key;
 
   const toggle = () => {
     if (open) {

@@ -1,6 +1,8 @@
 import type { ReactElement } from "react";
+import { SHIPPING_COLOR, SHIPPING_STATE } from "../../shared/ownershipStates";
+import { SHIPPING_TRUCK_PATH } from "./stateColors";
 
-type IconKind = "ebook" | "physical" | "private" | "dual" | "preorder" | "cart";
+type IconKind = "ebook" | "physical" | "private" | "dual" | "preorder" | "cart" | "shipping";
 
 function OwnershipIcon({ kind }: { kind: IconKind }): ReactElement {
   switch (kind) {
@@ -70,6 +72,9 @@ function OwnershipIcon({ kind }: { kind: IconKind }): ReactElement {
           <path d="M10.1 8.2V6.1a3 3 0 0 1 6 0v2.1" stroke="var(--aw-cart)" strokeWidth="1.6" />
         </svg>
       );
+    case "shipping":
+      return <svg viewBox="0 0 24 24" fill="none" stroke={SHIPPING_COLOR} strokeWidth="1.6" strokeLinejoin="round"
+        strokeLinecap="round" aria-hidden="true"><path d={SHIPPING_TRUCK_PATH} /></svg>;
   }
 }
 
@@ -93,6 +98,7 @@ export default function AuthorOwnershipSlots({ states, owned }: {
   else if (hasPrivate) rightKind = "private";
   else if (hasPreorder) rightKind = "preorder";
   else if (hasCart) rightKind = "cart";
+  else if (list.includes(SHIPPING_STATE)) rightKind = "shipping";
   else if (hasOther) rightKind = "physical";
 
   return (

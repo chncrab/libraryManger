@@ -9,7 +9,7 @@ import type {
 } from "../../shared/types";
 import { FIXED_VIEW_ID, VIEW_CONFIG_KEY, VIEW_PRESETS } from "../../shared/types";
 import { setSetting } from "./settingsService";
-import { normalizeCatalogFacets, READING_FACETS } from "../../shared/catalogFacets";
+import { normalizeCatalogFacetJoins, normalizeCatalogFacets, READING_FACETS } from "../../shared/catalogFacets";
 
 /**
  * 自定义书库视图的读写。配置跟着书库存进 settings，换书库就换一套。
@@ -68,6 +68,7 @@ function normalizeView(raw: unknown, ord: number): LibraryView | null {
   const media = typeof f.media === "string" ? f.media.trim() : "";
   const read = READ_VALUES.includes(f.read as ReadFilter) ? (f.read as ReadFilter) : "all";
   const quickFacets = normalizeCatalogFacets(f.quickFacets);
+  const quickFacetJoins = normalizeCatalogFacetJoins(f.quickFacetJoins);
   const excludeCategories = stringList(f.excludeCategories);
   const display = v.display && typeof v.display === "object" ? v.display as LibraryView["display"] : undefined;
   return {
@@ -87,6 +88,7 @@ function normalizeView(raw: unknown, ord: number): LibraryView | null {
       categories: stringList(f.categories),
       read,
       ...(quickFacets.length ? { quickFacets } : {}),
+      ...(Object.keys(quickFacetJoins).length ? { quickFacetJoins } : {}),
       ...(excludeCategories.length ? { excludeCategories } : {}),
       ...(f.advanced && typeof f.advanced === "object" && !Array.isArray(f.advanced)
         ? { advanced: { ...f.advanced } as LibraryView["filter"]["advanced"] } : {})

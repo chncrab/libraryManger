@@ -1,36 +1,73 @@
 import type { DB } from "../db";
 import { filterRulesWhere } from "./filterRules";
 import type { BookQuery, BookRow, ListResult, Facets, SortSpec, ViewUnit, FacetItem } from "../../shared/types";
-import { catalogFacetKey, normalizeCatalogFacets, READING_FACETS, type CatalogFacetRule } from "../../shared/catalogFacets";
+import { catalogFacetKey, normalizeCatalogFacetJoins, normalizeCatalogFacets, READING_FACETS, type CatalogFacetJoins, type CatalogFacetKind, type CatalogFacetRule } from "../../shared/catalogFacets";
 import { compareCountries, countryRankSql } from "../../shared/countries";
 import { BOOK_SEARCH_FIELDS, parseBookSearch, type BookSearchFieldTerm } from "../../shared/bookSearch";
 import { seriesDisplay } from "../../shared/seriesText";
 import { customOfBooks } from "./fieldService";
 import { storedEditionIsbn, loadBookEditions } from "./isbnStorage";
+import { OWNERSHIP_STATES, SHIPPING_STATE } from "../../shared/ownershipStates";
 
 /* 多字段排序：每个 key 对应一个可比较的表达式，方向另加。
    评分与读过日期这类有大量空值，空值统一沉到最后，不随升降序翻面 */
 const ORDER_COL: Record<string, string> = {
   title: "b.title COLLATE NOCASE",
+  subtitle: "NULLIF(b.subtitle, '') COLLATE NOCASE",
+  originalTitle: "NULLIF(b.original_title, '') COLLATE NOCASE",
+  originalSubtitle: "NULLIF(b.original_subtitle, '') COLLATE NOCASE",
   author:
-    "(SELECT a.name FROM book_authors ba JOIN authors a ON a.id = ba.author_id WHERE ba.book_id = b.id ORDER BY ba.ord LIMIT 1) COLLATE NOCASE",
+    "(SELECT NULLIF(a.name, '') FROM book_authors ba JOIN authors a ON a.id = ba.author_id WHERE ba.book_id = b.id ORDER BY ba.ord LIMIT 1) COLLATE NOCASE",
+  authors:
+    "(SELECT NULLIF(a.name, '') FROM book_authors ba JOIN authors a ON a.id = ba.author_id WHERE ba.book_id = b.id ORDER BY ba.ord LIMIT 1) COLLATE NOCASE",
   authorOriginals:
-    "(SELECT a.original_name FROM book_authors ba JOIN authors a ON a.id = ba.author_id WHERE ba.book_id = b.id ORDER BY ba.ord LIMIT 1) COLLATE NOCASE",
-  series: "COALESCE(NULLIF(s.zh_name, ''), s.name, '') COLLATE NOCASE",
+    "(SELECT NULLIF(a.original_name, '') FROM book_authors ba JOIN authors a ON a.id = ba.author_id WHERE ba.book_id = b.id ORDER BY ba.ord LIMIT 1) COLLATE NOCASE",
+  media: "NULLIF(b.media_type, '') COLLATE NOCASE",
+  series: "NULLIF(COALESCE(NULLIF(s.zh_name, ''), s.name, ''), '') COLLATE NOCASE",
   index: "b.series_index",
-  rating: "b.rating",
-  read: "b.read_date",
+  publishDate: "NULLIF(b.publish_date, '')",
+  year: "b.publish_year",
+  read: "b.is_read",
+  readDate: "NULLIF(b.read_date, '')",
   reading: "b.is_reading",
   wish: "(w.day IS NOT NULL AND w.archived = 0)",
   wishDate: "CASE WHEN w.archived = 0 THEN NULLIF(w.day, '') ELSE NULL END",
-  readStart: "b.read_start",
-  year: "b.publish_year",
+  readStart: "NULLIF(b.read_start, '')",
+  rating: "b.rating",
+  categories:
+    "(SELECT c.name FROM book_categories bc JOIN categories c ON c.id = bc.category_id WHERE bc.book_id = b.id ORDER BY c.tier, c.ord, c.name LIMIT 1) COLLATE NOCASE",
+  states:
+    `(SELECT bs.state FROM book_states bs WHERE bs.book_id = b.id ORDER BY CASE bs.state
+      ${OWNERSHIP_STATES.map((state, index) => `WHEN '${state}' THEN ${index}`).join(" ")}
+      ELSE ${OWNERSHIP_STATES.length} END, bs.state LIMIT 1) COLLATE NOCASE`,
+  ebook: "NULLIF(b.ebook_state, '') COLLATE NOCASE",
   updated: "b.updated_at",
+  createdAt: "b.created_at",
   grade:
     "CASE (SELECT r.grade FROM reviews r WHERE r.book_id = b.id AND r.deleted_at IS NULL) WHEN 'god' THEN 0 WHEN 'normal' THEN 1 WHEN 'bad' THEN 2 ELSE 3 END"
 };
 
-const NULL_LAST = new Set(["rating", "read", "readStart", "wishDate", "year", "index", "grade"]);
+const NULL_LAST = new Set([
+  "subtitle",
+  "originalTitle",
+  "originalSubtitle",
+  "author",
+  "authors",
+  "authorOriginals",
+  "media",
+  "series",
+  "index",
+  "publishDate",
+  "year",
+  "readDate",
+  "readStart",
+  "wishDate",
+  "rating",
+  "categories",
+  "states",
+  "ebook",
+  "grade"
+]);
 
 /** 自定义字段排序时用的表达式。值表按字段 id 取，id 来自库里不是用户输入 */
 function customOrderExpr(db: DB, key: string, dir: number): string {
@@ -53,7 +90,10 @@ export function orderBy(db: DB, sorts?: SortSpec[]): string {
     }
     const col = ORDER_COL[s.key];
     if (col) {
-      if (NULL_LAST.has(s.key)) parts.push(`(${col} IS NULL) ASC`);
+      if (NULL_LAST.has(s.key)) {
+        const nullExpr = col.replace(/\s+COLLATE\s+NOCASE$/i, "");
+        parts.push(`(${nullExpr} IS NULL) ASC`);
+      }
       parts.push(col + (s.dir === -1 ? " DESC" : " ASC"));
       continue;
     }
@@ -277,8 +317,49 @@ function quickFacetWhere(rule: CatalogFacetRule, alias: string): { sql: string; 
     params: []
   };
   if (value === "无") return { sql: `NOT EXISTS (SELECT 1 FROM book_states bs WHERE bs.book_id=${alias}.id
-    AND bs.state IN ('实体','预定中','购物车'))`, params: [] };
+    AND bs.state IN ('实体','预定中','购物车',?))`, params: [SHIPPING_STATE] };
   return { sql: `EXISTS (SELECT 1 FROM book_states bs WHERE bs.book_id=${alias}.id AND bs.state=?)`, params: [value] };
+}
+
+function appendQuickFacetWhere(
+  rules: CatalogFacetRule[],
+  joins: CatalogFacetJoins,
+  alias: string,
+  where: string[],
+  params: any[]
+): void {
+  const includedByKind = new Map<CatalogFacetKind, CatalogFacetRule[]>();
+  for (const rule of rules) {
+    if (rule.paused) continue;
+    if (rule.excluded) {
+      const item = quickFacetWhere(rule, alias);
+      where.push(`NOT (${item.sql})`);
+      params.push(...item.params);
+      continue;
+    }
+    const list = includedByKind.get(rule.kind);
+    if (list) list.push(rule);
+    else includedByKind.set(rule.kind, [rule]);
+  }
+  for (const [kind, group] of includedByKind) {
+    if (group.length === 1 || joins[kind] === "and") {
+      for (const rule of group) {
+        const item = quickFacetWhere(rule, alias);
+        where.push(`(${item.sql})`);
+        params.push(...item.params);
+      }
+      continue;
+    }
+    const parts: string[] = [];
+    const groupParams: unknown[] = [];
+    for (const rule of group) {
+      const item = quickFacetWhere(rule, alias);
+      parts.push(`(${item.sql})`);
+      groupParams.push(...item.params);
+    }
+    where.push(`(${parts.join(" OR ")})`);
+    params.push(...groupParams);
+  }
 }
 
 export interface BookWhereOptions {
@@ -342,12 +423,20 @@ export function bookWhere(
     const cond = readWhere(r, alias);
     if (cond) where.push(cond);
   }
-  for (const rule of [...normalizeCatalogFacets(q.presetQuickFacets), ...normalizeCatalogFacets(q.quickFacets)]) {
-    if (rule.paused) continue;
-    const item = quickFacetWhere(rule, alias);
-    where.push(rule.excluded ? `NOT (${item.sql})` : `(${item.sql})`);
-    params.push(...item.params);
-  }
+  appendQuickFacetWhere(
+    normalizeCatalogFacets(q.presetQuickFacets),
+    normalizeCatalogFacetJoins(q.presetQuickFacetJoins),
+    alias,
+    where,
+    params
+  );
+  appendQuickFacetWhere(
+    normalizeCatalogFacets(q.quickFacets),
+    normalizeCatalogFacetJoins(q.quickFacetJoins),
+    alias,
+    where,
+    params
+  );
   if (q.noCover === true) where.push(`${alias}.cover_file = ''`);
   if (q.noCover === false) where.push(`${alias}.cover_file <> ''`);
 
@@ -675,11 +764,12 @@ export function facets(db: DB, media = "", query?: BookQuery, unit: ViewUnit = "
 
 function countQuickFacets(db: DB, metadata: Facets, query: BookQuery, unit: ViewUnit): Record<string, number> {
   const active = normalizeCatalogFacets(query.quickFacets).filter((rule) => !rule.paused);
+  const joins = normalizeCatalogFacetJoins(query.quickFacetJoins);
   const options: CatalogFacetRule[] = normalizeCatalogFacets([
     ...Object.keys(READING_FACETS).map(value => ({ kind: "read", value })),
     ...["yes", "no"].map(value => ({ kind: "cover", value })),
     ...metadata.media.map(item => ({ kind: "media", value: item.name })),
-    ...["已拥有", "实体", "电子书", "私印", "预定中", "购物车", "无"].map(value => ({ kind: "state", value })),
+    ...["已拥有", ...OWNERSHIP_STATES].map(value => ({ kind: "state", value })),
     ...metadata.decades.map(item => ({ kind: "decade", value: String(item.name) }))
   ]);
   // Categories and series can be grouped in one pass. Only selected options
@@ -697,33 +787,59 @@ function countQuickFacets(db: DB, metadata: Facets, query: BookQuery, unit: View
   const columns = [...new Map([...active, ...options].map(rule => [catalogFacetKey(rule), rule])).values()];
   const indexes = new Map(columns.map((rule, index) => [catalogFacetKey(rule), "f" + index]));
   const projection = columns.map((rule, index) => ({ ...quickFacetWhere(rule, "b"), name: "f" + index }));
-  const prior = (except?: string, group?: CatalogFacetRule["kind"]) => active
-    .filter(rule => catalogFacetKey(rule) !== except && rule.kind !== group)
-    .map(rule => (rule.excluded ? "NOT " : "") + indexes.get(catalogFacetKey(rule)));
+  const buildExpr = (opts?: { exceptKey?: string; ignoreIncludedKind?: CatalogFacetKind; ignoreAllKind?: CatalogFacetKind }): string => {
+    const parts: string[] = [];
+    const includedByKind = new Map<CatalogFacetKind, string[]>();
+    for (const rule of active) {
+      const key = catalogFacetKey(rule);
+      if (key === opts?.exceptKey || rule.kind === opts?.ignoreAllKind) continue;
+      const col = indexes.get(key)!;
+      if (rule.excluded) {
+        parts.push(`NOT ${col}`);
+        continue;
+      }
+      if (rule.kind === opts?.ignoreIncludedKind) continue;
+      const cols = includedByKind.get(rule.kind);
+      if (cols) cols.push(col);
+      else includedByKind.set(rule.kind, [col]);
+    }
+    for (const [kind, cols] of includedByKind) {
+      if (cols.length === 1 || joins[kind] === "and") parts.push(...cols);
+      else parts.push(`(${cols.join(" OR ")})`);
+    }
+    return parts.length ? parts.join(" AND ") : "1";
+  };
   const aggregates = options.map((rule, index) => {
     const key = catalogFacetKey(rule);
-    return `COUNT(*) FILTER (WHERE ${[...prior(key), indexes.get(key)].join(" AND ")}) AS r${index}`;
+    const col = indexes.get(key)!;
+    const ctx = joins[rule.kind] === "and"
+      ? buildExpr({ exceptKey: key })
+      : buildExpr({ exceptKey: key, ignoreIncludedKind: rule.kind });
+    return `COUNT(*) FILTER (WHERE ${ctx === "1" ? col : `${ctx} AND ${col}`}) AS r${index}`;
   });
   aggregates.push(...(["read", "media", "cover"] as const).map(kind =>
-    `COUNT(*) FILTER (WHERE ${prior(undefined, kind).join(" AND ") || "1"}) AS all_${kind}`));
-  const selectedWhere = prior().join(" AND ") || "1";
+    `COUNT(*) FILTER (WHERE ${buildExpr({ ignoreAllKind: kind })}) AS all_${kind}`));
+  const catWhere = joins.category === "and" ? buildExpr() : buildExpr({ ignoreIncludedKind: "category" });
+  const serWhere = joins.series === "and" ? buildExpr() : buildExpr({ ignoreIncludedKind: "series" });
+  const ctyWhere = joins.country === "and" ? buildExpr() : buildExpr({ ignoreIncludedKind: "country" });
   const row = db.prepare(
     `WITH candidates AS MATERIALIZED (
       SELECT b.id, b.series_id, ${projection.map(item => `(${item.sql}) AS ${item.name}`).join(", ")}
       FROM books b LEFT JOIN series s ON s.id=b.series_id WHERE ${base.sql}
-    ), matching AS MATERIALIZED (
-      SELECT id, series_id FROM candidates WHERE ${selectedWhere}
     ) SELECT ${aggregates.join(", ")},
        (SELECT json_group_object(name, n) FROM (
-          SELECT c.name, COUNT(DISTINCT m.id) AS n FROM matching m
-          JOIN book_categories bc ON bc.book_id=m.id JOIN categories c ON c.id=bc.category_id GROUP BY c.name
+          SELECT c.name, COUNT(DISTINCT m.id) AS n FROM candidates m
+          JOIN book_categories bc ON bc.book_id=m.id JOIN categories c ON c.id=bc.category_id
+          WHERE ${catWhere} GROUP BY c.name
         )) AS category_counts,
        (SELECT json_group_object(series_id, n) FROM (
-          SELECT series_id, COUNT(*) AS n FROM matching WHERE series_id IS NOT NULL GROUP BY series_id
+          SELECT series_id, COUNT(*) AS n FROM candidates
+          WHERE series_id IS NOT NULL AND (${serWhere}) GROUP BY series_id
         )) AS series_counts,
        (SELECT json_group_object(name, n) FROM (
-          SELECT TRIM(b2.country) AS name, COUNT(*) AS n FROM matching m
-          JOIN books b2 ON b2.id=m.id WHERE TRIM(COALESCE(b2.country, '')) <> '' GROUP BY TRIM(b2.country)
+          SELECT TRIM(b2.country) AS name, COUNT(*) AS n FROM candidates m
+          JOIN books b2 ON b2.id=m.id
+          WHERE TRIM(COALESCE(b2.country, '')) <> '' AND (${ctyWhere}) GROUP BY TRIM(b2.country)
         )) AS country_counts
      FROM candidates`
   ).get(...projection.flatMap(item => item.params), ...base.params) as Record<string, number> & { category_counts: string; series_counts: string; country_counts: string };

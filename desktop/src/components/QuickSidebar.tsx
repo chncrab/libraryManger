@@ -1,20 +1,28 @@
 import { useState, type ReactNode } from "react";
 import type { Facets, ViewUnit } from "../../shared/types";
-import { catalogFacetKey, READING_FACETS, type CatalogFacetRule } from "../../shared/catalogFacets";
+import { catalogFacetKey, READING_FACETS, type CatalogFacetJoins, type CatalogFacetKind, type CatalogFacetRule } from "../../shared/catalogFacets";
 import { loadJson, saveJson } from "../store";
 import { categoryTagStyle } from "./CategoryTagDialog";
 import CtxMenu from "./CtxMenu";
 import { quickSelection, type QuickSelectionAction } from "./quickSelection";
+import { SHIPPING_STATE } from "../../shared/ownershipStates";
 
 const headings = { reading: "阅读状态", states: "拥有", categories: "分类", media: "媒介", cover: "封面", decades: "出版年代", series: "系列（按册数）" };
 type Section = keyof typeof headings;
 const sections = Object.keys(headings) as Section[];
+const joinKindOf: Partial<Record<Section, CatalogFacetKind>> = {
+  reading: "read",
+  states: "state",
+  categories: "category"
+};
 interface Layout { order: Section[]; hidden: Section[]; folded: string[] }
 const defaultLayout = (): Layout => ({ order: sections, hidden: [], folded: [] });
 interface Props {
   facets: Facets | null;
   pending: boolean;
   rules: CatalogFacetRule[];
+  joins?: CatalogFacetJoins;
+  onToggleJoin?: (kind: CatalogFacetKind) => void;
   unit: ViewUnit;
   scope: string;
   view: string;
@@ -41,7 +49,7 @@ export function applyFacetAction(rules: CatalogFacetRule[], rule: CatalogFacetRu
   return quickSelection(rules, rule, action as QuickSelectionAction, additive);
 }
 
-export default function QuickSidebar({ facets, pending, rules, unit, scope, view, onChange, onManageCats }: Props) {
+export default function QuickSidebar({ facets, pending, rules, joins, onToggleJoin, unit, scope, view, onChange, onManageCats }: Props) {
   const [saved, setSaved] = useState(() => loadJson<Record<string, Layout>>("facetLayouts", {}));
   const [managing, setManaging] = useState(false);
   const [suppressedCatAction, setSuppressedCatAction] = useState(false);
@@ -75,10 +83,10 @@ export default function QuickSidebar({ facets, pending, rules, unit, scope, view
       data-paused={active?.paused || undefined} aria-pressed={!!active}
       title={(description || quickFacetLabel(rule, facets)) + " · 计数受其他筛选条件影响"}
       onClick={(e) => {
-        onChange(applyFacetAction(rules, rule, "toggle", e.ctrlKey));
+        onChange(applyFacetAction(rules, rule, "toggle", e.ctrlKey || e.metaKey));
       }} onContextMenu={(e) => {
         e.preventDefault();
-        setMenu({ x: e.clientX, y: e.clientY, rule, additive: !!active || e.ctrlKey });
+        setMenu({ x: e.clientX, y: e.clientY, rule, additive: !!active || e.ctrlKey || e.metaKey });
       }}>
       <span>{active?.excluded ? "排除 · " : ""}{label ?? quickFacetLabel(rule, facets)}</span>
       <span className="n">{count ?? "—"}</span>
@@ -108,7 +116,7 @@ export default function QuickSidebar({ facets, pending, rules, unit, scope, view
   const render: Record<Section, ReactNode> = {
     reading: <>{allItem("read")}{Object.entries(READING_FACETS).map(([value, label]) => item({ kind: "read", value }, label,
       value === "read" ? "至少读完一次" : value === "reread" ? "曾读完且在读，或读完两次以上" : undefined))}</>,
-    states: ["已拥有", "实体", "电子书", "私印", "预定中", "购物车", "无"].map(value => item({ kind: "state", value })),
+    states: ["已拥有", "实体", "电子书", "私印", "预定中", "购物车", SHIPPING_STATE, "无"].map(value => item({ kind: "state", value })),
     categories: <>
       <div>
         <button type="button" className="facet quick-facet quick-branch" aria-expanded={countryExpanded} onClick={() => toggleFold("cat:country")}>
@@ -133,6 +141,8 @@ export default function QuickSidebar({ facets, pending, rules, unit, scope, view
   return <aside className="side quick-sidebar" aria-busy={pending}>
     {order.filter(id => !layout.hidden.includes(id) && !(unit === "series" && (id === "cover" || id === "series"))).map(id => {
       const expanded = !layout.folded.includes(id);
+      const joinKind = joinKindOf[id];
+      const isAnd = joinKind ? joins?.[joinKind] === "and" : false;
       return <section key={id} className="quick-section"
         onMouseLeave={id === "categories" ? () => setSuppressedCatAction(false) : undefined}
         onDragOver={e => { if (dragged && dragged !== id) e.preventDefault(); }}
@@ -141,6 +151,17 @@ export default function QuickSidebar({ facets, pending, rules, unit, scope, view
           {managing ? <span className="quick-grip" draggable role="button" tabIndex={0} aria-label={"调整分组顺序 " + headings[id]} title="拖动调整分组"
             onDragStart={e => { e.dataTransfer.setData("text/plain", id); setDragged(id); }} onDragEnd={() => setDragged(undefined)} /> : null}
           <button type="button" className="quick-heading-btn" aria-expanded={expanded} onClick={() => toggleFold(id)}>{headings[id]}</button>
+          {joinKind && onToggleJoin ? (
+            <button
+              type="button"
+              className={"quick-ghost-action quick-join-toggle" + (isAnd ? " is-and" : "")}
+              aria-pressed={isAnd}
+              title={isAnd ? "当前多选关系：且（同时满足），点击切换为「或」" : "当前多选关系：或（满足任一），点击切换为「且」"}
+              onClick={() => onToggleJoin(joinKind)}
+            >
+              {isAnd ? "且" : "或"}
+            </button>
+          ) : null}
           {id === "categories" && onManageCats ? (
             <button
               type="button"
