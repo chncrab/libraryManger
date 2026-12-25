@@ -2,16 +2,16 @@
   "schemaVersion": 1,
   "clients": {
     "stable": {
-      "version": "0.3.20",
+      "version": "0.4.0",
       "installer": {
-        "url": "https://github.com/chncrab/libraryManger/releases/download/v0.3.20/booklib-0.3.20-windows-x64-setup.exe",
-        "sha256": "03a20d42812b4d8e5f6d796a8c53274092a9bdec37d2136ad8b78b361a089e5c",
-        "size": 99273195
+        "url": "https://github.com/chncrab/libraryManger/releases/download/v0.4.0/booklib-0.4.0-windows-x64-setup.exe",
+        "sha256": "bf7f09bb8d0ca506660b25d25055f88c336fcdbfcd4d80c07f1913027be26775",
+        "size": 99282070
       },
       "portable": {
-        "url": "https://github.com/chncrab/libraryManger/releases/download/v0.3.20/booklib-0.3.20-windows-x64.zip",
-        "sha256": "efcf1818f327ea3ddd6493445fc3b5dbee2231b9d6624aaa0d8ac7ba82d328c7",
-        "size": 131374302
+        "url": "https://github.com/chncrab/libraryManger/releases/download/v0.4.0/booklib-0.4.0-windows-x64.zip",
+        "sha256": "d4b6f7465a0a1f74af0427114dea01497e3759ac71b91be276d27fc55a5eed8e",
+        "size": 131383628
       }
     },
     "development": {
@@ -28,5 +28,5 @@
       }
     }
   },
-  "latestServer": "0.3.20"
+  "latestServer": "0.4.0"
 }
