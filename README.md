@@ -1,67 +1,69 @@
-# 藏书库
+# 藏书库（Booklib）
 
-## 简要介绍
+一款面向个人与家庭收藏的 **Windows 桌面藏书管理软件**（可选配 **Docker NAS 多账号服务端**），用于整理小说、漫画及其系列、藏本版本、阅读记录、摘录笔记与 Markdown 书评。
 
-藏书库是一款面向个人收藏的 Windows 桌面应用，用于管理小说、漫画及其系列，整理书评与阅读记录。应用采用 Electron、React、TypeScript 和 SQLite。书目数据库、封面图片和 Markdown 书评统一保存在本地书库目录中。
+数据完全以开放格式保存在你的目录中（SQLite 数据库、本地封面图与纯文本 Markdown），不绑定云端，整目录复制即可完成备份与迁移。
 
-## 功能
+> 最新版本与下载地址：[GitHub Releases](https://github.com/chncrab/libraryManger/releases/latest) · [更新日志](CHANGELOG.md) · [服务端开发细节](server/README.md)
 
-- **书目与系列管理。** 记录作者、原作名、系列卷次、出版信息及实体书与电子书的收藏状态。支持分类、自定义字段和表格编辑。
-- **自定义书架与检索。** 同一书库可按单册或系列组织书架与表格。支持全文检索、多条件筛选、多字段排序，以及将常用筛选条件保存为视图。
-- **Markdown 书评管理。** 支持单册书评和系列总评，可按书名与正文检索。书评正文以本地 Markdown 文件为准，应用会同步识别外部编辑。
-- **阅读记录与统计。** 记录阅读起止日期和评分，通过横向或纵向时间线、月历和年历回顾阅读历史，查看按日期汇总的阅读统计。
-- **封面维护与书库备份。** 支持封面搜索、批量补全和手动替换，可备份书目数据库及书评文件，也可复制完整书库用于迁移。
-- **NAS 共享书库。** Docker 服务端提供共享书目、封面和书评，各账号分别保存自己的阅读记录。管理员通过浏览器设置书库和管理账号。
+---
 
-## 部署
+## 核心功能
 
-### Windows 客户端
+- **书目、系列与多藏本管理**：完整记录小说/漫画、作者与作者原名、系列卷次、初版信息及多藏本版本（分册 ISBN、豆瓣 Subject、独立封面）；支持实体、电子书、私印、预定中、购物车、发货等拥有状态，以及自定义字段、表格批量粘贴编辑与自定义筛选视图。
+- **个人首页、阅读记录与统计**：可自定义排序与显隐的阅读首页（手边在读、本月阅读、最近想读、最近入藏、那年今日）；支持重读的横/纵向时间线、月历/年历与年度回顾；按年/月/自定义及多维度筛选的阅读统计与明细抽屉。
+- **笔记与 Markdown 书评工作台**：统一管理单册/系列书评与个人摘录笔记。书评以本地 `.md` 文件为准并双向同步外部编辑；私人笔记按账号隔离，支持与书评双向跳转及 Markdown 导出。
+- **作者独立页与作品归档**：自动汇总作者全部作品、四段分类作品表（小说/漫画 × 系列/非系列）、评分分布与关注列表。
+- **AI 书目补全与封面维护**：接入 OpenAI 兼容接口并结合维基百科与豆瓣 ISBN 检索，提供「单本书 / 整个系列」统一 AI 录入工作台；封面支持按豆瓣 Subject/ISBN 直查与批量补全。
+- **个性化外观与跨页设置**：分组式设置中心支持跨页搜索定位；内置多套浅色/深色主题、四档评分配色（烂作 / 良作 / 佳作 / 神作）、占位封面装帧与封面取色氛围，并支持 `.zip` 外置皮肤包扩展。
+- **NAS 共享与账号隔离**：接入 Docker 服务端后，多账号共用书目、封面与书评，同时独立保存各自的阅读进度、评分与私人笔记，并支持本机离线浏览缓存。
 
-在 Windows x64 上运行安装包，或解压 ZIP 发行包后启动 `藏书库.exe`。首次启动时可新建书库或打开已有书库目录。
+---
 
-从源码部署时，在 Windows x64 环境准备 Node.js 22.12 或更高版本及 npm，然后在仓库根目录执行以下命令。
+## 快速使用（零编译）
 
-```powershell
-cd desktop
-npm.cmd install
-npm.cmd start
-```
+### 方式一：本地单机使用（Windows x64）
 
-如需按 Electron 的运行环境重建 `better-sqlite3`，请在 `desktop` 目录中执行 `node node_modules/@electron/rebuild/lib/cli.js --force --which-module better-sqlite3`。
+1. 前往 [GitHub Releases](https://github.com/chncrab/libraryManger/releases/latest) 下载对应文件：
+   - **安装版**：`booklib-<版本>-windows-x64-setup.exe`（标准安装，支持应用内更新）
+   - **绿色便携版**：`booklib-<版本>-windows-x64.zip`（解压后直接运行 `藏书库.exe`）
+2. 首次启动选择「新建书库」或指向已有书库文件夹即可开始使用。
+3. 如需使用 AI 补全，在「设置 → AI 书目补全」填写模型接口地址与模型名即可；在「设置 → 快捷键与关于」可检查更新。
 
-在 `desktop` 目录执行 `npm.cmd run dist` 可生成 Windows x64 安装包和 ZIP 发行包，输出位于 `desktop/release/`。
+### 方式二：部署 NAS 服务端（Docker Compose）
 
-### Docker Compose 部署 NAS 服务端
+适合在 NAS、家庭服务器或 Linux 主机上运行共享书库。镜像原生支持 **`linux/amd64`** 与 **`linux/arm64`** 双架构。
 
-NAS 或测试电脑需要 Docker 的 Linux 容器引擎和 Docker Compose。先下载与设备 CPU 匹配的服务端镜像。Intel 和 AMD 64 位设备选 `amd64`，ARM 64 位设备选 `arm64`。Release 同时提供包含 `compose.yaml` 和 `.env.example` 的部署模板。 [v0.3.7 下载页](https://github.com/chncrab/libraryManger/releases/tag/v0.3.7)
+#### 1. 准备目录与镜像
 
-#### 1. 导入镜像和准备目录
-
-在部署目录中执行。ARM64 将文件名末尾的 `amd64` 改为 `arm64`。
+在部署目录创建数据与配置目录（如迁移已有本地书库，启动前先将原 `library.db`、`covers/`、`reviews/` 放入 `library/`）：
 
 ```sh
-docker load -i booklib-server-0.3.7-linux-amd64.tar.gz
 mkdir -p library config
 ```
 
 | 宿主机目录 | 容器路径 | 保存内容 |
 | --- | --- | --- |
-| `./library` | `/data` | 数据库、个人阅读记录、封面和 Markdown 书评 |
-| `./config` | `/config` | 初始设置、账号、权限、头像、皮肤和外观偏好 |
+| `./library` | `/data` | 书目数据库、各账号阅读记录与笔记、封面、Markdown 书评与自动快照 |
+| `./config` | `/config` | 初始配置、账号与权限、头像、共享皮肤包 |
 
-两个目录都需要允许容器内的 `node` 用户（UID/GID 1000）读写。可用 NAS 的权限管理功能授权。已有书库可在首次启动前将 `library.db`、`covers/` 和 `reviews/` 放到书库目录。
+- **在线拉取（推荐）**：直接从 Docker Hub 拉取多架构镜像 `chncrab/booklibrary-server:latest`（或指定版本号如 `:0.4.0`、开发版 `:dev`）。
+- **离线导入**：在 Release 下载与设备架构匹配的 `booklib-server-<版本>-linux-amd64.tar.gz`（ARM64 选 `arm64`），执行：
+  ```sh
+  docker load -i booklib-server-<版本>-linux-amd64.tar.gz
+  ```
 
-#### 2. 配置 Compose
+#### 2. 配置 `compose.yaml` 与 `.env`
 
-解压 Release 的模板并将 `.env.example` 复制为 `.env`，或在部署目录中创建下面两个文件。
+可直接解压 Release 中的 `booklib-server-<版本>-compose.zip` 并将 `.env.example` 复制为 `.env`，或手动创建以下两个文件：
 
 `compose.yaml`
 
 ```yaml
 services:
   booklib:
-    image: ${BOOKLIB_IMAGE:-booklib-server:0.3.7-amd64}
-    pull_policy: never
+    image: ${BOOKLIB_IMAGE:-chncrab/booklibrary-server:latest}
+    user: "${PUID:-1000}:${PGID:-1000}"
     environment:
       BOOKLIB_DEMO: "${BOOKLIB_DEMO:-0}"
       BOOKLIB_SETUP_CODE: "${BOOKLIB_SETUP_CODE:-}"
@@ -83,31 +85,97 @@ services:
 `.env`
 
 ```dotenv
-BOOKLIB_IMAGE=booklib-server:0.3.7-amd64
+BOOKLIB_IMAGE=chncrab/booklibrary-server:latest
+PUID=1000
+PGID=1000
 BOOKLIB_BIND=127.0.0.1
 BOOKLIB_HOST_PORT=18080
 BOOKLIB_LIBRARY_DIR=./library
 BOOKLIB_CONFIG_DIR=./config
-BOOKLIB_SETUP_CODE=
+BOOKLIB_SETUP_CODE=请替换为至少12位随机设置码
 BOOKLIB_DEMO=0
 BOOKLIB_TZ=Asia/Shanghai
 ```
 
-- ARM64 将 `BOOKLIB_IMAGE` 改为 `booklib-server:0.3.7-arm64`。两个目录也可填写 NAS 上的绝对路径。
-- 全新部署需将自己生成的随机设置码填入 `BOOKLIB_SETUP_CODE`，长度至少 12 个字符。首次设置向导会要求输入该码，并让你创建管理员密码。
-- 默认只能从 Docker 宿主机访问，地址为 `http://127.0.0.1:18080/`。如果要从局域网电脑打开网页，将 `BOOKLIB_BIND` 改成 NAS 的局域网 IP，例如 `192.168.1.20`，并访问 `http://192.168.1.20:18080/`。
+> **配置要点**：
+> - `PUID` / `PGID` 设为对 `library`、`config` 目录有读写权限的宿主机用户 ID。
+> - 全新部署必须填写至少 12 个字符的随机 `BOOKLIB_SETUP_CODE`，用于首次打开网页向导时验证身份。
+> - 默认仅绑定 `127.0.0.1`（适合配合本机反代）；若需局域网直连，将 `BOOKLIB_BIND` 改为 NAS 内网 IP（如 `192.168.1.20`）。
 
-#### 3. 启动并完成首次设置
+#### 3. 启动、初始化与客户端连接
 
 ```sh
 docker compose up -d --wait
 docker compose ps
 ```
 
-容器显示 `healthy` 后，打开浏览器完成管理员账号、昵称、密码和书库展示设置。之后可在网页后台添加读者和分配权限。Windows 客户端通过「更多 → 连接账号」填写同一个服务地址。正式客户端使用可信的 HTTPS，可由 NAS 反向代理提供，并保留原始 `Host`。局域网 HTTP 可用于浏览器测试。Windows 源码开发环境也可用 `BOOKLIB_NAS_DEV_HTTP=1` 测试内网 HTTP 连接。
+1. 容器显示 `healthy` 后，浏览器访问 `http://<绑定地址>:18080/`，按向导输入 `BOOKLIB_SETUP_CODE` 并创建管理员账号。
+2. 初始化完成后，可在网页后台创建其他读者账号并分别授予阅读、新增、维护或管理权限。
+3. 在 Windows 客户端点击顶栏右上角同步/账号入口连接服务端：
+   - 正式版客户端要求通过可信 **HTTPS** 地址连接（建议由 NAS 反向代理提供，并保留原始 `Host` 头）。
+   - 升级服务端时，更新 `.env` 中的 `BOOKLIB_IMAGE` 后执行 `docker compose pull && docker compose up -d --wait` 即可（迁移设备时请成对备份 `library` 与 `config`）。
 
-从 v0.3.6 升级时，先备份数据，继续挂载原书库并新增配置目录，再用原管理员密码完成升级向导。更新镜像时，导入新镜像、修改 `BOOKLIB_IMAGE`，再运行 `docker compose up -d --wait`。迁移 NAS 时成对备份和恢复两个目录。 [服务端开发与部署细节](server/README.md)
+---
 
-## 许可证
+## 从源码部署与本地开发
 
-本项目采用 GNU General Public License v3.0（GPL-3.0-only）。许可证全文见 [LICENSE](LICENSE)。
+### 环境要求
+
+- **客户端**：Windows x64 + Node.js `>= 22.12` + npm
+- **服务端（可选）**：Docker Desktop（Linux 容器引擎）或 Linux Docker + Compose
+
+### 本地运行与打包客户端
+
+```powershell
+cd desktop
+npm.cmd install
+npm.cmd start      # 编译并启动桌面端
+# npm.cmd run dev  # 前端热重载开发模式
+```
+
+- 如需按当前 Electron ABI 重建原生 `better-sqlite3`：
+  ```powershell
+  node node_modules/@electron/rebuild/lib/cli.js --force --which-module better-sqlite3
+  ```
+- 打包 Windows 安装包与便携绿色版（输出至 `desktop/release/`）：
+  ```powershell
+  npm.cmd run dist
+  ```
+
+### 本机启动 Docker 服务端联调
+
+在仓库根目录执行：
+
+```powershell
+# 重建并启动本机服务端容器（默认端口 18080）
+node server/scripts/deploy-local.mjs
+Invoke-RestMethod http://127.0.0.1:18080/healthz
+
+# 允许桌面端在开发模式下连接本地/内网 HTTP 服务端
+$env:BOOKLIB_NAS_DEV_HTTP = '1'
+Set-Location desktop
+npm.cmd start
+```
+
+更多服务端环境变量、HTTP 接口说明与端到端测试方式请查阅 [server/README.md](server/README.md)。
+
+---
+
+## 数据结构与目录说明
+
+本地书库与服务端 `/data` 使用完全一致的目录结构，支持直接互迁：
+
+```text
+我的书库/
+├── library.db    # 书目、系列、作者、藏本、分类、自定义字段、阅读历史与笔记索引（SQLite）
+├── covers/       # 书目与藏本封面、作者头像及图片字段附件
+├── reviews/      # 单册与系列 Markdown 书评（与外部编辑器双向同步）
+└── backups/      # 启动自动备份与手动备份快照（含库与书评完整留底）
+```
+
+---
+
+## 技术栈与许可证
+
+- **技术栈**：Electron · React · TypeScript · Vite · SQLite（`better-sqlite3`）· Node.js · Docker
+- **开源许可**：本项目采用 **GNU General Public License v3.0（GPL-3.0-only）**，详见 [LICENSE](LICENSE)。
