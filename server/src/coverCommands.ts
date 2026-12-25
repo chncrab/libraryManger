@@ -1,13 +1,12 @@
 import type { DB } from "../../desktop/electron/db";
 import type { LibraryPaths } from "../../desktop/electron/services/libraryService";
 import {
-  applyCandidate, batchFetchBookCovers, BlockedError, booksForCoverBatch, dequeue, detailOf, fetchEditionCover, GAP_MS,
+  applyCandidate, BlockedError, dequeue, detailOf, fetchEditionCover,
   listQueue, search, type Http
 } from "../../desktop/electron/services/coverFetch";
-import type { CoverBatchState, CoverCandidate } from "../../desktop/shared/types";
+import { createCoverBatchRunner, createPacedHttp } from "../../desktop/electron/services/coverBatchRunner";
+import type { CoverCandidate } from "../../desktop/shared/types";
 import { imageMime } from "./assets";
-
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function douban(url: string, headers: Record<string, string>, max: number) {
   for (let redirect = 0; redirect < 4; redirect++) {
@@ -52,61 +51,28 @@ function message(error: unknown): string {
 }
 
 export function coverCommands(D: () => DB, paths: LibraryPaths, notify: (channel: string, ...args: unknown[]) => void) {
-  let state: CoverBatchState = { running: false, total: 0, done: 0, applied: 0, queued: 0, failed: 0, current: "", stopReason: "" };
-  let stop = false;
-  let lastHit = 0;
-  const emit = () => notify("covers:batchProgress", { ...state });
-
-  async function pace() {
-    const at = Math.max(Date.now(), lastHit + GAP_MS);
-    lastHit = at;
-    if (at > Date.now()) await sleep(at - Date.now());
-  }
-  const http: Http = {
+  const http = createPacedHttp({
     async text(url, headers = {}) {
-      await pace();
       const response = await douban(url, headers, 2 * 1024 * 1024);
       return { status: response.status, url: response.url, text: response.bytes.toString("utf8") };
     },
     async bytes(url, headers = {}) {
-      await pace();
       return douban(url, headers, 12 * 1024 * 1024);
     }
-  };
+  });
   async function apply(bookId: string, hit: CoverCandidate, backfill: boolean, editionId?: string) {
     try {
       return await applyCandidate(D(), http, bookId, hit, { coversDir: paths.coverDir, backfill: !!backfill, editionId: editionId || undefined });
     } catch (error) { return { ok: false, msg: message(error) }; }
   }
-  async function batch(backfill: boolean) {
-    const db = D();
-    const books = booksForCoverBatch(db);
-    stop = false;
-    state = { running: true, total: books.length, done: 0, applied: 0, queued: 0, failed: 0, current: "", stopReason: "" };
-    emit();
-    try {
-      for (const book of books) {
-        if (stop || db !== D()) { state.stopReason = "手动停了"; break; }
-        state.current = book.title;
-        emit();
-        try {
-          const res = await batchFetchBookCovers(db, http, book, { coversDir: paths.coverDir, backfill });
-          if (db !== D()) break;
-          if (res.outcome === "applied") state.applied++;
-          else if (res.outcome === "queued") state.queued++;
-          else if (res.outcome === "failed") { state.failed++; state.queued++; }
-        } catch (error) {
-          state.failed++;
-          if (error instanceof BlockedError) { state.stopReason = message(error) + "，剩下的没动"; state.done++; break; }
-        }
-        state.done++;
-        emit();
-      }
-    } finally {
-      state = { ...state, running: false, current: "", stopReason: state.stopReason || (books.length ? "跑完了" : "没有缺封面的书") };
-      emit();
-    }
-  }
+  const batch = createCoverBatchRunner({
+    getDb: D,
+    getCoverDir: () => paths.coverDir,
+    getHttp: () => http,
+    formatBlocked: message,
+    formatError: message,
+    onProgress: (state) => notify("covers:batchProgress", state)
+  });
 
   return {
     "covers:search": async (q: string) => {
@@ -140,11 +106,8 @@ export function coverCommands(D: () => DB, paths: LibraryPaths, notify: (channel
       return result;
     },
     "covers:queueSkip": (bookId: string) => { dequeue(D(), bookId); return { ok: true }; },
-    "covers:batchStart": (backfill: boolean) => {
-      if (!state.running) void batch(!!backfill).catch((error) => { state = { ...state, running: false, stopReason: message(error) }; emit(); });
-      return { ...state };
-    },
-    "covers:batchStop": () => { stop = true; return { ...state }; },
-    "covers:batchState": () => ({ ...state })
+    "covers:batchStart": (backfill: boolean) => batch.start(!!backfill),
+    "covers:batchStop": () => batch.stop(),
+    "covers:batchState": () => batch.getState()
   };
 }

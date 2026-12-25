@@ -5,7 +5,7 @@ import { categoryTagStyle } from "./CategoryTagDialog";
 import { stateColor, stateTagStyle } from "./stateColors";
 import { coverUrl } from "../api";
 import { setNasDraftDirty } from "../nas/drafts";
-import { localReadingDay } from "../../shared/readingFeatures";
+import { formatScore, localReadingDay } from "../../shared/readingFeatures";
 import { normalizeOwnershipStates } from "../../shared/ownershipStates";
 
 /**
@@ -78,8 +78,7 @@ export function draftValuesOf(field: FieldDef, draft: BookPatch): string[] {
 }
 
 function ratingText(value: string): string {
-  const n = Number(value);
-  return value.trim() !== "" && Number.isFinite(n) ? n.toFixed(1) : value;
+  return value.trim() !== "" ? formatScore(Number(value), value) : value;
 }
 
 /** 表格与详情里显示的那一行字 */

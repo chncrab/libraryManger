@@ -2,11 +2,17 @@ import fs from "node:fs";
 import path from "node:path";
 import type { DB } from "../db";
 import type { ReviewIoSummary, ReviewRow } from "../../shared/types";
+import { splitLabel } from "./reviewFileFormat";
 import { listReviews, reviewFileName, sanitizeFile } from "./reviewService";
 import { seriesAuthor, seriesLabel, seriesTitle } from "./seriesService";
 import { getSetting, setSetting } from "./settingsService";
 
+export { splitLabel };
+
 /**
+ * @deprecated 旧版 DB-first 书评同步通道，仅保留供历史脚本（test-extra / test-edit / make-library / ui-shots）兼容。
+ * 生产代码请使用 reviewFileFormat / reviewFileEdits / reviewFileTools / reviewFiles。
+ *
  * 书评与磁盘上 md 文件的双向通道。
  * 命名沿用 demo 的规矩：单本「作者-《书名》书评.md」，系列「作者-《系列名》系列.md」，
  * 未匹配的用原始文件名。同名不同篇一律加序号，绝不互相覆盖。
@@ -317,19 +323,7 @@ export function splitFront(raw: string): { fields: Record<string, string>; body:
   return { fields, body: s.slice(m[0].length).replace(/^\r?\n/, ""), hasFront: true };
 }
 
-/**
- * 首部里「书籍」「系列」两行的写法是「作者-《书名》」，作者可以省。
- * 拆开之后交给 findBook 走现有那套同名收窄，与文件名那条路同一个口径。
- */
-export function splitLabel(v: string): { author: string; title: string } {
-  const s = String(v || "").trim();
-  const m = s.match(/《([^》]+)》/);
-  if (m) {
-    const head = s.slice(0, m.index).replace(/[-_\s]+$/, "").trim();
-    return { author: head, title: m[1].trim() };
-  }
-  return { author: "", title: s.replace(/^[《〈【\s]+|[》〉】\s]+$/g, "").trim() };
-}
+/** 拆开旧合写标签的函数已迁至 reviewFileFormat.ts 并从本文件重新导出 */
 
 /** 系列名归一：去书名号、去尾部「系列/シリーズ」、去空白，好让标签与库里的名字对得上 */
 function normSeries(s: string): string {

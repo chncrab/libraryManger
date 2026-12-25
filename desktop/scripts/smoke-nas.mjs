@@ -1159,7 +1159,7 @@ async function run() {
   for (const hidden of ["切换书库", "目录与路径"]) assert.equal(await has("#nas-account-panel", hidden), false);
   assert.equal(await has("#nas-account-panel", "自动同步"), false);
   await click("设置…", "#nas-account-panel");
-  await click("备份与迁移", ".settings-dlg");
+  await click("备份与同步", ".settings-dlg");
   for (const label of ["自动同步", "本地同步到 NAS", "NAS 同步到本地"]) {
     await until("Missing sync option " + label, () => has(".settings-dlg", label));
   }

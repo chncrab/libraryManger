@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
+import Confirm from "./components/Confirm";
 import NasWorkspace from "./nas/NasWorkspace";
 import type { NasConnection, NasStatus } from "../shared/nas";
 import { hasNasDrafts } from "./nas/drafts";
@@ -19,6 +20,7 @@ function AppMode(props: MountOptions) {
   const [ready, setReady] = useState(false);
   const [switching, setSwitching] = useState(false);
   const [notice, setNotice] = useState(props.startupNasError);
+  const [switchConfirm, setSwitchConfirm] = useState<((ok: boolean) => void) | null>(null);
   useEffect(() => {
     let active = true;
     let sessionChanged = false;
@@ -55,11 +57,29 @@ function AppMode(props: MountOptions) {
   const workspace = connecting ? <NasWorkspace notice={notice}
       switchingAccount={!!nas}
       onBack={async () => { if (nas) setConnecting(false); else await backToLocal(); }}
-      beforeLogin={(address, username) => !nas || !hasNasDrafts() || (nas.address === address && nas.username === username) ||
-        window.confirm("切换到其他账号会清除当前窗口未保存的草稿。确定继续？")}
+      beforeLogin={(address, username) => {
+        if (!nas || !hasNasDrafts() || (nas.address === address && nas.username === username)) return true;
+        return new Promise<boolean>((resolve) => setSwitchConfirm(() => resolve));
+      }}
       onConnect={(connection) => { setNas(connection); setStatus("connected"); setNotice(""); setConnecting(false); }} /> : null;
-  if (connecting && !nas) return workspace;
-  return <>{workspace}<div style={{ display: connecting ? "none" : "contents" }}>
+  const confirmDialog = switchConfirm ? (
+    <Confirm
+      text="切换到其他账号会清除当前窗口未保存的草稿。确定继续？"
+      okText="切换账号"
+      onOk={() => {
+        const resolve = switchConfirm;
+        setSwitchConfirm(null);
+        resolve(true);
+      }}
+      onCancel={() => {
+        const resolve = switchConfirm;
+        setSwitchConfirm(null);
+        resolve(false);
+      }}
+    />
+  ) : null;
+  if (connecting && !nas) return <>{workspace}{confirmDialog}</>;
+  return <>{workspace}{confirmDialog}<div style={{ display: connecting ? "none" : "contents" }}>
     <App key={nas ? nas.address + "\n" + (nas.id || nas.username) : "local"} {...props} nas={!!nas} nasNotice={nas?.notice}
     nasAccount={nas} nasStatus={status}
     onConnectNas={() => setConnecting(true)}

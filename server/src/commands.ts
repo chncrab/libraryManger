@@ -10,7 +10,15 @@ import { IsbnValidationError } from "../../desktop/electron/services/isbnStorage
 import { autoBackupWithReviews } from "../../desktop/electron/services/reviewBackup";
 import type { BookPatch, BookRow } from "../../desktop/shared/types";
 import type { NasGrants } from "../../desktop/shared/nas";
-import { NAS_READ_COMMANDS, type NasEvent } from "../../desktop/shared/nasCommands";
+import {
+  checkCommandAccess,
+  NAS_DB_WRITE_COMMANDS,
+  NAS_EVENT_NAMES,
+  NAS_PERSONAL_READ_COMMANDS,
+  NAS_PERSONAL_WRITE_COMMANDS,
+  NAS_READ_COMMANDS,
+  type NasEvent
+} from "../../desktop/shared/nasCommands";
 import type { NewBookInput, NewBookResult, SeriesVolume } from "../../desktop/shared/bookCreation";
 import { libraryFiles, serverBackupConfig } from "./files";
 import { coverCommands } from "./coverCommands";
@@ -20,13 +28,7 @@ import { checkReading, initReading, openReadingView, readingFields, updateReadin
 const OUTBOX_LIMIT = 512;
 const HISTORY_TTL = 24 * 60 * 60 * 1000;
 const OWN_EVENTS = new Set(["reviews:saveState"]);
-const EVENTS = new Set(["library:reviews-changed", "reviews:saveState", "cats:changed", "backup:changed", "covers:batchProgress"]);
-const DB_WRITES = /^(books:(setRead|setRating|create|createDraft|update)|cats:(saveDraft|create|color|rename|parent|remove|move)|fields:(create|update|type|remove|restore|move|addOption|renameOption|removeOption)|settings:set|views:save|backup:setConfig|read:(applyEntries|startEntry|saveEntry|saveWish|deleteReread)|notes:(save|delete|setLinks|reassignReading)|authors:(saveWish|changeWish|savePick)|series:saveReadingOrder)$/;
-const PERSONAL_READS = /^(books:(list|get|facets|fieldSuggestions)|series:(list|books|avg|review)|reviews:(list|read|search)|read:\w+|notes:(list|get|byReview|forBook|forReading)|authors:(works|list|profile))$/;
-const PERSONAL_WRITES = /^(read:(applyEntries|startEntry|saveEntry|saveWish|deleteReread)|notes:(save|delete|setLinks|reassignReading)|authors:(saveWish|changeWish|savePick|setFavorite))$/;
-const ADD_BOOKS = /^books:(create|createDraft|copy|copyMany)$/;
-const COVER_BACKFILL_ARG: Record<string, number> = { "covers:apply": 2, "covers:queueAccept": 1, "covers:batchStart": 0 };
-const REMOVE_BOOKS = /^books:(delete|restore)$/;
+const EVENTS = NAS_EVENT_NAMES;
 
 type Access = { accountId: string; admin: boolean; grants: NasGrants };
 
@@ -36,27 +38,10 @@ function checkedPatch(value: unknown): BookPatch {
 }
 
 function permitted(access: Access, input: CommandInput): boolean {
-  if (access.admin) return true;
-  const { name, args } = input;
-  if (name === "books:trash" || name === "books:purge" || name === "books:restore") return false;
-  if (name === "books:replay") return true;
-  if (name === "authors:setFavorite") return true;
-  if (/^authors:(updateProfile|setAvatar|clearAvatar|previewMerge|merge)$/.test(name)) return access.grants.metadata;
-  if (name.startsWith("backup:") || name.startsWith("files:") || name.startsWith("settings:") && name !== "settings:get" ||
-      name === "views:save" || name === "reviews:fillFront" || name === "reviews:stripFront") return false;
-  if (NAS_READ_COMMANDS.has(name)) return true;
-  if (PERSONAL_WRITES.test(name)) return access.grants.reading;
-  if (/^(cats|fields):/.test(name)) return false;
-  const backfill = COVER_BACKFILL_ARG[name];
-  if (backfill !== undefined && args[backfill]) return false;
-  if (ADD_BOOKS.test(name)) return access.grants.addBooks;
-  if (REMOVE_BOOKS.test(name)) return access.grants.deleteBooks;
-  if (name === "books:setRead" || name === "books:setRating") return access.grants.reading;
-  if (name === "books:update") {
-    const keys = Object.keys(checkedPatch(args[1]));
-    return keys.every((key) => readingFields.has(key) ? access.grants.reading : access.grants.metadata);
-  }
-  return /^(cats|fields|reviews|covers|series):/.test(name) && access.grants.metadata;
+  return checkCommandAccess(access, input.name, input.args, (patchArg) => {
+    const keys = Object.keys(checkedPatch(patchArg));
+    return keys.every((key) => (readingFields.has(key) ? access.grants.reading : access.grants.metadata));
+  });
 }
 
 type Command = (...args: never[]) => unknown;
@@ -204,7 +189,7 @@ export function createCommandService(initialDb: DB, paths: LibraryPaths, configR
         const input = parseInput(raw);
         if (!Object.hasOwn(commands, input.name)) throw new CommandError(404, "书库操作不可用");
         if (!permitted(access, input)) throw new CommandError(403, "当前账号没有此操作的权限");
-        const source = NAS_READ_COMMANDS.has(input.name) && PERSONAL_READS.test(input.name) ? personal : commands;
+        const source = NAS_READ_COMMANDS.has(input.name) && NAS_PERSONAL_READ_COMMANDS.has(input.name) ? personal : commands;
         const fn = source[input.name as keyof typeof source] as Command;
         const args = input.args;
         if (input.name === "views:save") args.splice(1);
@@ -309,7 +294,7 @@ export function createCommandService(initialDb: DB, paths: LibraryPaths, configR
             key, digest, JSON.stringify(value ?? null), now
           );
           const patch = input.name === "books:update" ? args[1] : input.name === "books:createDraft" ? args[0] : undefined;
-          if (input.name === "books:replay" || input.name === "books:setRead" || input.name === "books:setRating" || PERSONAL_WRITES.test(input.name) ||
+          if (input.name === "books:replay" || input.name === "books:setRead" || input.name === "books:setRating" || NAS_PERSONAL_WRITE_COMMANDS.has(input.name) ||
               (patch && Object.keys(patch).some((field) => readingFields.has(field)))) markReading(access.accountId);
           if (/^(books|cats|fields|covers|series|settings|views):/.test(input.name) &&
               !/^(books:(setRead|setRating)|covers:batchStart)$/.test(input.name) &&
@@ -320,7 +305,7 @@ export function createCommandService(initialDb: DB, paths: LibraryPaths, configR
           return value;
         }
         const job = writeTail.catch(() => undefined).then(async () => {
-          if (DB_WRITES.test(input.name) || /^books:(delete|restore|copy|copyMany|replay|purge)$/.test(input.name)) {
+          if (NAS_DB_WRITE_COMMANDS.has(input.name)) {
             return D().transaction(() => remember(recordActivity(D(), access.accountId, input.name, args, run)))();
           }
           const value = await run();

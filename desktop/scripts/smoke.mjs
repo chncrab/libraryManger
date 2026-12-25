@@ -48,7 +48,13 @@ const clickText = (sel, text) =>
     el.click(); return true;
   })()`);
 
-/* 书库的布局与媒介都成了标签栏里的视图，顶栏 .seg 只剩书评和阅读 */
+/* 书库的布局与媒介都成了标签栏里的视图，顶栏 .seg 为首页/书库/作者/阅读记录 */
+const openWriting = async () => {
+  await clickText(".seg button", "阅读记录");
+  await wait(500);
+  await clickText(".ws-subnav-tab", "笔记与书评");
+  await wait(800);
+};
 const clickTab = async (name) => {
   const ok = await js(`(() => {
     const tab = [...document.querySelectorAll('.viewtabs .vt-tab')]
@@ -221,8 +227,8 @@ const drawerOff = await js("document.querySelector('.drawer').classList.contains
 check("点外侧遮罩收起详情", drawerOff === false);
 
 // 6 书评视图：左栏列表 + 中间正文
-await clickText(".seg button", "书评");
-await wait(1200);
+await openWriting();
+await wait(400);
 const rvItems = await js("document.querySelectorAll('.rvs-list .rvi').length");
 /* 篇数以库里实际为准。样本库会随用户增删书评变化，写死数字一改就红 */
 const libDb = path.join(process.env.BOOKLIB_ROOT || path.join("data", "smoke_lib"), "library.db");
@@ -414,10 +420,12 @@ check("自测分类已清理", cadClean);
 await js("document.querySelector('.cadmin .cad-h .xbtn').click()");
 
 // 15 书评新建
-await clickText(".seg button", "书评");
-await wait(1200);
+await openWriting();
+await wait(400);
 const rvBefore = await js("document.querySelectorAll('.rvs-list .rvi').length");
-await clickText(".rvs-h .mini", "新建");
+await js("document.querySelector('.ws-new-wrap > button')?.click()");
+await wait(250);
+await clickText(".ws-new-menu button", "写书评");
 await wait(900);
 const rvAfterNew = await js("document.querySelectorAll('.rvs-list .rvi').length");
 const draftTag = await js("[...document.querySelectorAll('.rvi-badge')].some(e => e.textContent === '草稿')");
@@ -487,8 +495,7 @@ if (!orphanRight) {
   await wait(3000);
   await clickTab("小说");
   await wait(600);
-  await clickText(".seg button", "书评");
-  await wait(1000);
+  await openWriting();
   orphanRight = await rightClickOrphan();
 }
 await wait(400);
@@ -626,41 +633,35 @@ check(
 await js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
 await wait(300);
 
-// 26 书评栏的动作条：刷新与重命名，右边写着目录里几份 md
-await clickText(".seg button", "书评");
-await wait(1200);
-const actsTxt = await js(`(document.querySelector('.rvs-acts') || {}).textContent || ''`);
-check(
-  "书评栏有刷新与重命名",
-  actsTxt.includes("刷新") && actsTxt.includes("重命名") && /\d+ 个 md/.test(actsTxt),
-  actsTxt
-);
-const oldBar = await js(`document.querySelectorAll('.rvs-dir').length`);
-check("只开文件夹的旧提示条已去掉", oldBar === 0, "还剩 " + oldBar + " 条");
-await js(`[...document.querySelectorAll('.rvs-acts .mini')].find((b) => b.textContent.includes('重命名')).click()`);
-await wait(1600);
-const renToast = await js(`(document.querySelector('.toast') || {}).textContent || ''`);
-check("重命名按下去会给结果", renToast.includes("重命名"), renToast);
-await js(`[...document.querySelectorAll('.rvs-acts .mini')].find((b) => b.textContent.includes('刷新')).click()`);
-await wait(1900);
-const refToast = await js(`(document.querySelector('.toast') || {}).textContent || ''`);
-check("刷新会扫一遍目录并报结果", refToast.includes("刷新"), refToast);
-await js(`[...document.querySelectorAll('.rvs-h .mini')].find((b) => b.textContent.includes('更多')).click()`);
+// 26 笔记与书评工作台菜单：刷新、重命名与打开书评文件夹
+await openWriting();
+await wait(400);
+await js(`[...document.querySelectorAll('.ws-top-actions .mini')].find((b) => b.textContent.trim() === '⋯')?.click()`);
 await wait(400);
 const rvMenu = await js(`[...document.querySelectorAll('.ctx-i')].map((e) => e.textContent).join('|')`);
 check(
-  "书评菜单保留打开文件夹，重复的同步项已收进刷新",
-  rvMenu.includes("打开书评文件夹") && !rvMenu.includes("立即与文件夹同步"),
+  "笔记与书评更多菜单包含刷新、重命名与打开书评文件夹",
+  rvMenu.includes("打开书评文件夹") && rvMenu.includes("刷新目录") && rvMenu.includes("规范重命名") && !rvMenu.includes("立即与文件夹同步"),
   rvMenu
 );
-await js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+await js(`[...document.querySelectorAll('.ctx-i')].find((b) => b.textContent.includes('规范重命名'))?.click()`);
+await wait(1600);
+const renToast = await js(`(document.querySelector('.toast') || {}).textContent || ''`);
+check("重命名按下去会给结果", renToast.includes("重命名"), renToast);
+await js(`[...document.querySelectorAll('.ws-top-actions .mini')].find((b) => b.textContent.trim() === '⋯')?.click()`);
 await wait(300);
+await js(`[...document.querySelectorAll('.ctx-i')].find((b) => b.textContent.includes('刷新目录'))?.click()`);
+await wait(1900);
+const refToast = await js(`(document.querySelector('.toast') || {}).textContent || ''`);
+check("刷新会扫一遍目录并报结果", refToast.includes("刷新"), refToast);
 
 // 27 空的 md 也要收进来：目录里有这份文件，界面上就得有这一条
 const emptyDir = path.join(rootNow, "reviews");
 const emptyFile = path.join(emptyDir, "空占位-冒烟.md");
 fs.writeFileSync(emptyFile, "", "utf8");
-await js(`[...document.querySelectorAll('.rvs-acts .mini')].find((b) => b.textContent.includes('刷新')).click()`);
+await js(`[...document.querySelectorAll('.ws-top-actions .mini')].find((b) => b.textContent.trim() === '⋯')?.click()`);
+await wait(300);
+await js(`[...document.querySelectorAll('.ctx-i')].find((b) => b.textContent.includes('刷新目录'))?.click()`);
 await wait(2400);
 const seenEmpty = await js(
   `[...document.querySelectorAll('.rvs-list .rvi')].some((e) => (e.textContent || '').includes('空占位'))`

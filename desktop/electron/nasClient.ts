@@ -7,7 +7,7 @@ import type { ServerVersionStatus } from "../shared/updates";
 import type { NasActivity, NasAppearance, NasConnection, NasProfile, NasProfilePatch, NasResult, NasStatus, NasSyncDirection, NasSyncResult } from "../shared/nas";
 import { hasNasLocalCopy, lastReadingSync, type SyncOutcome } from "./nasSync";
 import { SyncError } from "./services/syncSnapshot";
-import { NAS_READ_COMMANDS, type NasEvent } from "../shared/nasCommands";
+import { NAS_CACHEABLE_COMMANDS, NAS_EVENT_NAMES, NAS_READ_COMMANDS, type NasEvent } from "../shared/nasCommands";
 import { disableNasResume, nasLoginPassword, readNasLogin, rememberNasLogin, rememberNasNickname, savedNasAccounts } from "./nasCredentials";
 import { makePollSchedule, nasPollInterval } from "./pollSchedule";
 import { retryOperation } from "./retryOperation";
@@ -62,14 +62,8 @@ let connecting: AbortController | undefined;
 let selected = false;
 let restoring: Promise<string> | undefined;
 let rendererUnsaved = false;
-const EVENT_NAMES = new Set(["library:reviews-changed", "reviews:saveState", "cats:changed", "backup:changed", "covers:batchProgress"]);
-const CACHEABLE_COMMANDS = new Set([
-  "books:list", "books:get", "books:facets", "books:countries", "series:avg", "series:list", "series:books", "series:review",
-  "reviews:list", "reviews:read", "reviews:search", "reviews:fileName", "reviews:dirInfo", "read:timeline", "read:stats",
-  "series:readingOrder", "read:history", "read:recommendations", "read:annual", "read:home", "read:analytics", "read:analyticsDetails", "authors:works",
-  "notes:list", "notes:get", "notes:byReview", "notes:forBook", "notes:forReading",
-  "data:info", "cats:tree", "fields:list", "views:list", "covers:thumb", "covers:detail", "covers:queue", "covers:batchState"
-]);
+const EVENT_NAMES = NAS_EVENT_NAMES;
+const CACHEABLE_COMMANDS = NAS_CACHEABLE_COMMANDS;
 
 export const nasSelected = () => selected;
 export const nasConnection = () => session?.details || null;

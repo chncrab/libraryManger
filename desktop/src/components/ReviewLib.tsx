@@ -272,12 +272,20 @@ export default function ReviewLib({
     }
   }, []);
 
-  const selectKey = (k: string | null) => {
-    if (nas && k !== activeKeyRef.current && reviewDirty &&
-        !window.confirm("这篇书评有未保存的修改。确定切换书评并离开草稿？")) return;
+  const [switchAsk, setSwitchAsk] = useState<string | null | undefined>(undefined);
+
+  const commitSelectKey = (k: string | null) => {
     if (k === selKey || explicitRef.current) return;
     void flushNow();
     setSelKey(k);
+  };
+
+  const selectKey = (k: string | null) => {
+    if (nas && k !== activeKeyRef.current && reviewDirty) {
+      setSwitchAsk(k);
+      return;
+    }
+    commitSelectKey(k);
   };
 
   const loadRow = useCallback(async (row: ReviewRow, key: string, external: boolean) => {
@@ -1417,6 +1425,19 @@ export default function ReviewLib({
             void afterSavingEdits(doStripFront);
           }}
           onCancel={() => setStripAsk(false)}
+        />
+      ) : null}
+
+      {switchAsk !== undefined ? (
+        <Confirm
+          text="这篇书评有未保存的修改。确定切换书评并离开草稿？"
+          okText="切换并离开"
+          onOk={() => {
+            const target = switchAsk;
+            setSwitchAsk(undefined);
+            commitSelectKey(target);
+          }}
+          onCancel={() => setSwitchAsk(undefined)}
         />
       ) : null}
 

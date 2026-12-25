@@ -3,6 +3,7 @@ import * as fsp from "node:fs/promises";
 import * as path from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import type { DB } from "../db";
+import { isPathInside } from "./reviewFileFormat";
 
 const MARKER = ".complete";
 const MARKER_BODY = JSON.stringify({ version: 1, complete: true }) + "\n";
@@ -38,11 +39,6 @@ async function lstatAsync(p: string): Promise<fs.Stats | null> {
     if (errCode(e) === "ENOENT") return null;
     throw e;
   }
-}
-
-function isInside(child: string, parent: string): boolean {
-  const rel = path.relative(path.resolve(parent), path.resolve(child));
-  return rel === "" || (rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel));
 }
 
 function assertRealDirSync(p: string): void {
@@ -316,7 +312,7 @@ export function restoreReviewLibrary(dbFileFromBackup: string, dbFile: string, r
   const targetReviews = path.resolve(reviewDir);
 
   if (source === targetDb) throw new Error("refusing to restore from the active database");
-  if (isInside(source, targetReviews)) throw new Error("refusing to restore from the reviews directory");
+  if (isPathInside(targetReviews, source)) throw new Error("refusing to restore from the reviews directory");
 
   const sourceStat = fs.lstatSync(source);
   if (sourceStat.isSymbolicLink() || !sourceStat.isFile()) throw new Error(`invalid backup db: ${source}`);

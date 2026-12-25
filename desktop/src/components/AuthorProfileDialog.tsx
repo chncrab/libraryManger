@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import type { AuthorDetails, AuthorMergePreview, AuthorPatch, AuthorProfile, AuthorSuggestion } from "../../shared/authors";
 import api from "../api";
+import ModalDialog from "./ModalDialog";
 
 function portraitData(file: File) {
   return new Promise<string>((resolve, reject) => {
@@ -24,7 +25,6 @@ export default function AuthorProfileDialog({ author, mode, onClose, onChanged, 
   author: AuthorProfile; mode: "profile" | "merge" | "ai"; onClose: () => void;
   onChanged: () => void; onMerged: (id: number) => void;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const [patch, setPatch] = useState<AuthorPatch>({
     name: author.name, originalName: author.originalName, country: author.country,
     aliases: author.aliases, bio: author.bio
@@ -38,7 +38,6 @@ export default function AuthorProfileDialog({ author, mode, onClose, onChanged, 
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   useEffect(() => {
-    dialog.current?.showModal();
     if (mode !== "merge") return;
     let live = true;
     api.listAuthors().then((list) => { if (live) setPeople(list.filter((person) => person.id !== author.id)); },
@@ -55,10 +54,7 @@ export default function AuthorProfileDialog({ author, mode, onClose, onChanged, 
     finally { setBusy(false); }
   }
 
-  return <dialog ref={dialog} className="author-profile-dialog" onCancel={(event) => {
-    event.preventDefault();
-    if (!busy) onClose();
-  }}>
+  return <ModalDialog className="author-profile-dialog" dismissible={!busy} onClose={onClose}>
     <header><h2>{mode === "profile" ? "编辑作者资料" : mode === "merge" ? "合并别名" : "AI 补全作者资料"}</h2></header>
     {mode === "profile" && <form onSubmit={(event) => {
       event.preventDefault();
@@ -140,5 +136,5 @@ export default function AuthorProfileDialog({ author, mode, onClose, onChanged, 
           })}>{busy ? "正在查询…" : "查询作者资料"}</button>}
       </footer>
     </>}
-  </dialog>;
+  </ModalDialog>;
 }

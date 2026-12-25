@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import api, { coverUrl } from "../api";
-import { localReadingDay } from "../../shared/readingFeatures";
+import { formatScore, localReadingDay } from "../../shared/readingFeatures";
+import ModalDialog from "./ModalDialog";
+import SideDrawer from "./SideDrawer";
 import type {
   AnalyticsDetailPage,
   AnalyticsFilter,
@@ -25,10 +27,6 @@ const GROUP_LABELS: Record<AnalyticsGroupKey, string> = {
   decade: "出版年代"
 };
 
-function scoreText(value: number | null | undefined): string {
-  return value == null ? "—" : value.toFixed(1);
-}
-
 export default function ReadingAnalytics({ ver, detailOpen, presetMonth, onPresetConsumed, onPickBook }: Props) {
   const today = useMemo(localReadingDay, []);
   const [period, setPeriod] = useState<AnalyticsPeriod>("year");
@@ -50,14 +48,6 @@ export default function ReadingAnalytics({ ver, detailOpen, presetMonth, onPrese
 
   const [detail, setDetail] = useState<AnalyticsDetailPage | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
-  const methodDialog = useRef<HTMLDialogElement>(null);
-  const methodBackdropPress = useRef(false);
-
-  const isOutsideDialog = (event: React.MouseEvent<HTMLDialogElement>) => {
-    if (event.target !== event.currentTarget) return false;
-    const rect = event.currentTarget.getBoundingClientRect();
-    return event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom;
-  };
 
   useEffect(() => {
     if (!presetMonth || !/^\d{4}-\d{2}$/.test(presetMonth)) return;
@@ -104,24 +94,6 @@ export default function ReadingAnalytics({ ver, detailOpen, presetMonth, onPrese
       alive = false;
     };
   }, [filter, ver]);
-
-  useEffect(() => {
-    if (!detail) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented || detailOpen) return;
-      if (document.querySelector(".drawer.catalog-detail.on, dialog[open]")) return;
-      e.preventDefault();
-      setDetail(null);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [detail, detailOpen]);
-
-  useEffect(() => {
-    const node = methodDialog.current;
-    if (methodOpen && !node?.open) node?.showModal();
-    else if (!methodOpen && node?.open) node.close();
-  }, [methodOpen]);
 
   const openDetail = async (detailKey: string, append = false) => {
     if (detailLoading) return;
@@ -250,7 +222,7 @@ export default function ReadingAnalytics({ ver, detailOpen, presetMonth, onPrese
                 <small>重读次数</small>
               </button>
               <button type="button" className="ra-kpi" onClick={() => void openDetail("scored")}>
-                <strong>{scoreText(summary.avgWorkScore)}</strong>
+                <strong>{formatScore(summary.avgWorkScore)}</strong>
                 <small>作品均分（{summary.scoredWorksCount} 本已评）</small>
               </button>
             </div>
@@ -343,7 +315,7 @@ export default function ReadingAnalytics({ ver, detailOpen, presetMonth, onPrese
                       <button key={item.key} type="button" className="ra-rank is-author" onClick={() => void openDetail(item.key)}>
                         <span className="ra-rank-name">{item.author}</span>
                         <span className="ra-rank-bar"><i style={{ width: `${((item.avgScore ?? 0) * 10)}%` }} /></span>
-                        <strong className="ra-rank-val">{item.readWorks} 本 · {item.ratedCount} 评 · ★ {scoreText(item.avgScore)}</strong>
+                        <strong className="ra-rank-val">{item.readWorks} 本 · {item.ratedCount} 评 · ★ {formatScore(item.avgScore)}</strong>
                       </button>
                     ))}
                   </div>
@@ -386,17 +358,7 @@ export default function ReadingAnalytics({ ver, detailOpen, presetMonth, onPrese
         ) : null}
       </div>
 
-      <dialog
-        ref={methodDialog}
-        className="ra-dialog"
-        onPointerDown={(e) => { methodBackdropPress.current = isOutsideDialog(e); }}
-        onClick={(e) => {
-          const startedOutside = methodBackdropPress.current;
-          methodBackdropPress.current = false;
-          if (startedOutside && isOutsideDialog(e)) setMethodOpen(false);
-        }}
-        onCancel={(e) => { e.preventDefault(); setMethodOpen(false); }}
-      >
+      <ModalDialog open={methodOpen} className="ra-dialog" onClose={() => setMethodOpen(false)}>
         <header className="ra-dialog-head">
           <h3>统计口径说明</h3>
           <button type="button" className="xbtn" onClick={() => setMethodOpen(false)} aria-label="关闭">×</button>
@@ -408,61 +370,65 @@ export default function ReadingAnalytics({ ver, detailOpen, presetMonth, onPrese
           <p><b>作品均分</b>　按作品取时段内最近一次有效评分后求平均；按阅读次数查看明细时保留该次评分；未评分作品不参与均分。</p>
           <p><b>分布与合著</b>　多分类书目会在各个分类下分别计入；合著书目分别计入每位作者；缺失地区或年代归入「未知」。</p>
         </div>
-      </dialog>
+      </ModalDialog>
 
-      <div className={"mask drawer-mask ra-drawer-mask" + (detail ? " on" : "")} onClick={() => setDetail(null)} />
-      <aside
-        className={"drawer ra-drawer" + (detail ? " on" : "")}
-        aria-hidden={!detail}
-        aria-label={detail?.title || "阅读明细"}
+      <SideDrawer
+        open={!!detail}
+        onClose={() => setDetail(null)}
+        layer="under-detail"
+        drawerClassName="ra-drawer"
+        ariaLabel={detail?.title || "阅读明细"}
+        closeOnEscape={!detailOpen}
       >
-        <header className="ra-dialog-head">
-          <h3>{detail?.title || "阅读明细"}（{detail?.total ?? 0}）</h3>
-          <button
-            type="button"
-            className="xbtn"
-            tabIndex={detail ? undefined : -1}
-            onClick={() => setDetail(null)}
-            aria-label="关闭"
-          >
-            ×
-          </button>
-        </header>
-        <div className="ra-dialog-body">
-          {detail?.items.length ? (
-            <div className="ra-detail-list">
-              {detail.items.map((item, idx) => (
-                <button
-                  key={`${item.bookId}:${item.readingId ?? idx}`}
-                  type="button"
-                  className="ra-detail-row"
-                  onClick={() => onPickBook(item.bookId)}
-                >
-                  {item.cover ? (
-                    <img className="ra-detail-cover" src={coverUrl(item.cover, item.coverV)} alt="" loading="lazy" />
-                  ) : (
-                    <span className="ra-detail-cover is-empty" aria-hidden="true">{item.title.slice(0, 1)}</span>
-                  )}
-                  <span className="ra-detail-copy">
-                    <b>{item.title}</b>
-                    <small>{item.authors.join("、") || "未知作者"} · {item.subtitle}</small>
-                  </span>
-                  <span className="ra-detail-arrow">›</span>
+        <div className="dwrap">
+          <div className="dh">
+            <h2>{detail?.title || "阅读明细"}（{detail?.total ?? 0}）</h2>
+            <button
+              type="button"
+              className="xbtn"
+              tabIndex={detail ? undefined : -1}
+              onClick={() => setDetail(null)}
+              aria-label="关闭"
+            >
+              ×
+            </button>
+          </div>
+          <div className="db">
+            {detail?.items.length ? (
+              <div className="ra-detail-list">
+                {detail.items.map((item, idx) => (
+                  <button
+                    key={`${item.bookId}:${item.readingId ?? idx}`}
+                    type="button"
+                    className="ra-detail-row"
+                    onClick={() => onPickBook(item.bookId)}
+                  >
+                    {item.cover ? (
+                      <img className="ra-detail-cover" src={coverUrl(item.cover, item.coverV)} alt="" loading="lazy" />
+                    ) : (
+                      <span className="ra-detail-cover is-empty" aria-hidden="true">{item.title.slice(0, 1)}</span>
+                    )}
+                    <span className="ra-detail-copy">
+                      <b>{item.title}</b>
+                      <small>{item.authors.join("、") || "未知作者"} · {item.subtitle}</small>
+                    </span>
+                    <span className="ra-detail-arrow">›</span>
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <p className="ra-empty">暂无符合条件的记录</p>
+            )}
+            {detail?.hasMore ? (
+              <div className="ra-more">
+                <button type="button" className="mini" disabled={detailLoading} onClick={() => void openDetail(detail.key, true)}>
+                  {detailLoading ? "加载中…" : `加载更多（剩余 ${detail.total - detail.items.length} 条）`}
                 </button>
-              ))}
-            </div>
-          ) : (
-            <p className="ra-empty">暂无符合条件的记录</p>
-          )}
-          {detail?.hasMore ? (
-            <div className="ra-more">
-              <button type="button" className="mini" disabled={detailLoading} onClick={() => void openDetail(detail.key, true)}>
-                {detailLoading ? "加载中…" : `加载更多（剩余 ${detail.total - detail.items.length} 条）`}
-              </button>
-            </div>
-          ) : null}
+              </div>
+            ) : null}
+          </div>
         </div>
-      </aside>
+      </SideDrawer>
     </div>
   );
 }

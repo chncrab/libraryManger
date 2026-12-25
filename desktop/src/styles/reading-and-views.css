@@ -1,0 +1,1091 @@
+/* ---- 阅读时间线 ---- */
+/* 一条轴，书按读的那段日子站上去，早的在前。横排竖排同一套逻辑，
+   横排是轴横着、封面上下交错，竖排是轴竖着、封面左右交错。
+   封面与字号按 --v 走（放大时跟着变大，到 2.2 倍封顶），
+   落点按 --k 走，放大到很深处只有轴继续拉开，一天一格才站得开 */
+.rd-bar b.rd-n {
+  color: var(--acc2);
+  font-weight: normal;
+  font-size: 12.5px;
+  padding: 0 2px;
+}
+.rd-scope { flex: none; font-size: 12px; color: var(--fg3); padding: 0 2px; }
+/* 顶栏的「显示区间」：两个四位年份框，右边一对上下箭头各调一年，中间一根短横线。
+   高度压到跟切换按钮一样，一排东西看着齐 */
+.rd-range { flex: none; display: flex; align-items: center; gap: 4px; }
+.rd-year {
+  display: flex;
+  align-items: stretch;
+  height: 28px;
+  background: var(--surface-sunken);
+  border: 1px solid var(--ctrl-border);
+  border-radius: var(--ctrl-r);
+  overflow: hidden;
+  transition: border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-base) var(--ease-out);
+}
+.rd-year:hover { border-color: var(--fg3); }
+.rd-year:focus-within { border-color: var(--acc); box-shadow: 0 0 0 3px var(--acc-soft); }
+.rd-year-in:focus-visible { box-shadow: none; }
+.rd-year-in {
+  width: 44px;
+  padding: 0 2px 0 8px;
+  background: transparent;
+  border: 0;
+  outline: 0;
+  color: var(--fg);
+  font: inherit;
+  font-size: 12px;
+  letter-spacing: 0.3px;
+  font-variant-numeric: tabular-nums;
+}
+/* 上下两个小箭头，每个占一半高，各调一年 */
+.rd-year-steps { display: flex; flex-direction: column; width: 16px; border-left: 1px solid var(--line); }
+.rd-year-step {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--fg3);
+  font-size: 6px;
+  line-height: 1;
+  cursor: pointer;
+}
+.rd-year-step.up { border-bottom: 1px solid var(--line); }
+.rd-year-step:hover:not(:disabled) { color: var(--acc2); background: var(--bg4); }
+.rd-year-step:disabled { opacity: 0.25; cursor: default; }
+.rd-dash { color: var(--fg3); }
+.rd-range-name { flex: none; font-size: 12px; color: var(--fg3); padding: 0 2px; }
+.rd-bar .seg { height: 28px; }
+.rd-bar .seg button { height: 22px; padding: 0 11px; font-size: 12px; }
+.rd-axscroll { padding: 0; overflow: hidden; }
+/* 指针事件挂在整块上：轴上下那片空白也能拖、也能滚轮缩放 */
+.rd-axwrap { display: flex; flex-direction: column; height: 100%; cursor: grab; touch-action: none; }
+.rd-axwrap:active { cursor: grabbing; }
+.rd-axwrap .rd-nav { cursor: default; }
+
+/* 顶上那条总览：条上每本书一根金线，落在它在轴上的位置 —— 读得密的年份
+   连成一条亮带，空着的那几年就是干净的空白。拖着它走，光标旁浮出最近那本书。
+   等分的是导航条，不是轴上那条时间线 —— 轴得跟着日期走 */
+.rd-nav {
+  position: relative;
+  /* 抬到轴上面：年份字是浮在条下沿外头的，窗口矮时正好压在轴上，
+     不抬起来就点不到 */
+  z-index: 8;
+  flex: none;
+  height: 26px;
+  /* 年份字浮在条下面那道空隙里，不占文档流，轴该居中还是居中 */
+  margin: 10px 18px 0;
+  background: linear-gradient(180deg, var(--bg2), var(--bg));
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  touch-action: none;
+}
+.rd-nav.on { border-color: color-mix(in srgb, var(--blue) 55%, transparent); }
+/* 条铺的是整条轴，从头到尾：金线全在 DOM 里，位置就是它在轴上的分位，
+   条长与刻度都不随视野变。拖、缩只改蓝框那两个值，几百根线一根都不用重排 */
+.rd-nav-marks { position: absolute; inset: 0; overflow: hidden; border-radius: 11px; }
+/* 一本书一根：宽一像素，上下留点边。挤在一起自然叠成亮带 */
+.rd-nav-book {
+  position: absolute;
+  top: 5px;
+  bottom: 5px;
+  width: 1px;
+  transform: translateX(-50%);
+  background: color-mix(in srgb, var(--acc2) 78%, transparent);
+  pointer-events: none;
+}
+.rd-nav-line {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  width: 1px;
+  background: var(--line2);
+  opacity: 0.42;
+  pointer-events: none;
+}
+/* 现在看得见的那一段：淡蓝的框，宽窄跟着缩放走 —— 缩得越远框越宽，
+   放到最大就是一道细缝，所以给个最小尺寸，鼠标还抓得住。
+   直角、两头各压一道亮边，像剪辑软件里那把圈浏览范围的手柄 */
+.rd-nav-thumb {
+  position: absolute;
+  left: 0;
+  width: 100%;
+  min-width: 6px;
+  top: 0;
+  bottom: 0;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--blue) 26%, transparent), color-mix(in srgb, var(--blue) 10%, transparent));
+  border: 1px solid color-mix(in srgb, var(--blue) 75%, transparent);
+  border-radius: 0;
+  box-shadow: 0 0 8px color-mix(in srgb, var(--blue) 22%, transparent);
+  cursor: grab;
+}
+.rd-nav-thumb::before,
+.rd-nav-thumb::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: color-mix(in srgb, var(--blue) 85%, transparent);
+  pointer-events: none;
+}
+.rd-nav-thumb::before { left: 0; }
+.rd-nav-thumb::after { right: 0; }
+.rd-nav:active .rd-nav-thumb {
+  cursor: grabbing;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--blue) 38%, transparent), color-mix(in srgb, var(--blue) 18%, transparent));
+  border-color: var(--blue);
+}
+/* 年份字：一年一枚按钮，居中挂在年段正下方。点一下把那一年摆到正中。
+   挤到写不下时由组件挑着写，这里只管样式 */
+.rd-nav-years { position: absolute; left: 0; right: 0; top: calc(100% + 5px); height: 13px; }
+.rd-nav-year {
+  position: absolute;
+  transform: translateX(-50%);
+  padding: 0 3px;
+  height: 13px;
+  font-size: 10.5px;
+  line-height: 1;
+  color: var(--fg3);
+  background: transparent;
+  border: 0;
+  border-radius: 3px;
+  cursor: pointer;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.rd-nav-year:hover { color: var(--acc2); background: color-mix(in srgb, var(--acc2) 10%, transparent); }
+
+/* 拖动时浮出来的那行：最近那本书的书名与日期，空档里就写哪一年、几本。
+   挂在下面不放上面：导航条贴着顶边，浮在上面会被滚动框裁掉。
+   年份字占着紧贴条的那一行，气泡再往下一行 */
+.rd-nav-bub {
+  position: absolute;
+  top: calc(100% + 20px);
+  transform: translateX(-50%);
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 3px 8px;
+  font-size: 11.5px;
+  line-height: 1.25;
+  white-space: nowrap;
+  color: var(--fg);
+  background: var(--surface-raised);
+  border: 1px solid color-mix(in srgb, var(--acc2) 32%, transparent);
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow-2);
+  pointer-events: none;
+  z-index: 9;
+}
+
+/* ---- 竖着摆的那条：贴在最右边，一格一年从上往下，书线横着画 ---- */
+.rd-nav.v {
+  width: 26px;
+  height: var(--navh, 70vh);
+  margin: 0;
+  border-radius: 13px;
+}
+/* 竖着摆的时候书线横过来 */
+.rd-nav.v .rd-nav-book {
+  left: 5px;
+  right: 5px;
+  top: auto;
+  bottom: auto;
+  width: auto;
+  height: 1px;
+  transform: translateY(-50%);
+}
+/* 年界线横过来，画在两根之间 */
+.rd-nav.v .rd-nav-line {
+  left: 4px;
+  right: 4px;
+  top: auto;
+  bottom: auto;
+  width: auto;
+  height: 1px;
+}
+.rd-nav.v .rd-nav-thumb {
+  left: 0;
+  right: 0;
+  top: 0;
+  bottom: auto;
+  width: auto;
+  height: 100%;
+  min-width: 0;
+  min-height: 6px;
+}
+/* 竖着摆，亮边也跟着转到上下两头 */
+.rd-nav.v .rd-nav-thumb::before,
+.rd-nav.v .rd-nav-thumb::after {
+  left: 0;
+  right: 0;
+  width: auto;
+  height: 2px;
+}
+.rd-nav.v .rd-nav-thumb::before { top: 0; bottom: auto; }
+.rd-nav.v .rd-nav-thumb::after { bottom: 0; top: auto; }
+/* 气泡浮在条的左边：右边就是窗口边，没地方放。
+   年份字也在这边，所以气泡再往外让一截，两样不叠在一起 */
+.rd-nav.v .rd-nav-bub {
+  top: auto;
+  left: auto;
+  right: calc(100% + 19px);
+  transform: translateY(-50%);
+}
+/* 竖着摆的时候年份字写不进二十六像素宽的条里，就排在条左边的空档。
+   横着写四位数字，比竖排的「2 0 0 1」好认 */
+.rd-nav.v .rd-nav-years {
+  left: auto;
+  right: calc(100% + 4px);
+  top: 0;
+  bottom: 0;
+  width: 24px;
+  height: auto;
+}
+.rd-nav.v .rd-nav-year {
+  left: 0;
+  right: 0;
+  width: 24px;
+  height: auto;
+  padding: 1px 0;
+  transform: translateY(-50%);
+  text-align: right;
+}
+
+.rd-axis {
+  --k: 1;
+  --v: 1;
+  position: relative;
+  flex: none;
+  width: 100%;
+  /* 高度按封面字号算，最多占满整块（放大到顶也不至于被上下裁掉） */
+  height: min(calc(352px * var(--v) + 12px), 100%);
+  margin: auto 0;
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
+}
+.rd-rail { position: absolute; inset: 0; will-change: transform; }
+
+/* 轴线在正中，两端淡出去，不像一根硬线 */
+.rd-line {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  height: 1px;
+  width: calc(var(--wx) * var(--k) * 1px);
+  background: linear-gradient(90deg, transparent, rgba(234, 230, 223, 0.24) 3%, rgba(234, 230, 223, 0.24) 97%, transparent);
+}
+
+/* 刻度：年线最长最淡，月线短一点，日线更短。一倍下只有年与月，放大才补日 */
+.rd-tk { position: absolute; left: calc(var(--wx) * var(--k) * 1px); top: 50%; height: 0; }
+.rd-tk::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: calc(6px * var(--v));
+  background: var(--line2);
+}
+/* 年线比月线长一倍，淡得多，一眼是背景而不是刻度 */
+.rd-tk.year::before { height: calc(22px * var(--v)); background: var(--fg3); opacity: 0.4; }
+/* 日刻度只画一道短线，不写字，放大才出。
+   层级压在所有东西之上：悬停时轴上那段金条带一圈光晕，画在刻度前面会把
+   刻度线吃掉上半截 —— 条子盖哪几天不变，刻度一根都不能少 */
+.rd-tk.day { z-index: 4; }
+.rd-tk.day::before { height: calc(4px * var(--v)); opacity: 0.6; }
+.rd-tk span {
+  position: absolute;
+  left: calc(var(--ww) * 0.5 * var(--k) * 1px);
+  top: calc(6px * var(--v));
+  transform: translateX(-50%);
+  font-size: calc(9.5px * var(--v));
+  line-height: 1.2;
+  color: var(--fg3);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+/* 年份挂在年线头上，在轴的上方、月份那一排的对面，后面跟一支朝右的箭头：
+   这一年从这道线往右铺开。字号压得比月名小一档，像条注记而不是刻度 */
+.rd-tk.year { z-index: 1; }
+.rd-tk.year span {
+  left: calc(5px * var(--v));
+  top: calc(-25px * var(--v));
+  transform: none;
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--v));
+  padding: 0;
+  background: transparent;
+  font-size: calc(12px * var(--v));
+  font-weight: 600;
+  letter-spacing: calc(1.2px * var(--v));
+  color: var(--fg2);
+  opacity: 0.55;
+}
+.rd-yarw {
+  position: relative;
+  display: block;
+  width: calc(34px * var(--v));
+  height: 1px;
+  background: currentColor;
+}
+.rd-yarw::after {
+  content: "";
+  position: absolute;
+  right: -1px;
+  top: calc(-2.5px * var(--v));
+  border-top: calc(3px * var(--v)) solid transparent;
+  border-bottom: calc(3px * var(--v)) solid transparent;
+  border-left: calc(6px * var(--v)) solid currentColor;
+}
+/* 月刻度比日、年都显眼一点，字紧贴月初那道线 */
+.rd-tk.month::before { width: 2px; height: calc(11px * var(--v)); background: var(--fg2); opacity: 0.9; }
+.rd-tk.month { z-index: 2; }
+.rd-tk.month span {
+  left: 3px;
+  transform: none;
+  background: var(--bg);
+  padding: 0 4px;
+  border-radius: 4px;
+  font-size: calc(12.5px * var(--v));
+  font-weight: 700;
+  color: var(--fg);
+  letter-spacing: 0.2px;
+}
+
+.rd-node {
+  position: absolute;
+  left: calc(var(--wx) * var(--k) * 1px);
+  /* 封面离轴 40，中间那 18 留给基线上的长条、日号与连线 */
+  bottom: calc(50% + 40px * var(--v));
+  width: calc(66px * var(--v));
+  height: calc(99px * var(--v));
+  cursor: pointer;
+}
+.rd-node.lane1 { top: calc(50% + 40px * var(--v)); bottom: auto; }
+.rd-card { position: relative; width: 100%; height: 100%; }
+
+/* 时间段：先从封面拉一根细线落到轴上，再让轴上一段金线漫开，
+   盖住这本读完的那几天。平时根本不画，鼠标停在这本上才动起来 ——
+   一屏几百本，满眼金线没法看 */
+.rd-probe {
+  position: absolute;
+  /* 对准轴上那段金线的中心，而不是封面的正中：被挤换轨时封面会挪，
+     金线按日期落位，两者偏一点，线要跟着日期走 */
+  left: calc((var(--bl) + var(--bw) / 2) * var(--k) * 1px);
+  width: 1px;
+  height: calc(40px * var(--v));
+  background: linear-gradient(180deg, color-mix(in srgb, var(--acc2) 30%, transparent), color-mix(in srgb, var(--acc2) 85%, transparent));
+  transform: scaleY(0);
+  transform-origin: top;
+  transition: transform 0.16s ease-out;
+  pointer-events: none;
+}
+.rd-node.lane0 .rd-probe { top: 100%; }
+.rd-node.lane1 .rd-probe {
+  bottom: 100%;
+  transform-origin: bottom;
+  background: linear-gradient(0deg, color-mix(in srgb, var(--acc2) 30%, transparent), color-mix(in srgb, var(--acc2) 85%, transparent));
+}
+.rd-node:hover .rd-probe { transform: scaleY(1); }
+
+/* 轴上那一段：从开始那天的起点漫到读完那天的终点，一格就是一天。
+   窄到看不见时兜个 3px，不等于改天数，只是让人看得见落点 */
+.rd-run {
+  position: absolute;
+  left: calc(var(--bl) * var(--k) * 1px);
+  width: max(calc(var(--bw) * var(--k) * 1px), 3px);
+  height: 4px;
+  border-radius: 2px;
+  background: var(--acc2);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--acc2) 50%, transparent);
+  transform: translateY(-50%) scaleX(0);
+  transform-origin: left center;
+  transition: transform 0.18s cubic-bezier(0.22, 0.68, 0.3, 1);
+  pointer-events: none;
+}
+.rd-node.lane0 .rd-run { top: calc(100% + 40px * var(--v)); }
+.rd-node.lane1 .rd-run { top: calc(-40px * var(--v)); }
+.rd-node:hover .rd-run { transform: translateY(-50%) scaleX(1); transition-delay: 0.1s; }
+
+.rd-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 3px;
+  background: var(--bg3);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.45);
+  transition: transform 0.16s ease, box-shadow 0.16s ease;
+}
+.rd-img.empty { border: 1px dashed var(--line2); background: transparent; box-shadow: none; }
+.rd-node:hover .rd-img {
+  transform: scale(1.035);
+  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.5);
+  outline: 1px solid color-mix(in srgb, var(--acc2) 50%, transparent);
+  outline-offset: 1px;
+}
+
+/* 书名挂在封面外侧（远离轴那边），两轨各朝各的方向长，宽度比封面略宽一点
+   好让两行字不至于每行只挤三四个字 */
+.rd-t {
+  position: absolute;
+  left: -14%;
+  bottom: calc(100% + 3px * var(--v));
+  width: 128%;
+  font-size: calc(9.5px * var(--v));
+  line-height: 1.28;
+  color: var(--fg2);
+  text-align: center;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  pointer-events: none;
+}
+.rd-node.lane1 .rd-t { bottom: auto; top: calc(100% + 3px * var(--v)); }
+
+/* 金线两头的日期，写成 月-日。两个字各居中在金线的一端，
+   不再往端头外侧推一个整字宽：推到轴边上会被裁掉，只看见结束那天 */
+.rd-d0,
+.rd-d1 {
+  position: absolute;
+  font-size: calc(9.5px * var(--v));
+  line-height: 1;
+  color: var(--fg2);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  opacity: 0;
+  transition: opacity 0.16s ease;
+  pointer-events: none;
+  transform: translateX(-50%);
+}
+.rd-node:hover .rd-d0,
+.rd-node:hover .rd-d1 { opacity: 1; }
+.rd-node.lane0 .rd-d0,
+.rd-node.lane0 .rd-d1 { bottom: calc(-16px * var(--v)); }
+.rd-node.lane1 .rd-d0,
+.rd-node.lane1 .rd-d1 { top: calc(-16px * var(--v)); }
+.rd-d0 { left: calc(var(--bl) * var(--k) * 1px); }
+.rd-d1 { left: calc((var(--bl) + var(--bw)) * var(--k) * 1px); }
+.rd-axis.k-sm .rd-t,
+.rd-axis.k-sm .rd-d0,
+.rd-axis.k-sm .rd-d1 { display: none; }
+
+/* ---- 竖排瀑布 ---- */
+/* 轴在左，封面左右两列交错，一列挤了就往后错半格。
+   顶上那排年份是粘住的，滚到哪年都点得到，不按年折叠 */
+.rvwrap { width: 100%; margin: 0 auto; }
+/* 放大到超出容器宽度时，多出来的部分裁掉即可，别长出横向滚动条 */
+.scroll.rd-feedscroll { overflow-x: hidden; }
+/* 竖排右边那条总览。外层高度 0 只拿来粘住，不占内容宽度；
+   里面那条按 --navh 竖着装满一屏，翻到哪一年都在右边 */
+.rv-navslot {
+  position: sticky;
+  top: 0;
+  z-index: 7;
+  height: 0;
+  pointer-events: none;
+}
+.rv-navslot .rd-nav.v {
+  position: absolute;
+  top: 0;
+  right: 0;
+  pointer-events: auto;
+}
+
+.rv {
+  --vi: 1;
+  --zi: 1;
+  position: relative;
+  margin: 0 auto;
+}
+/* 缩放由外面这层撑开高度、里面那层整体 transform。
+   以顶边中点为原点缩放，轴才一直落在容器正中，缩放不会把内容往一边甩 */
+.rv-scale { position: relative; margin: 0 auto; }
+.rv-scale .rv { position: absolute; left: 50%; top: 0; margin: 0; transform-origin: top center; }
+/* 轴在正中，条目左右交替。刻度标签做成压在轴上的小片，等于给这条河标了里程 */
+/* 轴在正中。线单独画在一枚 1px 的伪元素上，再按 --zi 横向压回去：
+   把 .rv-axis 自己的宽度写成 calc(1px * var(--zi)) 的话，放大到三倍时
+   元素只剩零点三像素，Chromium 会把它栅格化成零宽，整条轴就没了 */
+.rv-axis {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 0;
+}
+.rv-axis::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 1px;
+  background: linear-gradient(180deg, transparent, rgba(234, 230, 223, 0.24) 1.5%, rgba(234, 230, 223, 0.24) 98.5%, transparent);
+  transform: scaleX(var(--zi));
+  transform-origin: center;
+}
+.rv-tk { position: absolute; left: 0; width: 0; height: 1px; }
+.rv-tk::before {
+  content: "";
+  position: absolute;
+  left: -9px;
+  top: 0;
+  width: 18px;
+  height: 1px;
+  background: var(--line2);
+  /* 外面那层按倍数缩放了，这里按同一个倍数抵回去：放到三倍时
+     刻度线还是 1px，不会变成三像素的粗杠 */
+  transform: scale(var(--zi));
+}
+/* 年线横贯整屏，颜色压到只剩一层灰影：它是背景，不是刻度。
+   --edge 是轴到左边框那段的世界长度（负值），--edgew 是它的两倍，
+   两个都按 1/z 反算，所以屏幕上永远从左边框铺到右边框，缩放不动 */
+.rv-tk.year::before {
+  left: calc(var(--edge, -200) * 1px);
+  width: calc(var(--edgew, 400) * 1px);
+  background: var(--fg2);
+  opacity: 0.18;
+  /* 两端淡出去，不像一根横杠压在封面上 */
+  mask-image: linear-gradient(90deg, transparent, #000 6%, #000 94%, transparent);
+  /* 只抵厚度，不抵长度：通用那条是 scale(--zi)，会把整条线也缩回去 */
+  transform: scaleY(var(--zi));
+  transform-origin: left center;
+}
+.rv-tk span {
+  position: absolute;
+  left: 0;
+  /* 月名挂在月初那道线上，不再往段中间放 */
+  top: 0;
+  transform: translate(-50%, -50%) scale(var(--zi));
+  padding: 1px 5px;
+  border-radius: 7px;
+  background: var(--bg);
+  font-size: 10px;
+  line-height: 1.2;
+  color: var(--fg3);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+/* 年份写在年线头上，靠近左边框，后面跟一支朝下的箭头：这道横线之后的一年
+   归它，箭头指的就是往下走的那一边。字按 1/z 抵回去，屏幕上是恒定大小 */
+.rv-tk.year { z-index: 1; }
+.rv-tk.year span {
+  left: calc(var(--edge, -200) * 1px);
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  /* 整块贴着年线，往下压一点点，箭头尖正好落在线下面 */
+  transform: translateY(calc(-100% + 6px)) scale(var(--zy, 1));
+  transform-origin: left bottom;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 1.5px;
+  color: var(--fg2);
+  opacity: 0.55;
+}
+.rv-yarw {
+  position: relative;
+  display: block;
+  width: 1px;
+  height: 30px;
+  margin: 3px 0 0 10px;
+  background: currentColor;
+}
+.rv-yarw::after {
+  content: "";
+  position: absolute;
+  left: -2.5px;
+  bottom: -5px;
+  border-left: 3px solid transparent;
+  border-right: 3px solid transparent;
+  border-top: 6px solid currentColor;
+}
+/* 日刻度比月线短一截，只是一道骨架，不是一条能读数目的线 */
+.rv-tk.day::before { width: 13px; left: -6.5px; opacity: 0.7; }
+/* 同上：日刻度压在金条与它的光晕上面，悬停时一根都不能被遮掉 */
+.rv-tk.day { z-index: 4; }
+/* 月刻度做得比年、日都显眼，字紧贴月初那道线 */
+.rv-tk.month::before { width: 24px; left: -12px; height: 2px; background: var(--fg2); opacity: 0.9; }
+.rv-tk.month { z-index: 2; }
+.rv-tk.month span {
+  top: 0;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--fg);
+  letter-spacing: 0.2px;
+  padding: 1px 6px;
+}
+
+.rv-item {
+  position: absolute;
+  width: calc(346px * var(--vi));
+  height: calc(66px * var(--vi));
+  cursor: pointer;
+}
+/* 离轴那一侧留的距离按 --zi 定，屏幕上是固定的 46px；
+   封面与文字另装在 .rv-body 里，按 --vi 缩放 */
+.rv-item.col1 { left: calc(50% + 46px * var(--zi)); }
+.rv-item.col0 { right: calc(50% + 46px * var(--zi)); }
+.rv-body {
+  position: absolute;
+  top: 0;
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  width: 346px;
+  transform: scale(var(--vi));
+}
+.rv-item.col1 .rv-body { left: 0; transform-origin: left center; }
+/* 左半边倒过来排：封面贴着轴，文字朝外。缩放原点落在靠轴那侧，封面才一直贴着轴 */
+.rv-item.col0 .rv-body { right: 0; transform-origin: right center; flex-direction: row-reverse; text-align: right; }
+.rv-item.col0 .rv-m { justify-content: flex-end; }
+.rv-cov { position: relative; flex: none; width: 44px; height: 66px; }
+.rv-cov img {
+  position: relative;
+  z-index: 1;
+  display: block;
+  width: 44px;
+  height: 66px;
+  object-fit: cover;
+  border-radius: 3px;
+  background: var(--bg3);
+  box-shadow: 0 2px 7px rgba(0, 0, 0, 0.4);
+  transition: box-shadow 0.16s ease;
+}
+.rv-covempty {
+  position: relative;
+  z-index: 1;
+  width: 44px;
+  height: 66px;
+  border: 1px dashed var(--line2);
+  border-radius: 3px;
+}
+
+/* 时间段：先从封面横一根细线到轴上，再沿轴漫下来，盖住读的那几天。
+   平时不画，鼠标停在这条上才动起来 */
+.rv-probe {
+  position: absolute;
+  top: 33px;
+  width: 46px;
+  /* 同样别把线细写成 calc(1px * var(--zi))，放大后会被栅格化成零宽 */
+  height: 1px;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--acc2) 30%, transparent), color-mix(in srgb, var(--acc2) 85%, transparent));
+  transform: scaleY(var(--zi)) scaleX(0);
+  transform-origin: right;
+  transition: transform 0.16s ease-out;
+  pointer-events: none;
+}
+.rv-item.col1 .rv-probe { left: calc(-46px * var(--zi)); width: calc(46px * var(--zi)); }
+.rv-item.col0 .rv-probe {
+  right: calc(-46px * var(--zi));
+  width: calc(46px * var(--zi));
+  transform-origin: left;
+  background: linear-gradient(270deg, color-mix(in srgb, var(--acc2) 30%, transparent), color-mix(in srgb, var(--acc2) 85%, transparent));
+}
+.rv-item:hover .rv-probe { transform: scaleY(var(--zi)) scaleX(1); }
+
+/* 轴上那一段：从开始那天的起点漫到读完那天的终点，一格就是一天 */
+.rv-run {
+  position: absolute;
+  width: calc(4px * var(--zi));
+  min-height: calc(3px * var(--zi));
+  border-radius: 2px;
+  background: var(--acc2);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--acc2) 50%, transparent);
+  transform: scaleY(0);
+  transform-origin: center top;
+  transition: transform 0.18s cubic-bezier(0.22, 0.68, 0.3, 1);
+  pointer-events: none;
+}
+/* 金线中心要压在轴上：左沿退「离轴 46 + 半个条宽」，条宽是 4×--zi */
+.rv-item.col1 .rv-run { left: calc(-48px * var(--zi)); }
+.rv-item.col0 .rv-run { right: calc(-48px * var(--zi)); }
+.rv-item:hover .rv-run { transform: scaleY(1); transition-delay: 0.1s; }
+
+/* 括号两头的日号，只写数字，挂在括号端头的上下外侧 */
+.rv-d0,
+.rv-d1 {
+  position: absolute;
+  font-size: calc(10px * var(--zi));
+  line-height: 1;
+  color: var(--fg2);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  opacity: 0;
+  transition: opacity 0.16s ease;
+  pointer-events: none;
+}
+/* 紧贴金线外侧，离条 2px；以前挂在 -15px，隔着快三十像素 */
+.rv-item.col1 .rv-d0,
+.rv-item.col1 .rv-d1 { left: calc(-42px * var(--zi)); }
+.rv-item.col0 .rv-d0,
+.rv-item.col0 .rv-d1 { right: calc(-42px * var(--zi)); text-align: right; }
+.rv-item:hover .rv-d0,
+.rv-item:hover .rv-d1 { opacity: 1; }
+.rv-d0 { transform: translateY(-100%); }
+.rv-d1 { transform: translateY(2px); }
+
+.rv-txt { flex: 1; min-width: 0; padding-top: 2px; }
+.rv-t {
+  max-width: 292px;
+  font-size: 12.5px;
+  color: var(--fg);
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rv-grade { margin-right: 4px; font-size: 11px; }
+.rv-a {
+  max-width: 292px;
+  margin-top: 3px;
+  font-size: 11px;
+  color: var(--fg3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rv-m {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+  font-size: 10.5px;
+  color: var(--fg3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.rv-rate { color: var(--fg2); }
+.rv-rate b { color: var(--acc); font-weight: normal; margin-right: 1px; }
+.rv-item:hover .rv-t { color: var(--acc2); }
+.rv-item:hover .rv-cov img {
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.55);
+  outline: 1px solid color-mix(in srgb, var(--acc2) 50%, transparent);
+  outline-offset: 1px;
+}
+
+/* ---- 时间线上的悬停小卡 ---- */
+/* 横排竖排共用。挂在 body 上跟着光标走，位置由脚本直接写 style */
+.rd-tip {
+  position: fixed;
+  z-index: 58;
+  max-width: 268px;
+  padding: 8px 10px 9px;
+  border-radius: 6px;
+  background: var(--surface-raised);
+  border: 1px solid var(--line2);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.55);
+  pointer-events: none;
+  visibility: hidden;
+  animation: rdTipIn var(--dur-fast) var(--ease-out);
+}
+@keyframes rdTipIn {
+  from { opacity: 0; transform: translateY(2px); }
+  to { opacity: 1; transform: none; }
+}
+.rd-tip-h { display: flex; align-items: baseline; gap: 5px; }
+.rd-tip-t { font-size: 12.5px; line-height: 1.35; color: var(--fg); }
+.rd-tip-g { font-size: 11px; }
+.rd-tip-a { margin-top: 2px; font-size: 10.5px; line-height: 1.35; color: var(--fg3); }
+.rd-tip-kv {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 3px 8px;
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--fg3);
+}
+.rd-tip-kv b { font-weight: normal; color: var(--fg2); font-variant-numeric: tabular-nums; }
+.rd-tip-kv b.rd-tip-r { color: var(--acc); }
+
+/* ---------- 标题栏与书库视图标签 ---------- */
+.window-titlebar-placeholder {
+  flex: none;
+  height: calc(env(titlebar-area-y, 0px) + env(titlebar-area-height, 0px));
+  background: var(--bg2);
+  -webkit-app-region: drag;
+}
+.app > .gate { flex: 1; height: auto; min-height: 0; }
+
+.viewtabs {
+  --vt-height: 28px;
+  --caption-width: calc(100% - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100%));
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  min-width: 0;
+  height: var(--titlebar-height);
+  padding: 0 calc(var(--caption-width) + 42px) 0 calc(env(titlebar-area-x, 0px) + 10px);
+  background: var(--bg2);
+  border-bottom: 1px solid var(--line);
+  user-select: none;
+  -webkit-app-region: drag;
+}
+.viewtabs > * { -webkit-app-region: no-drag; }
+.vt-all { flex: none; display: flex; }
+.vt-scroll {
+  flex: 0 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+.vt-scroll::-webkit-scrollbar { display: none; }
+.vt-tab {
+  flex: 0 1 auto;
+  min-width: 56px;
+  max-width: 190px;
+  height: var(--vt-height);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  justify-content: center;
+  padding: 0 11px;
+  border: 1px solid var(--line);
+  border-bottom: none;
+  border-radius: 7px 7px 0 0;
+  background: var(--bg);
+  color: var(--fg2);
+  font-size: 12px;
+  cursor: default;
+  user-select: none;
+  outline: none;
+  position: relative;
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
+}
+.vt-tab:hover { background: var(--bg3); color: var(--fg); }
+.vt-tab:focus-visible { box-shadow: inset 0 0 0 1px var(--acc); }
+.vt-tab.on { background: var(--bg3); color: var(--acc2); border-color: var(--line2); }
+.vt-tab::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  background: var(--acc);
+  transform: scaleX(0);
+  opacity: 0;
+  transition: transform var(--dur-base) var(--ease-out), opacity var(--dur-base) var(--ease-out);
+}
+.vt-tab.on::after {
+  transform: scaleX(1);
+  opacity: 1;
+}
+.vt-tab.dragging { opacity: 0.55; box-shadow: var(--shadow-1); }
+.vt-tab.over { border-color: var(--acc); }
+.vt-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vt-plus {
+  flex: none;
+  width: var(--vt-height);
+  height: var(--vt-height);
+  padding: 0;
+  border: 1px dashed var(--line2);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fg2);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  transition: transform var(--dur-base) var(--ease-emph), border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+.vt-plus:hover:not(:disabled) { border-color: var(--acc); color: var(--acc2); transform: rotate(90deg); }
+.vt-plus:disabled { opacity: 0.35; cursor: default; }
+
+/* 最大化时没有标题栏余量，标签本体顶到窗口上边和左边，
+   屏幕顶边与左上角直接落到对应标签的点击范围里；其余空白仍由 .viewtabs 拖动 */
+.viewtabs.maximized { padding-left: 0; }
+.viewtabs.maximized .vt-all { align-self: stretch; }
+.viewtabs.maximized .vt-tab {
+  height: 100%;
+  border-top: none;
+  border-radius: 0;
+}
+.viewtabs.maximized .vt-plus { height: 100%; }
+
+.chip.preset { border-style: dashed; color: var(--fg3); }
+.facet.preset { color: var(--fg3); cursor: default; }
+.facet.preset:hover { background: none; color: var(--fg3); }
+.facet.preset::before { display: none; }
+
+/* 工具栏内容多时换行，缩窄窗口也不把按钮挤没 */
+.toolbar { flex-wrap: wrap; row-gap: 6px; }
+
+/* ---------- 新建 / 编辑视图 ---------- */
+.vp {
+  width: 620px;
+  max-width: 94vw;
+  max-height: 86vh;
+}
+.vp-form { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.vp-b { flex: 1; overflow-y: auto; padding: 12px 16px 8px; }
+.vp-row { display: flex; gap: 10px; align-items: flex-start; margin-bottom: 10px; }
+.vp-l { width: 82px; flex: none; min-height: 28px; display: flex; align-items: center; color: var(--fg3); font-size: 12.5px; line-height: 1.4; }
+.vp-c { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-height: 28px; }
+.vp-row input[type="color"] {
+  width: 42px;
+  height: 28px;
+  padding: 2px;
+  border: 1px solid var(--ctrl-border);
+  border-radius: var(--ctrl-r);
+  background: var(--surface-sunken);
+  cursor: pointer;
+}
+.vp-in {
+  flex: 1 1 220px;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  background: var(--surface-sunken);
+  border: 1px solid var(--line2);
+  border-radius: var(--r-md);
+  color: var(--fg);
+  font-size: 12.5px;
+  font-family: inherit;
+  transition: border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-base) var(--ease-out);
+}
+select.vp-in { flex: 0 1 180px; }
+.vp-in:focus { outline: none; border-color: var(--acc); box-shadow: 0 0 0 3px var(--acc-soft); }
+.vp-hint { color: var(--fg3); font-size: 11px; line-height: 1.5; }
+.vp-seg { height: 28px; }
+.vp-seg button { height: 22px; padding: 0 10px; font-size: 12px; }
+.vp-cats { max-height: 128px; overflow-y: auto; align-content: flex-start; }
+.vp-cat {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--ctrl-border);
+  border-radius: 13px;
+  background: var(--ctrl-bg);
+  color: var(--fg2);
+  font-size: 11.5px;
+  line-height: 1;
+  box-shadow: var(--ctrl-shadow);
+  cursor: pointer;
+}
+.vp-cat.sub { margin-left: 10px; }
+.vp-cat:hover { background: var(--ctrl-bg-hover); border-color: var(--ctrl-border-hover); color: var(--fg); }
+.vp-cat.on { background: var(--acc-soft); border-color: color-mix(in srgb, var(--acc) 55%, transparent); color: var(--acc2); box-shadow: none; }
+.vp-note { margin: 2px 0 4px 92px; font-size: 11px; line-height: 1.65; color: var(--fg3); }
+.vp-err { margin: 4px 0 4px 92px; font-size: 12px; color: var(--red); }
+.vp-foot { justify-content: flex-end; }
+@media (max-width: 620px) {
+  .vp-l { width: 100%; min-height: 0; }
+  .vp-note, .vp-err { margin-left: 0; }
+}
+
+/* ---------- 系列表格 ---------- */
+.table.sertable { min-width: 0; }
+.sertable tbody tr { cursor: pointer; }
+.sertable tbody tr:focus-visible { outline: 1px solid var(--acc); outline-offset: -1px; }
+.sertable-num { text-align: right; }
+.sertable td.sertable-num { color: var(--fg2); font-variant-numeric: tabular-nums; }
+
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion-pref="0"]) .card:hover,
+  :root:not([data-motion-pref="0"]) .scard:hover,
+  :root:not([data-motion-pref="0"]) .vt-plus:hover { transform: none; }
+  :root:not([data-motion-pref="0"]) .toolbar .chip,
+  :root:not([data-motion-pref="0"]) .grid,
+  :root:not([data-motion-pref="0"]) .sgrid,
+  :root:not([data-motion-pref="0"]) .table,
+  :root:not([data-motion-pref="0"]) .ctx,
+  :root:not([data-motion-pref="0"]) .mp-pop,
+  :root:not([data-motion-pref="0"]) .sort-pop,
+  :root:not([data-motion-pref="0"]) .book-search-options,
+  :root:not([data-motion-pref="0"]) .tpanel,
+  :root:not([data-motion-pref="0"]) .toast,
+  :root:not([data-motion-pref="0"]) .mask.on,
+  :root:not([data-motion-pref="0"]) .drawer.on .db > *,
+  :root:not([data-motion-pref="0"]) .bpick,
+  :root:not([data-motion-pref="0"]) .cfm,
+  :root:not([data-motion-pref="0"]) .cadmin,
+  :root:not([data-motion-pref="0"]) .csrch,
+  :root:not([data-motion-pref="0"]) .cbatch { animation: none; }
+}
+[data-reduce-motion] .card:hover,
+[data-reduce-motion] .scard:hover,
+[data-reduce-motion] .vt-plus:hover { transform: none; }
+[data-reduce-motion] .toolbar .chip,
+[data-reduce-motion] .grid,
+[data-reduce-motion] .sgrid,
+[data-reduce-motion] .table,
+[data-reduce-motion] .ctx,
+[data-reduce-motion] .mp-pop,
+[data-reduce-motion] .sort-pop,
+[data-reduce-motion] .book-search-options,
+[data-reduce-motion] .tpanel,
+[data-reduce-motion] .toast,
+[data-reduce-motion] .mask.on,
+[data-reduce-motion] .drawer.on .db > *,
+[data-reduce-motion] .bpick,
+[data-reduce-motion] .cfm,
+[data-reduce-motion] .cadmin,
+[data-reduce-motion] .csrch,
+[data-reduce-motion] .cbatch { animation: none; }
+.book-ai-draft {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.book-ai-draft-note {
+  font-size: 11.5px;
+  width: 100%;
+}
+.book-ai-settings { overflow-wrap: anywhere; }
+.book-ai-settings > label {
+  display: grid;
+  gap: 4px;
+  margin-block-end: 10px;
+}
+.book-ai-settings textarea {
+  min-height: 8em;
+  resize: vertical;
+}
+.cadmin > .cad-h, .reading-dialog > header, .bpick > .cad-h, .csrch > .cad-h, .cfm > .cfm-t {
+  cursor: move;
+  touch-action: none;
+}
+:is(.cadmin, .reading-dialog, .bpick, .csrch, .cfm)::after {
+  content: "";
+  position: absolute;
+  z-index: 3;
+  width: 10px;
+  height: 10px;
+  right: 3px;
+  bottom: 3px;
+  cursor: nwse-resize;
+  touch-action: none;
+  background: repeating-linear-gradient(135deg, transparent 0 2px, var(--fg3) 2px 3px);
+  clip-path: polygon(100% 0, 100% 100%, 0 100%);
+}
+.floating-window-dragging, .floating-window-dragging * { user-select: none; }
+:is(.cadmin, .reading-dialog, .bpick, .csrch, .cfm).floating-window-adjusted {
+  position: fixed;
+  right: auto;
+  bottom: auto;
+  margin: 0;
+  max-width: none;
+  max-height: none;
+  transform: none;
+  animation: none;
+}
+.floating-window-adjusted > :is(.cad-h, .cad-foot) { flex-shrink: 0; }
+.cfm.floating-window-adjusted { display: flex; flex-direction: column; overflow: auto; }
+.cfm.floating-window-adjusted .cfm-b { margin-top: auto; }

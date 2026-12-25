@@ -37,41 +37,265 @@ export function initialCatalogAppearance(): CatalogAppearance {
   return appearance;
 }
 
-export function CatalogAppearanceSettings({ value, onChange }: { value: CatalogAppearance; onChange: (next: CatalogAppearance) => void }) {
+export function CatalogAppearanceSettings({
+  value,
+  onChange,
+  motionPref,
+  onChangeMotionPref
+}: {
+  value: CatalogAppearance;
+  onChange: (next: CatalogAppearance) => void;
+  motionPref?: "auto" | "1" | "0";
+  onChangeMotionPref?: (m: "auto" | "1" | "0") => void;
+}) {
   const flags = value.preset === "custom" ? value.custom : shelfPresets[value.preset];
-  const choice = <K extends keyof typeof options>(key: K, label: string, labels: readonly string[]) => <label className="settings-row">
-    {label}<select aria-label={label} value={value[key]} onChange={e => onChange({ ...value, [key]: e.target.value })}>
-      {options[key].map((item, i) => <option value={item} key={item}>{labels[i]}</option>)}
-    </select>
-  </label>;
-  return <section className="settings-card catalog-appearance-settings">
-    <div className="settings-card-title">书柜与详情外观</div>
-    {choice("preset", "书柜展示", ["极简", "标准", "丰富", "自定义"])}
-    <div className="catalog-flags">
-      {([["state", "阅读状态"], ["score", "个人评分"], ["volume", "卷号"], ["ownership", "拥有方式"],
-        ["author", "作者"], ["quick", "快捷操作"]] as const).map(([key, label]) => <label key={key}>
-        <input type="checkbox" checked={flags[key]} onChange={e =>
-          onChange({ ...value, preset: "custom", custom: { ...flags, [key]: e.target.checked } })} />{label}
-      </label>)}
-    </div>
-    <label className="settings-row">书名<select value={flags.title} onChange={(e) =>
-      onChange({ ...value, preset: "custom", custom: { ...flags, title: e.target.value as ShelfDisplay["title"] } })}>
-      <option value="none">隐藏</option><option value="one">单行</option><option value="two">双行</option>
-    </select></label>
-    {choice("placeholder", "自动占位封面", ["纯文字", "日式文库", "经典精装", "现代简约"])}
-    {choice("tint", "详情跟随封面取色", ["关闭", "轻微", "标准"])}
-    {choice("density", "界面密度", ["紧凑", "标准", "舒适"])}
-    <div className="catalog-appearance-preview" aria-label="外观预览" data-tint={value.tint}
-      style={{ "--preview-tone": placeholderTone(previewBook) } as CSSProperties}>
-      <CatalogCover book={previewBook} className="catalog-preview-cover" variant={value.placeholder} />
-      <div className="catalog-preview-detail">
-        <div>书目详情</div>
-        <div>远山书信</div>
-        <div>想读 · 书目预览</div>
+  const setPreset = (preset: CatalogAppearance["preset"]) => {
+    if (preset === "custom") {
+      onChange({ ...value, preset: "custom", custom: { ...flags } });
+      return;
+    }
+    onChange({ ...value, preset, custom: { ...shelfPresets[preset] } });
+  };
+  const placeholders: { id: CatalogAppearance["placeholder"]; label: string }[] = [
+    { id: "plain", label: "纯文字" },
+    { id: "bunko", label: "日式文库" },
+    { id: "cloth", label: "经典精装" },
+    { id: "modern", label: "现代简约" }
+  ];
+
+  return (
+    <div className="catalog-appearance-settings stg-stack">
+      <div className="stg-group" data-row-id="shelf-display">
+        <div className="stg-group-head">
+          <span>书柜卡片展示</span>
+          <button
+            type="button"
+            className="mini xs stg-ghost-btn"
+            onClick={() => onChange(defaultCatalogAppearance())}
+          >
+            恢复默认值
+          </button>
+        </div>
+        <div className="stg-card">
+          <div className="stg-row">
+            <div className="stg-row-info">
+              <div className="stg-row-title">展示预设</div>
+              <div className="stg-row-desc">一键切换卡片信息密度，或点选下方要素自由组合</div>
+            </div>
+            <div className="stg-row-ctrl">
+              <div className="seg" role="radiogroup" aria-label="书柜展示">
+                {([
+                  ["minimal", "极简"],
+                  ["standard", "标准"],
+                  ["rich", "丰富"],
+                  ["custom", "自定义"]
+                ] as const).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    role="radio"
+                    aria-checked={value.preset === id}
+                    className={value.preset === id ? "on" : ""}
+                    onClick={() => setPreset(id)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="stg-row is-col">
+            <div className="stg-row-info">
+              <div className="stg-row-title">卡片显示要素</div>
+            </div>
+            <div className="stg-chip-row">
+              {([
+                ["state", "阅读状态"],
+                ["score", "个人评分"],
+                ["volume", "卷号"],
+                ["ownership", "拥有方式"],
+                ["author", "作者"],
+                ["quick", "快捷操作"]
+              ] as const).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  aria-pressed={flags[key]}
+                  className={"stg-flag-chip" + (flags[key] ? " on" : "")}
+                  onClick={() => onChange({ ...value, preset: "custom", custom: { ...flags, [key]: !flags[key] } })}
+                >
+                  <span className="stg-flag-dot" aria-hidden="true" />
+                  <span>{label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="stg-row">
+            <div className="stg-row-info">
+              <div className="stg-row-title">卡片书名行数</div>
+              <div className="stg-row-desc">控制封面下方中文书名的展示方式</div>
+            </div>
+            <div className="stg-row-ctrl">
+              <div className="seg" role="radiogroup" aria-label="书名行数">
+                {([
+                  ["none", "隐藏"],
+                  ["one", "单行"],
+                  ["two", "双行"]
+                ] as const).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    role="radio"
+                    aria-checked={flags.title === id}
+                    className={flags.title === id ? "on" : ""}
+                    onClick={() => onChange({ ...value, preset: "custom", custom: { ...flags, title: id } })}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div className="stg-group">
+        <div className="stg-group-head">
+          <span>封面与阅读氛围</span>
+        </div>
+        <div className="stg-card">
+          <div className="stg-row is-col" data-row-id="cover-placeholder">
+            <div className="stg-row-info">
+              <div className="stg-row-title">自动占位封面风格</div>
+              <div className="stg-row-desc">未匹配真实封面的书目自动采用此装帧样式</div>
+            </div>
+            <div className="stg-cover-grid" role="radiogroup" aria-label="自动占位封面">
+              {placeholders.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={value.placeholder === item.id}
+                  data-placeholder-option={item.id}
+                  className={"stg-cover-opt" + (value.placeholder === item.id ? " on" : "")}
+                  onClick={() => onChange({ ...value, placeholder: item.id })}
+                >
+                  <CatalogCover book={previewBook} className="stg-cover-thumb" variant={item.id} />
+                  <span>{item.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="stg-row" data-row-id="cover-tint">
+            <div className="stg-row-info">
+              <div className="stg-row-title">详情侧栏跟随封面取色</div>
+              <div className="stg-row-desc">自动提取当前书目封面主色调，为详情抽屉铺设纸面氛围</div>
+            </div>
+            <div className="stg-row-ctrl">
+              <div className="seg" role="radiogroup" aria-label="详情跟随封面取色">
+                {([
+                  ["off", "关闭"],
+                  ["soft", "轻微"],
+                  ["full", "标准"]
+                ] as const).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    role="radio"
+                    aria-checked={value.tint === id}
+                    data-tint-option={id}
+                    className={value.tint === id ? "on" : ""}
+                    onClick={() => onChange({ ...value, tint: id })}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="stg-row is-col">
+            <div className="stg-row-info">
+              <div className="stg-row-title">实时效果预览</div>
+            </div>
+            <div
+              className="catalog-appearance-preview"
+              aria-label="外观预览"
+              data-tint={value.tint}
+              style={{ "--preview-tone": placeholderTone(previewBook) } as CSSProperties}
+            >
+              <CatalogCover book={previewBook} className="catalog-preview-cover" variant={value.placeholder} />
+              <div className="catalog-preview-detail">
+                <div>书目详情 · {value.density === "compact" ? "紧凑" : value.density === "comfortable" ? "舒适" : "标准"}密度</div>
+                <div>远山书信{flags.author ? " · 林舟" : ""}</div>
+                <div>{flags.state ? "想读" : "书目预览"}{flags.score ? " · ★ 8.6" : ""}{flags.ownership ? " · 实体" : ""}</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div className="stg-group" data-row-id="density-motion">
+        <div className="stg-group-head">
+          <span>密度与动效</span>
+        </div>
+        <div className="stg-card">
+          <div className="stg-row">
+            <div className="stg-row-info">
+              <div className="stg-row-title">界面信息密度</div>
+              <div className="stg-row-desc">调节表格行高、弹窗间距与详情字段留白</div>
+            </div>
+            <div className="stg-row-ctrl">
+              <div className="seg" role="radiogroup" aria-label="界面密度">
+                {([
+                  ["compact", "紧凑"],
+                  ["standard", "标准"],
+                  ["comfortable", "舒适"]
+                ] as const).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    role="radio"
+                    aria-checked={value.density === id}
+                    data-density-option={id}
+                    className={value.density === id ? "on" : ""}
+                    onClick={() => onChange({ ...value, density: id })}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {motionPref && onChangeMotionPref ? (
+            <div className="stg-row">
+              <div className="stg-row-info">
+                <div className="stg-row-title">界面过渡动效</div>
+                <div className="stg-row-desc">减弱抽屉与标签切换动画可提升低配环境流畅度</div>
+              </div>
+              <div className="stg-row-ctrl">
+                <div className="seg" role="radiogroup" aria-label="界面动效">
+                  <button type="button" role="radio" aria-checked={motionPref === "auto"} className={motionPref === "auto" ? "on" : ""} onClick={() => onChangeMotionPref("auto")}>
+                    跟随系统
+                  </button>
+                  <button type="button" role="radio" aria-checked={motionPref === "0"} className={motionPref === "0" ? "on" : ""} onClick={() => onChangeMotionPref("0")}>
+                    开启全部
+                  </button>
+                  <button type="button" role="radio" aria-checked={motionPref === "1"} className={motionPref === "1" ? "on" : ""} onClick={() => onChangeMotionPref("1")}>
+                    减弱动效
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : null}
+        </div>
       </div>
     </div>
-    <button type="button" className="mini xs" onClick={() => onChange(defaultCatalogAppearance())}>恢复书柜与详情外观默认值</button>
-  </section>;
+  );
 }
 const palette = ["#365a50", "#765343", "#475c7d", "#6b516f", "#626037", "#854c55"];
 type CoverBook = Pick<BookRow, "id" | "title" | "cover" | "coverV" | "authors" | "seriesId" | "seriesName" | "seriesIndex" | "mediaType" | "originalTitle">;

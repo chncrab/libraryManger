@@ -1,5 +1,4 @@
 import type { DB } from "../db";
-import { splitLabel } from "./reviewIo";
 import { seriesAuthor, seriesLabel } from "./seriesService";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -10,6 +9,23 @@ type MatchKind = "book" | "series" | "draft" | "orphan";
 export type ReviewMatch = { kind: MatchKind; bookId: string | null; seriesId: number | null; strength: number };
 
 const S = (v: unknown): string => String(v ?? "").trim();
+
+/** 判断 child 是否位于 parent 目录内部（或与之相等），使用规范化相对路径防路径穿越 */
+export function isPathInside(parent: string, child: string): boolean {
+  const rel = path.relative(path.resolve(parent), path.resolve(child));
+  return rel === "" || (rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel));
+}
+
+/** 拆开旧合写标签「作者-《题名》」或纯《题名》 */
+export function splitLabel(v: string): { author: string; title: string } {
+  const s = String(v || "").trim();
+  const m = s.match(/《([^》]+)》/);
+  if (m) {
+    const head = s.slice(0, m.index).replace(/[-_\s]+$/, "").trim();
+    return { author: head, title: m[1].trim() };
+  }
+  return { author: "", title: s.replace(/^[《〈【\s]+|[》〉】\s]+$/g, "").trim() };
+}
 
 /** 仅识别旧合写「作者-《题名》」，普通书名里的《》不拆 */
 export function splitLegacyReviewLabel(value: string): { author: string; title: string } | null {

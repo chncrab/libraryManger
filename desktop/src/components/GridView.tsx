@@ -1,4 +1,5 @@
 import type { BookRow } from "../../shared/types";
+import { formatScore } from "../../shared/readingFeatures";
 import { useShelfZoom } from "./useShelfZoom";
 import { CatalogCover, shelfPresets, type CatalogAppearance } from "./CatalogAppearance";
 import { CoverReadingBadge, coverReadingLabel } from "./CoverReadingBadge";
@@ -12,7 +13,7 @@ export function gradeIcon(grade: string | null): string {
 }
 
 export function ratingText(v: number | null): string {
-  return v && v > 0 ? v.toFixed(1) : "";
+  return v != null && v > 0 ? formatScore(v, "") : "";
 }
 
 interface GridProps {

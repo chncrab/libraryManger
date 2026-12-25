@@ -1,9 +1,8 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { setNasDraftDirty } from "../nas/drafts";
 import type { DraftBookInput } from "../../shared/bookCreation";
 import type { BookPatch, BookRow, CatNode, FieldDef } from "../../shared/types";
 import { localReadingDay } from "../../shared/readingFeatures";
-import { loadJson, saveJson } from "../store";
 import BookAiDraft from "./BookAiDraft";
 import BookEditionsSection, { countEmptyEditionFields } from "./BookEditionsSection";
 import BookIsbnFields from "./BookIsbnFields";
@@ -11,14 +10,18 @@ import { CatalogCover, defaultCatalogAppearance, type CatalogAppearance } from "
 import { CoverReadingBadge } from "./CoverReadingBadge";
 import { DetailCategories, InventoryRail } from "./DetailCatalogControls";
 import {
-  defaultSectionOrder,
+  DetailFieldRow,
+  DetailResizeHandle,
+  DetailSectionCard,
   DetailTitle,
-  editableFieldGroups,
+  EmptyFieldsToggleButton,
   isFoldedAuthorOriginal,
-  type DetailLayout
-} from "./DetailPanel";
+  isHoverDateField,
+  useDetailDrawerWidth,
+  useDetailFieldLayout
+} from "./detailDrawerShared";
 import { draftValuesOf, FieldEditor, patchOf } from "./FieldRenderer";
-import { normalizeFieldOrder } from "./useFieldOrder";
+import SideDrawer from "./SideDrawer";
 import "./fieldOrder.css";
 
 interface Props {
@@ -116,10 +119,7 @@ export default function NewBookDrawer({
   const scrollBody = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [layouts, setLayouts] = useState(() => loadJson<Record<string, DetailLayout>>("detailLayouts", {}));
-  const layout = layouts[scope] || {};
-  const [screen, setScreen] = useState(() => window.innerWidth);
-  const [dragWidth, setDragWidth] = useState<number>();
+  const { layout, saveLayout, screen, width, setDragWidth } = useDetailDrawerWidth(scope);
   const [editingKey, setEditingKey] = useState<string | undefined>("title");
   const [focusedEdit, setFocusedEdit] = useState<string>();
   const [showEmpty, setShowEmpty] = useState<string[]>(() => ["basic", "publication"]);
@@ -127,30 +127,6 @@ export default function NewBookDrawer({
   const [suppressedGhost, setSuppressedGhost] = useState<string | null>(null);
   const [editingEditionIndex, setEditingEditionIndex] = useState<number | null>(null);
   const [reordering, setReordering] = useState(false);
-  const dragKind = useRef<"section" | "field" | "tag" | null>(null);
-  const dragField = useRef<string | null>(null);
-  const dragSection = useRef<string | null>(null);
-  const [overField, setOverField] = useState<string | null>(null);
-  const [overSection, setOverSection] = useState<string | null>(null);
-
-  const width = Math.min(Math.max(300, screen * 0.92), Math.max(320, dragWidth ?? layout.width ?? 460));
-
-  function saveLayout(next: DetailLayout) {
-    const updated = { ...layouts, [scope]: next };
-    setLayouts(updated);
-    saveJson("detailLayouts", updated);
-  }
-
-  useEffect(() => {
-    const onResize = () => setScreen(window.innerWidth);
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
-  }, []);
-
-  useEffect(() => {
-    document.documentElement.style.setProperty("--catalog-detail-width", width + "px");
-    return () => { document.documentElement.style.removeProperty("--catalog-detail-width"); };
-  }, [width]);
 
   useEffect(() => {
     if (!nas) return;
@@ -216,74 +192,21 @@ export default function NewBookDrawer({
   const cancel = () => { if (!saving.current) onClose(); };
 
   const book = previewRow(draft);
-  const usable = fields.filter((field) =>
-    !field.deletedAt && field.builtin !== 3 && field.type !== "image" &&
-    (field.patchKey !== "wishDay" || readingFeatures)
-  );
-  const byKey = new Map(usable.map((field) => [field.key, field]));
-  const keys = usable.filter((field) =>
-    !["categories", "states", "ebookState"].includes(field.patchKey) &&
-    !(field.type === "switch" && (field.patchKey === "wishDay" || field.patchKey === "isReading" || field.patchKey === "isRead"))
-  ).flatMap((field) => field.key === "series" ? [field.key, "series-original"] : [field.key]);
-  const order = normalizeFieldOrder(keys, layout.order ?? loadJson<string[]>("detailFieldOrder", []));
-
-  function sectionOf(key: string): string {
-    const savedGroup = layout.groups?.[key];
-    if (savedGroup && editableFieldGroups.includes(savedGroup)) return savedGroup;
-    const patchKey = byKey.get(key)?.patchKey;
-    if (key === "series-original" || ["seriesName", "seriesIndex", "publishYear", "publishDate", "country"].includes(patchKey || "")) {
-      return "publication";
-    }
-    if (["isRead", "isReading", "wishDay", "readStart", "readDate", "rating"].includes(patchKey || "")) {
-      return "history";
-    }
-    return "basic";
-  }
-
-  function move(source: string, target: string) {
-    const next = order.filter((key) => key !== source);
-    next.splice(order.indexOf(target), 0, source);
-    saveLayout({ ...layout, order: next, groups: { ...layout.groups, [source]: sectionOf(target) } });
-  }
-
-  function moveToGroup(key: string, group: string) {
-    saveLayout({ ...layout, order, groups: { ...layout.groups, [key]: group } });
-  }
-
-  useLayoutEffect(() => {
-    if (!editingKey) return;
-    const field = [...(scrollBody.current?.querySelectorAll<HTMLElement>("[data-field-key]") || [])]
-      .find((node) => node.dataset.fieldKey === editingKey);
-    const input = field?.querySelector<HTMLElement>("input, textarea, select, .mp-show, button:not(.catalog-field-display)");
-    input?.focus();
-  }, [editingKey]);
-
-  const sectionOrder = normalizeFieldOrder(defaultSectionOrder, layout.sectionOrder || [])
-    .filter((id) => newBookSections.has(id) && (id !== "history" || canRecordReading));
-
-  const moveSection = (source: string, target: string) => {
-    const full = normalizeFieldOrder(defaultSectionOrder, layout.sectionOrder || []);
-    const next = full.filter((item) => item !== source);
-    next.splice(full.indexOf(target), 0, source);
-    saveLayout({ ...layout, sectionOrder: next });
-  };
-
-  const moveTag = (orderedTags: string[], source: string, target: string) => {
-    const a = orderedTags.indexOf(source);
-    const bIdx = orderedTags.indexOf(target);
-    if (a < 0 || bIdx < 0 || a === bIdx) return;
-    const nextLocal = [...orderedTags];
-    const [moved] = nextLocal.splice(a, 1);
-    nextLocal.splice(bIdx, 0, moved);
-    const rest = (layout.tagOrder || []).filter((item) => !orderedTags.includes(item));
-    saveLayout({ ...layout, tagOrder: [...nextLocal, ...rest] });
-  };
+  const dnd = useDetailFieldLayout({
+    fields,
+    layout,
+    saveLayout,
+    readingFeatures,
+    excludeImage: true,
+    editingKey,
+    scrollBody
+  });
+  const sectionOrder = dnd.sectionOrder.filter((id) => newBookSections.has(id) && (id !== "history" || canRecordReading));
 
   const row = (key: string) => {
-    const field = byKey.get(key);
+    const field = dnd.byKey.get(key);
     const editable = !field || !canEditField || canEditField(field);
-    const isHoverDate = !!field && field.type === "date" &&
-      (field.patchKey === "wishDay" || field.patchKey === "readStart" || field.patchKey === "readDate");
+    const isHoverDate = isHoverDateField(field);
 
     const body = () => {
       if (editingKey !== key) {
@@ -345,95 +268,33 @@ export default function NewBookDrawer({
     };
 
     return (
-      <div
+      <DetailFieldRow
         key={key}
-        data-field-key={key}
-        className={"detail-row" + (overField === key ? " detail-over" : "")}
-        onDragOver={(event) => {
-          if (dragKind.current !== "field" || !dragField.current || dragField.current === key) return;
-          event.preventDefault();
-          event.stopPropagation();
-          event.dataTransfer.dropEffect = "move";
-          setOverField(key);
-        }}
-        onDragLeave={(event) => {
-          if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
-          setOverField((currentOver) => currentOver === key ? null : currentOver);
-        }}
-        onDrop={(event) => {
-          const source = dragField.current;
-          if (dragKind.current !== "field" || !source) return;
-          event.preventDefault();
-          event.stopPropagation();
-          move(source, key);
-          dragField.current = null;
-          dragKind.current = null;
-          setOverField(null);
+        fieldKey={key}
+        field={field}
+        dnd={dnd}
+        dismissOnBlur={!field || ["text", "longtext", "date", "number", "rating"].includes(field.type)}
+        onFocusEdit={setFocusedEdit}
+        onBlurEdit={(k, dismiss) => {
+          setFocusedEdit((currentFocused) => (currentFocused === k ? undefined : currentFocused));
+          if (dismiss) setEditingKey((currentEditing) => (currentEditing === k ? undefined : currentEditing));
         }}
       >
-        <span>{field?.patchKey === "isReading" && field.label === "正在阅读" ? "在读" : field?.label || "系列原名"}</span>
-        <span
-          className="ctl"
-          onFocusCapture={(event) => {
-            if (event.target instanceof Element && event.target.matches("input, textarea, [contenteditable=true]")) {
-              setFocusedEdit(key);
-            }
-          }}
-          onBlurCapture={(event) => {
-            if (!event.currentTarget.contains(event.relatedTarget)) {
-              setFocusedEdit((currentFocused) => currentFocused === key ? undefined : currentFocused);
-              if (!field || ["text", "longtext", "date", "number", "rating"].includes(field.type)) {
-                setEditingKey((currentEditing) => currentEditing === key ? undefined : currentEditing);
-              }
-            }
-          }}
-        >
-          {body()}
-        </span>
-        <span
-          className="detail-grip"
-          draggable
-          role="button"
-          tabIndex={0}
-          aria-label="调整字段顺序"
-          title="拖动调整位置。Alt 加上下键排序，Alt 加左右键移动分组。"
-          onKeyDown={(event) => {
-            if (!event.altKey) return;
-            const direction = event.key === "ArrowUp" ? -1 : event.key === "ArrowDown" ? 1 : 0;
-            if (direction) {
-              event.preventDefault();
-              const peers = order.filter((item) => sectionOf(item) === sectionOf(key));
-              const target = peers[peers.indexOf(key) + direction];
-              if (target) move(key, target);
-            }
-            if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
-              event.preventDefault();
-              const target = editableFieldGroups[editableFieldGroups.indexOf(sectionOf(key)) + (event.key === "ArrowLeft" ? -1 : 1)];
-              if (target) moveToGroup(key, target);
-            }
-          }}
-          onDragStart={(event) => {
-            dragKind.current = "field";
-            dragField.current = key;
-            event.stopPropagation();
-            event.dataTransfer.effectAllowed = "move";
-            event.dataTransfer.setData("text/plain", key);
-          }}
-          onDragEnd={() => {
-            dragField.current = null;
-            if (dragKind.current === "field") dragKind.current = null;
-            setOverField(null);
-          }}
-        />
-      </div>
+        {body()}
+      </DetailFieldRow>
     );
   };
 
+  const toggleEmptyGroup = (group: string) => {
+    setSuppressedGhost(group);
+    setShowEmpty((values) => values.includes(group) ? values.filter((key) => key !== group) : [...values, group]);
+  };
+
   const fieldGroup = (group: string) => {
-    const list = order.filter((key) => sectionOf(key) === group && (key !== "series-original" || !!(draft.seriesId || draft.seriesName?.trim())));
+    const list = dnd.order.filter((key) => dnd.sectionOf(key) === group && (key !== "series-original" || !!(draft.seriesId || draft.seriesName?.trim())));
     const isEmpty = (key: string) => {
       if (key === "title") return false;
-      const field = byKey.get(key);
+      const field = dnd.byKey.get(key);
       if (!field) return !draft.seriesOriginal;
       if (field.type === "switch") return false;
       if (field.patchKey === "wishDay" || field.patchKey === "readStart" || field.patchKey === "readDate") return false;
@@ -450,18 +311,12 @@ export default function NewBookDrawer({
       </div>
     );
     const headerAction = hidden.length ? (
-      <button
-        type="button"
-        className="catalog-ghost-action catalog-empty-toggle"
-        aria-expanded={showEmpty.includes(group)}
-        onClick={(e) => {
-          e.currentTarget.blur();
-          setSuppressedGhost(group);
-          setShowEmpty((values) => values.includes(group) ? values.filter((key) => key !== group) : [...values, group]);
-        }}
-      >
-        {showEmpty.includes(group) ? "隐藏空字段" : "显示空字段 · " + hidden.length}
-      </button>
+      <EmptyFieldsToggleButton
+        group={group}
+        hiddenCount={hidden.length}
+        showing={showEmpty.includes(group)}
+        onToggle={toggleEmptyGroup}
+      />
     ) : undefined;
     return { content, headerAction };
   };
@@ -475,99 +330,27 @@ export default function NewBookDrawer({
     options?: { className?: string; headerAction?: React.ReactNode }
   ) => {
     const expanded = layout.sections?.[id] ?? initialExpanded;
-    const receivesField = editableFieldGroups.includes(id);
-    const toggle = () => {
-      const focused = document.activeElement;
-      if (focused instanceof HTMLElement && scrollBody.current?.contains(focused)) focused.blur();
-      saveLayout({ ...layout, sections: { ...layout.sections, [id]: !expanded } });
-    };
     return (
-      <section
+      <DetailSectionCard
         key={id}
-        className={"catalog-section" + (options?.className ? " " + options.className : "") +
-          (overSection === id ? " section-over" : "") + (suppressedGhost === id ? " ghost-suppressed" : "")}
-        data-section={id}
-        onMouseLeave={() => setSuppressedGhost((currentGhost) => (currentGhost === id ? null : currentGhost))}
-        onDragOver={(e) => {
-          if (dragKind.current === "section" && dragSection.current && dragSection.current !== id) {
-            e.preventDefault();
-            e.dataTransfer.dropEffect = "move";
-            setOverSection(id);
-          } else if (receivesField && dragKind.current === "field" && dragField.current) {
-            e.preventDefault();
-          }
+        id={id}
+        title={title}
+        hint={hint}
+        expanded={expanded}
+        onToggle={() => {
+          const focused = document.activeElement;
+          if (focused instanceof HTMLElement && scrollBody.current?.contains(focused)) focused.blur();
+          saveLayout({ ...layout, sections: { ...layout.sections, [id]: !expanded } });
         }}
-        onDragLeave={(e) => {
-          if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return;
-          setOverSection((currentOver) => (currentOver === id ? null : currentOver));
-        }}
-        onDrop={(e) => {
-          if (dragKind.current === "section" && dragSection.current) {
-            const source = dragSection.current;
-            e.preventDefault();
-            dragSection.current = null;
-            dragKind.current = null;
-            setOverSection(null);
-            if (source !== id) moveSection(source, id);
-            return;
-          }
-          const source = dragField.current;
-          if (!receivesField || dragKind.current !== "field" || !source || e.defaultPrevented) return;
-          e.preventDefault();
-          dragField.current = null;
-          dragKind.current = null;
-          setOverField(null);
-          moveToGroup(source, id);
-        }}
+        dnd={dnd}
+        keyboardOrder={sectionOrder}
+        suppressedGhost={suppressedGhost}
+        onClearSuppressedGhost={(target) => setSuppressedGhost((currentGhost) => (currentGhost === target ? null : currentGhost))}
+        className={options?.className}
+        headerAction={options?.headerAction}
       >
-        <div className="catalog-section-header">
-          <span
-            className="detail-grip section-grip"
-            draggable
-            role="button"
-            tabIndex={0}
-            aria-label={"调整分组顺序 " + title}
-            title="拖动调整分组顺序。Alt 加上下键排序。"
-            onClick={(e) => e.stopPropagation()}
-            onKeyDown={(event) => {
-              if (!event.altKey) return;
-              const dir = event.key === "ArrowUp" ? -1 : event.key === "ArrowDown" ? 1 : 0;
-              if (!dir) return;
-              event.preventDefault();
-              const target = sectionOrder[sectionOrder.indexOf(id) + dir];
-              if (target) moveSection(id, target);
-            }}
-            onDragStart={(event) => {
-              dragKind.current = "section";
-              dragSection.current = id;
-              event.stopPropagation();
-              event.dataTransfer.effectAllowed = "move";
-              event.dataTransfer.setData("text/plain", id);
-            }}
-            onDragEnd={() => {
-              dragSection.current = null;
-              if (dragKind.current === "section") dragKind.current = null;
-              setOverSection(null);
-            }}
-          />
-          <button
-            type="button"
-            className="catalog-section-heading"
-            aria-label={title}
-            title={hint ? `${title}：${hint}` : undefined}
-            aria-expanded={expanded}
-            onClick={toggle}
-          >
-            <span>{title}</span>
-          </button>
-          {expanded ? options?.headerAction : null}
-          {hint ? <small className="catalog-section-hint" onClick={toggle}>{hint}</small> : null}
-          <button type="button" className="catalog-section-chevron" tabIndex={-1} aria-hidden="true" onClick={toggle}>
-            {expanded ? "⌄" : "›"}
-          </button>
-        </div>
-        {expanded ? <div className="catalog-section-body">{content}</div> : null}
-      </section>
+        {content}
+      </DetailSectionCard>
     );
   };
 
@@ -655,8 +438,8 @@ export default function NewBookDrawer({
             editable={!busy}
             canCreate={canCreateCategory && modern}
             tagOrder={layout.tagOrder}
-            onMoveTag={!busy ? moveTag : undefined}
-            dragKind={dragKind}
+            onMoveTag={!busy ? dnd.moveTag : undefined}
+            dragKind={dnd.dragKind}
             adding={addingTags}
             onAddingChange={setAddingTags}
             onAdd={(name, create) => change({
@@ -697,40 +480,31 @@ export default function NewBookDrawer({
   };
 
   return (
-    <>
-      <div className="mask drawer-mask on" onClick={cancel} />
-      <aside
-        className="drawer catalog-detail on new-book-drawer"
-        ref={drawer}
-        role="dialog"
-        aria-modal="true"
-        aria-label="新增书目"
-        onKeyDown={(event) => {
-          const t = event.target instanceof HTMLElement ? event.target : null;
-          if (t && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.closest("dialog[open]"))) return;
-          if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing) return;
-          if (document.querySelector(".ctx, dialog[open], .book-ai-dialog, .aiwb-mask")) return;
-          event.preventDefault();
-          event.stopPropagation();
-          cancel();
-        }}
-      >
-        <div
-          className="catalog-detail-resize"
-          role="separator"
-          aria-label="调整详情宽度"
-          aria-orientation="vertical"
-          tabIndex={0}
-          onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); }}
-          onPointerMove={(e) => { if (e.currentTarget.hasPointerCapture(e.pointerId)) setDragWidth(window.innerWidth - e.clientX); }}
-          onPointerUp={() => { saveLayout({ ...layout, width }); setDragWidth(undefined); }}
-          onPointerCancel={() => setDragWidth(undefined)}
-          onKeyDown={(e) => {
-            if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
-            e.preventDefault();
-            saveLayout({ ...layout, width: Math.max(320, Math.min(screen * 0.92, width + (e.key === "ArrowLeft" ? 16 : -16))) });
-          }}
-        />
+    <SideDrawer
+      ref={drawer}
+      open
+      onClose={cancel}
+      drawerClassName="catalog-detail new-book-drawer"
+      role="dialog"
+      ariaModal
+      ariaLabel="新增书目"
+      onKeyDown={(event) => {
+        const t = event.target instanceof HTMLElement ? event.target : null;
+        if (t && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.closest("dialog[open]"))) return;
+        if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing) return;
+        if (document.querySelector(".ctx, dialog[open], .aiwb-mask")) return;
+        event.preventDefault();
+        event.stopPropagation();
+        cancel();
+      }}
+    >
+      <DetailResizeHandle
+        layout={layout}
+        width={width}
+        screen={screen}
+        setDragWidth={setDragWidth}
+        saveLayout={saveLayout}
+      />
         <div className={"dwrap" + (reordering ? " reordering" : "")}>
           <div className="dh">
             <h2>新增书目</h2>
@@ -806,7 +580,6 @@ export default function NewBookDrawer({
             </span>
           </div>
         </div>
-      </aside>
-    </>
+    </SideDrawer>
   );
 }

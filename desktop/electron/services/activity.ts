@@ -101,8 +101,8 @@ export function recordActivity(database: DB | (() => DB), owner: string, name: s
     }
     if (!changes.length) return result;
     init(db);
-    const group = args.at(-1);
-    const batch = typeof group === "string" && /^batch-[0-9a-f-]{36}$/.test(group) ? group : randomUUID();
+    const batchArg = [...args].reverse().find((arg) => typeof arg === "string" && /^batch-[0-9a-f-]{36}$/.test(arg));
+    const batch = typeof batchArg === "string" ? batchArg : randomUUID();
     db.prepare("DELETE FROM book_activity WHERE owner=? AND undone=1").run(owner);
     const last = db.prepare("SELECT * FROM book_activity WHERE owner=? ORDER BY seq DESC LIMIT 1")
       .get(owner) as (RecordRow & {batch:string}) | undefined;

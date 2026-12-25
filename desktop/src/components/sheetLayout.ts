@@ -6,13 +6,12 @@ import { normalizeFieldOrder } from "./useFieldOrder";
 type Layout = { widths: Record<string, number>; order: string[]; frozen: string[]; hidden?: string[] };
 type Layouts = Record<string, Layout>;
 const key = "sheetLayouts";
-export const seriesSheet = "series-completion";
 
 function readLayout(id: string): Layout {
   const saved = loadJson<Layouts>(key, {})[id];
   return {
-    widths: saved?.widths || loadJson(id === seriesSheet ? "seriesCompletionColumnWidths" : "bookColumnWidths", {}),
-    order: saved?.order || (id === seriesSheet ? [] : loadJson("bookFieldOrder", [])),
+    widths: saved?.widths || loadJson("bookColumnWidths", {}),
+    order: saved?.order || loadJson("bookFieldOrder", []),
     frozen: saved?.frozen || [],
     hidden: saved?.hidden
   };

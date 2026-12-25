@@ -17,6 +17,7 @@ import {
   yearBands,
   yearRange
 } from "../../shared/readScale";
+import { localReadingDay } from "../../shared/readingFeatures";
 import type { ReadEntry, ReadStats } from "../../shared/types";
 import "./readViews.css";
 
@@ -62,11 +63,6 @@ function parseRange(s: string | null): { y0: number; y1: number } | null {
   const y1 = Number(m[2]);
   if (!(y0 >= 1900 && y1 >= y0 && y1 <= 2200)) return null;
   return { y0, y1 };
-}
-
-function localDay(): string {
-  const n = new Date();
-  return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, "0")}-${String(n.getDate()).padStart(2, "0")}`;
 }
 
 function clampYears(day: number, y0: number, y1: number): number {
@@ -158,7 +154,7 @@ function YearBox({
 }
 
 export default function ReadView({ ver, onPick, detailOpen, nas, readingFeatures, canRecordReading, onSaved, externalMode, embedded }: Props) {
-  const todayStr = useMemo(localDay, []);
+  const todayStr = useMemo(localReadingDay, []);
   const today = useMemo(() => dayNum(todayStr), [todayStr]);
   const currentY = dayParts(today).y;
 

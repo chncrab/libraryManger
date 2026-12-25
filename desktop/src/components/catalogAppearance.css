@@ -23,7 +23,7 @@
 .catalog-flags label { display: inline-flex; align-items: center; gap: 3px; }
 .catalog-appearance-settings select { color: var(--fg); background: var(--ctrl-bg); border: 1px solid var(--ctrl-border); padding: 3px 5px; }
 .catalog-placeholder { container-type: inline-size; isolation: isolate; position: relative; overflow: hidden; color: #fff3de; background: var(--book-tone); }
-.catalog-placeholder.cov, .catalog-placeholder.dc, .catalog-placeholder.scov, .catalog-placeholder.catalog-preview-cover {
+.catalog-placeholder.cov, .catalog-placeholder.dc, .catalog-placeholder.scov, .catalog-placeholder.catalog-preview-cover, .catalog-placeholder.stg-cover-thumb {
   display: flex; flex-direction: column; justify-content: space-between; gap: 4px; padding: 8%;
 }
 .catalog-appearance-preview { display: flex; align-items: stretch; gap: var(--catalog-gap); margin-block: 8px; }

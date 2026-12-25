@@ -269,8 +269,7 @@ fs.watchFile(closeRequest, { interval: 100, persistent: false }, (stat) => {
   const openSettings = () => run(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: ",", ctrlKey: true, bubbles: true })));
   const closeSettings = () => run(() => document.querySelector(".settings-dlg .xbtn").click());
   const setContextPreference = (mode, choice) => run((label, value) => {
-    const row = [...document.querySelectorAll(".settings-dlg label.settings-row")].find((item) => item.firstChild?.textContent === label);
-    const select = row.querySelector("select");
+    const select = document.querySelector(`.settings-dlg select[data-context-filter="${label}"]`);
     select.value = value;
     select.dispatchEvent(new Event("change", { bubbles: true }));
   }, mode, choice);
@@ -715,14 +714,18 @@ fs.watchFile(closeRequest, { interval: 100, persistent: false }, (stat) => {
       return !!option;
     }, title);
     const toolbarAction = label => run(name => {
-      const button = [...document.querySelectorAll(".toolbar-actions button")].find(item => item.textContent.trim() === name);
+      const button = [...document.querySelectorAll(".floating-batch-dock button, .toolbar-actions button")]
+        .find(item => item.textContent.trim() === name || item.getAttribute("aria-label") === name);
       button?.click();
     }, label);
     check("普通表格隐藏选择列", !(await query(".table th.sheet-gutter")));
     await moreOperation("批量编辑");
-    await until("开启后显示选择列和三项操作", () => run(() =>
-      !!document.querySelector(".table th.sheet-gutter") &&
-      ["批量拷贝", "批量删除", "关闭批量选择"].every(label => document.querySelector(".toolbar-actions").textContent.includes(label))));
+    await until("开启后显示选择列和浮动批量栏三项操作", () => run(() => {
+      const dock = document.querySelector(".floating-batch-dock");
+      return !!document.querySelector(".table th.sheet-gutter") && !!dock &&
+        ["批量拷贝", "批量删除"].every(label => dock.textContent.includes(label)) &&
+        !!dock.querySelector('button[aria-label="关闭批量选择"]');
+    }));
     const original = "银河英雄传说 1 黎明篇";
     for (const number of [1, 2]) {
       check("勾选源书 " + number, await selectBook(original));
@@ -739,8 +742,8 @@ fs.watchFile(closeRequest, { interval: 100, persistent: false }, (stat) => {
     await run(() => document.querySelector(".cfm .danger").click());
     await until("移除两个副本", async () => (await count(BOOK_ROWS)) === 11);
     await toolbarAction("关闭批量选择");
-    await until("关闭后隐藏选择和工具栏控件", async () =>
-      !(await query(".table th.sheet-gutter")) && !(await totalText()).includes("批量拷贝"));
+    await until("关闭后隐藏选择列和浮动批量栏", async () =>
+      !(await query(".table th.sheet-gutter")) && !(await query(".floating-batch-dock")));
     await run(() => document.querySelector(".table tbody td.title").dispatchEvent(
       new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 200, clientY: 160 })));
     await until("右键批量编辑入口", () => run(() => {
@@ -948,7 +951,7 @@ fs.watchFile(closeRequest, { interval: 100, persistent: false }, (stat) => {
 
     await createView({ preset: "系列小说", name: "乙系列表格", layout: "表格" });
     await until("乙表格 3 行", async () => (await count(SERIES_ROWS)) === 3, 10000);
-    const heads = await run(() => [...document.querySelectorAll(".sertable thead th")].map((e) => e.textContent.trim()));
+    const heads = await run(() => [...document.querySelectorAll(".sertable thead th")].map((e) => e.textContent.replace(/[↑↓]/g, "").trim()));
     check("系列表格列出约定的五列", heads.join("|") === "系列名|原名|册数|已读|均分", heads.join("|"));
     const firstCells = await run(() => [...document.querySelectorAll(".sertable tbody tr:first-child td")].map((e) => e.textContent.trim()));
     check("系列表格一行五格，册数与已读是数字", firstCells.length === 5 && /^\d+$/.test(firstCells[2]) && /^\d+$/.test(firstCells[3]), firstCells.join(" / "));
@@ -1152,7 +1155,7 @@ fs.watchFile(closeRequest, { interval: 100, persistent: false }, (stat) => {
     check("删空后重开不补预设", (await tabNames()).join("|") === "全部", (await tabNames()).join(" / "));
     check("删空后重开配置仍为空", (await viewsApi()).status === "empty");
 
-    /* ---- 十一、书库和书评共用搜索位置，各自搜索 ---- */
+    /* ---- 十一、导航切换、阅读记录与统计抽屉、书库搜索保留 ---- */
     const created = await run(async () => Promise.all([
       window.api.createReview({ bookId: "n1", md: "窗口测试唯一正文" }),
       window.api.createReview({ bookId: "m1", md: "另一篇合成书评" })
@@ -1166,14 +1169,55 @@ fs.watchFile(closeRequest, { interval: 100, persistent: false }, (stat) => {
       button.click();
       return true;
     }, label);
-    assert(await openPage("书评"), "找不到书评入口");
+    const openSubtab = (label) => run((name) => {
+      const button = [...document.querySelectorAll(".ws-subnav-tab")].find((b) => b.textContent.trim() === name);
+      if (!button) return false;
+      button.click();
+      return true;
+    }, label);
+    assert(await openPage("首页"), "找不到首页入口");
+    await until("首页加载", () => query(".rh-scroll"), 10000);
+    assert(await openPage("书库"), "找不到书库入口");
+    await until("切回书库时首页不残留且临时搜索保留", async () => !(await query(".rh-scroll")) && (await count(BOOK_ROWS)) === 5 && (await searchValue()) === "星海", 10000);
+
+    assert(await openPage("阅读记录"), "找不到阅读记录入口");
+    await until("阅读记录二级栏加载", () => query(".ws-subnav-tab"), 10000);
+    check("阅读记录页无顶栏通用搜索框", !(await query(".topbar .search")));
+    assert(await openSubtab("笔记与书评"), "找不到笔记与书评子页");
     await until("书评列表加载", async () => (await count(".rvi")) === 2, 10000);
-    check("书评仅保留第二行搜索框", (await count(".topbar .search[aria-label='搜索书评']")) === 1 && !(await query(".rvs-q")));
-    await setSearch("测试唯一正文");
+    check("写作工作台提供内联搜索框且顶栏无重复搜索框", (await count(".ws-search input[aria-label='搜索笔记与书评']")) === 1 && !(await query(".topbar .search")));
+    await run(() => {
+      const input = document.querySelector(".ws-search input[aria-label='搜索笔记与书评']");
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, "测试唯一正文");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
     await until("书评正文关键词生效", async () => (await count(".rvi")) === 1, 10000);
     check("按正文过滤出对应书评", (await run(() => document.querySelector(".rvi-t").textContent)).includes("银河英雄传说"));
-    assert(await openPage("阅读记录"), "找不到阅读记录入口");
-    await until("阅读页无通用搜索框", async () => !(await query(".topbar .search")));
+
+    assert(await openSubtab("统计"), "找不到阅读统计子页");
+    await until("阅读统计卡片加载", async () => (await count(".ra-card")) === 4, 10000);
+    check("阅读统计精简为 4 张卡片且不含已移除卡片", await run(() => {
+      const titles = [...document.querySelectorAll(".ra-card h2")].map((h) => h.textContent?.trim() || "");
+      return titles.length === 4 && !titles.includes("入藏与读完") && !titles.includes("等待时间");
+    }));
+    const openedAnalyticsDrawer = await run(() => {
+      const btn = document.querySelector(".ra-bar-btn:not(:disabled), .ra-rank, .ra-tag-btn");
+      if (!btn) return false;
+      btn.click();
+      return true;
+    });
+    if (openedAnalyticsDrawer) {
+      await until("统计右侧明细抽屉打开", () => query(".drawer.ra-drawer.on"), 10000);
+      check("统计明细抽屉层级高于遮罩（不被模糊遮罩覆盖）", await run(() => {
+        const drawer = document.querySelector(".drawer.ra-drawer.on");
+        const mask = drawer?.previousElementSibling;
+        return !!drawer && !!mask && mask.classList.contains("mask") &&
+          Number(getComputedStyle(drawer).zIndex) > Number(getComputedStyle(mask).zIndex);
+      }));
+      await run(() => document.querySelector(".drawer.ra-drawer.on")?.previousElementSibling?.click());
+      await until("点击统计遮罩空白处关闭抽屉", async () => !(await query(".drawer.ra-drawer.on")), 10000);
+    }
+
     await clickTab("全部");
     await until("切回书库时临时搜索保留", async () => (await count(BOOK_ROWS)) === 5 && (await searchValue()) === "星海", 10000);
 
@@ -1196,164 +1240,118 @@ fs.watchFile(closeRequest, { interval: 100, persistent: false }, (stat) => {
         ["basic", "publication", "inventory", "tags", "history"].every((id) => sections.includes(id));
     }));
     assert(await namedButton(".new-book-drawer", "AI 补全"));
-    await until("点击 AI 补全弹出详情框", () => query(".book-ai-dialog"));
-    check("AI 补全弹窗展示我的输入、Skill 与实时输出", await run(() => {
-      const dlg = document.querySelector(".book-ai-dialog");
-      const mask = document.querySelector(".book-ai-mask");
+    await until("点击 AI 补全弹出统一工作台", () => query(".aiwb-shell"));
+    check("AI 工作台展示线索输入、Skill 开关与单书表单", await run(() => {
+      const dlg = document.querySelector(".aiwb-shell");
+      const mask = document.querySelector(".aiwb-mask");
       if (!dlg || !mask) return false;
       const rect = dlg.getBoundingClientRect();
       const centerHit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
       const text = dlg.textContent || "";
-      return Number(getComputedStyle(dlg).zIndex) > Number(getComputedStyle(mask).zIndex) &&
-        !!centerHit && dlg.contains(centerHit) &&
-        !!dlg.querySelector('[data-ai-section="input"]') &&
-        !!dlg.querySelector('input[aria-label="原版 ISBN"]') &&
-        !!dlg.querySelector('input[aria-label="藏书 ISBN"]') &&
-        !!dlg.querySelector('[data-ai-section="skill"]') &&
-        !!dlg.querySelector('[data-ai-section="output"]') &&
-        text.includes("我的输入") && text.includes("Skill") && text.includes("AI 实时输出");
+      return !!centerHit && dlg.contains(centerHit) &&
+        !!dlg.querySelector('input[aria-label="藏本 ISBN"]') &&
+        text.includes("维基检索") && text.includes("豆瓣 ISBN") && text.includes("Skill 规则");
     }));
-    check("检索工具默认开启维基、关闭豆瓣，填入藏书 ISBN 后自动开启并支持手动切换", await run(() => {
-      const dlg = document.querySelector(".book-ai-dialog");
+    check("检索工具默认开启维基、关闭豆瓣，填入藏本 ISBN 后自动开启并支持手动切换", await run(() => {
+      const dlg = document.querySelector(".aiwb-shell");
       if (!dlg) return false;
-      const buttons = [...dlg.querySelectorAll(".book-ai-tool-toggle")];
-      const wikiBtn = buttons.find((b) => b.textContent?.includes("维基检索"));
-      const doubanBtn = buttons.find((b) => b.textContent?.includes("豆瓣 ISBN 检索"));
-      const editionInput = dlg.querySelector('input[aria-label="藏书 ISBN"]');
+      const pills = [...dlg.querySelectorAll(".aiwb-pill")];
+      const wikiBtn = pills.find((b) => b.textContent?.includes("维基检索"));
+      const doubanBtn = pills.find((b) => b.textContent?.includes("豆瓣 ISBN"));
+      const editionInput = dlg.querySelector('input[aria-label="藏本 ISBN"]');
       if (!wikiBtn || !doubanBtn || !editionInput) return false;
-      if (wikiBtn.getAttribute("aria-pressed") !== "true" || doubanBtn.getAttribute("aria-pressed") !== "false") return false;
+      if (!wikiBtn.classList.contains("on") || doubanBtn.classList.contains("on")) return false;
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(editionInput, "9787513358347");
       editionInput.dispatchEvent(new Event("input", { bubbles: true }));
       return true;
     }));
-    await until("填写藏书 ISBN 自动打开豆瓣 ISBN 检索", () => run(() => {
-      const btn = [...document.querySelectorAll(".book-ai-dialog .book-ai-tool-toggle")]
-        .find((b) => b.textContent?.includes("豆瓣 ISBN 检索"));
-      return btn?.getAttribute("aria-pressed") === "true";
+    await until("填写藏本 ISBN 自动打开豆瓣 ISBN 检索", () => run(() => {
+      const btn = [...document.querySelectorAll(".aiwb-shell .aiwb-pill")]
+        .find((b) => b.textContent?.includes("豆瓣 ISBN"));
+      return !!btn?.classList.contains("on");
     }));
     assert(await run(() => {
-      const buttons = [...document.querySelectorAll(".book-ai-dialog .book-ai-tool-toggle")];
-      const wikiBtn = buttons.find((b) => b.textContent?.includes("维基检索"));
-      const doubanBtn = buttons.find((b) => b.textContent?.includes("豆瓣 ISBN 检索"));
+      const pills = [...document.querySelectorAll(".aiwb-shell .aiwb-pill")];
+      const wikiBtn = pills.find((b) => b.textContent?.includes("维基检索"));
+      const doubanBtn = pills.find((b) => b.textContent?.includes("豆瓣 ISBN"));
       if (!wikiBtn || !doubanBtn) return false;
       wikiBtn.click();
       doubanBtn.click();
       return true;
     }));
-    await until("可手动点击关闭/打开维基和豆瓣检索工具", () => run(() => {
-      const buttons = [...document.querySelectorAll(".book-ai-dialog .book-ai-tool-toggle")];
-      const wikiBtn = buttons.find((b) => b.textContent?.includes("维基检索"));
-      const doubanBtn = buttons.find((b) => b.textContent?.includes("豆瓣 ISBN 检索"));
-      return wikiBtn?.getAttribute("aria-pressed") === "false" && doubanBtn?.getAttribute("aria-pressed") === "false";
+    await until("可手动点击关闭维基和豆瓣检索工具", () => run(() => {
+      const pills = [...document.querySelectorAll(".aiwb-shell .aiwb-pill")];
+      const wikiBtn = pills.find((b) => b.textContent?.includes("维基检索"));
+      const doubanBtn = pills.find((b) => b.textContent?.includes("豆瓣 ISBN"));
+      return !wikiBtn?.classList.contains("on") && !doubanBtn?.classList.contains("on");
     }));
-    assert(await namedButton(".book-ai-dialog", "关闭"));
-    await until("关闭 AI 补全弹窗后保留新增抽屉", async () => !(await query(".book-ai-dialog")) && !!(await query(".new-book-drawer")));
+    assert(await namedButton(".aiwb-shell", "关闭"));
+    await until("关闭 AI 工作台后保留新增抽屉", async () => !(await query(".aiwb-shell")) && !!(await query(".new-book-drawer")));
     assert(await namedButton(".new-book-drawer", "取消"));
     check("取消新增书目不插表格行", (await count(BOOK_ROWS)) === 11);
-    assert(await namedButton(".toolbar", "新增行"));
+    assert(await namedButton(".toolbar", "更多新增"));
+    await until("展开更多新增菜单", () => query(".pill-cta-pop"));
+    assert(await namedButton(".pill-cta-pop", "新增行"));
     await until("新增行直接写入表格", async () => (await count(BOOK_ROWS)) === 12);
     check("新增行不打开录入抽屉", !(await query(".new-book-drawer")));
-    await run(() => document.querySelector(".nas-more-trigger").click());
-    assert(await namedButton(".nas-account-panel", "批量补全系列…"));
-    await until("批量补全打开独立窗口", () => query(".series-completion"));
+    assert(await namedButton(".toolbar", "更多新增"));
+    await until("展开更多新增菜单以进入 AI 录入", () => query(".pill-cta-pop"));
+    assert(await namedButton(".pill-cta-pop", "AI 录入"));
+    await until("AI 录入打开统一工作台", () => query(".aiwb-shell"));
+    assert(await namedButton(".aiwb-mode-switch", "整个系列"));
+    await until("切换到整个系列模式", () => query(".aiwb-shell.mode-series .aiwb-table"));
     assert(await run(() => {
-      const select = document.querySelector(".series-completion select");
+      const select = document.querySelector(".aiwb-shell.mode-series .aiwb-clue-bar select");
       const option = [...select.options].find((item) => item.textContent.includes("星海纪行"));
       if (!option) return false;
       select.value = option.value;
       select.dispatchEvent(new Event("change", { bubbles: true }));
       return true;
     }));
-    await until("系列卷目载入", () => query('.series-completion tbody input[aria-label="书名"]'));
-    check("批量补全系列隐藏阅读/书评列并展示原版与现版 ISBN 列", await run(() => {
-      const headers = [...document.querySelectorAll(".series-completion thead th")].map((th) => th.textContent?.trim() || "");
+    await until("系列核对表加载并展示原版与现版 ISBN 列", () => run(() => {
+      const headers = [...document.querySelectorAll(".aiwb-shell.mode-series .aiwb-table thead th")]
+        .map((th) => th.textContent?.trim() || "");
       return ["原版 ISBN", "现版 ISBN", "初版出版社", "现版出版社"].every((name) => headers.includes(name)) &&
         ["书评", "备注", "评分", "阅读开始", "阅读结束", "想读时间", "已读"].every((name) => !headers.includes(name));
     }));
-    await until("批量补全入场动画结束", () => run(() => {
-      const el = document.querySelector(".series-completion");
-      return !!el && el.getAnimations().every((anim) => anim.playState !== "running");
-    }));
-    const beforeDropH = await run(() => document.querySelector(".series-completion").getBoundingClientRect().height);
-    assert(await run(() => {
-      const show = document.querySelector(".series-completion tbody tr .mp-show");
-      if (!show) return false;
-      show.click();
-      return true;
-    }));
-    await until("批量补全下拉菜单以浮动弹层打开", () => query("body > .mp-pop.mp-pop-portal"));
-    const afterDropH = await run(() => document.querySelector(".series-completion").getBoundingClientRect().height);
-    check(`点击拥有/分类下拉时批量补全窗口高度不跳动 (${beforeDropH} -> ${afterDropH})`, Math.abs(afterDropH - beforeDropH) <= 1);
-    await run(() => document.querySelector(".series-completion .cad-h").dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
-    await until("点击空白处收起浮动下拉", async () => !(await query("body > .mp-pop.mp-pop-portal")));
-
-    assert(await namedButton(".series-completion", "输入现版 ISBN"));
-    await until("展开现版 ISBN 批量输入框", () => query('.series-completion textarea[aria-label="批量现版书 ISBN"]'));
+    assert(await namedButton(".aiwb-shell.mode-series", "批量填 ISBN"));
+    await until("展开现版 ISBN 批量输入框", () => query(".aiwb-batch-isbn textarea"));
     await run(() => {
-      const area = document.querySelector('.series-completion textarea[aria-label="批量现版书 ISBN"]');
+      const area = document.querySelector(".aiwb-batch-isbn textarea");
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(area, "9787513358347\n2: 9787559670557");
       area.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    assert(await namedButton(".series-completion", "填入各卷"));
-    await until("批量现版 ISBN 填入各卷表格", () => run(() => {
-      const inputs = [...document.querySelectorAll('.series-completion input[aria-label="现版 ISBN"]')];
-      return inputs.length === 2 && inputs[0].value === "9787513358347" && inputs[1].value === "9787559670557";
+    assert(await namedButton(".aiwb-batch-isbn", "填入表格"));
+    await until("批量现版 ISBN 填入表格并自动开启豆瓣检索", () => run(() => {
+      const douban = [...document.querySelectorAll(".aiwb-shell.mode-series .aiwb-pill")]
+        .find((b) => b.textContent?.includes("豆瓣 ISBN"));
+      const inputs = [...document.querySelectorAll(".aiwb-shell.mode-series tbody tr")]
+        .map((tr) => [...tr.querySelectorAll("input.aiwb-cell-isbn")].map((i) => i.value));
+      return !!douban?.classList.contains("on") &&
+        inputs.some((vals) => vals.includes("9787513358347")) &&
+        inputs.some((vals) => vals.includes("9787559670557"));
     }));
-    assert(await run(() => {
-      const rmButtons = [...document.querySelectorAll(".series-completion tbody button")].filter((b) => b.textContent?.trim() === "移除");
-      if (rmButtons.length < 2) return false;
-      rmButtons[1].click();
-      return true;
-    }));
-    await until("移除多余演示行保留首行现版 ISBN", () => run(() =>
-      document.querySelectorAll(".series-completion tbody tr").length === 1));
-
-    assert(await namedButton(".series-completion", "AI 补全"));
-    await until("批量补全点击 AI 补全弹出统一详情框", () => query(".book-ai-dialog"));
-    check("批量补全系列 AI 弹窗与新增书目对齐（前台、多行现版 ISBN 同步与自动开启豆瓣）", await run(() => {
-      const dlg = document.querySelector(".book-ai-dialog");
-      const mask = document.querySelector(".book-ai-mask");
-      if (!dlg || !mask) return false;
-      const rect = dlg.getBoundingClientRect();
-      const centerHit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
-      const buttons = [...dlg.querySelectorAll(".book-ai-tool-toggle")];
-      const wikiBtn = buttons.find((b) => b.textContent?.includes("维基检索"));
-      const doubanBtn = buttons.find((b) => b.textContent?.includes("豆瓣 ISBN 检索"));
-      const editionArea = dlg.querySelector('textarea[aria-label="藏书 ISBN"]');
-      const firstInput = dlg.querySelector('input[aria-label="原版 ISBN"]');
-      const text = dlg.textContent || "";
-      if (!(Number(getComputedStyle(dlg).zIndex) > Number(getComputedStyle(mask).zIndex) &&
-          !!centerHit && dlg.contains(centerHit) &&
-          !!firstInput && !!editionArea && !!wikiBtn && !!doubanBtn &&
-          editionArea.value.includes("9787513358347") &&
-          wikiBtn.getAttribute("aria-pressed") === "true" &&
-          doubanBtn.getAttribute("aria-pressed") === "true" &&
-          text.includes("我的输入") && text.includes("系列：星海纪行") &&
-          text.includes("Skill") && text.includes("AI 实时输出"))) return false;
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(editionArea, "");
-      editionArea.dispatchEvent(new Event("input", { bubbles: true }));
-      return true;
-    }));
-    await until("清空系列 AI 弹窗现版 ISBN 后自动关闭豆瓣 ISBN 检索", () => run(() => {
-      const btn = [...document.querySelectorAll(".book-ai-dialog .book-ai-tool-toggle")]
-        .find((b) => b.textContent?.includes("豆瓣 ISBN 检索"));
-      return btn?.getAttribute("aria-pressed") === "false";
-    }));
-    assert(await namedButton(".book-ai-dialog", "关闭"));
-    await until("关闭系列 AI 弹窗后保留批量补全窗口", async () => !(await query(".book-ai-dialog")) && !!(await query(".series-completion")));
     await run(() => {
-      const write = (selector, value) => {
-        const input = document.querySelector(selector);
+      const rows = [...document.querySelectorAll(".aiwb-shell.mode-series tbody tr")];
+      const setVal = (input, value) => {
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, value);
         input.dispatchEvent(new Event("input", { bubbles: true }));
       };
-      write('.series-completion input[aria-label="现版 ISBN"]', "");
-      write('.series-completion input[aria-label="书名"]', "星海纪行合成补卷");
-      write('.series-completion input[aria-label="卷号"]', "3");
+      if (rows[0]) {
+        const idxIn = rows[0].querySelector("td.aiwb-c1 input");
+        const titleIn = rows[0].querySelector("td.aiwb-c2 input");
+        if (idxIn) setVal(idxIn, "3");
+        if (titleIn) setVal(titleIn, "星海纪行合成补卷");
+        rows[0].querySelectorAll("input.aiwb-cell-isbn").forEach((i) => setVal(i, ""));
+      }
+      rows.slice(1).forEach((tr) => {
+        const chk = tr.querySelector("td.aiwb-c0 input[type='checkbox']");
+        if (chk?.checked) chk.click();
+      });
     });
     check("确认前补卷未入库", (await count(BOOK_ROWS)) === 12);
-    assert(await namedButton(".series-completion", "确定添加 1 卷"));
-    await until("确认后补卷入库并关闭窗口", async () => !await query(".series-completion") && (await count(BOOK_ROWS)) === 13);
+    assert(await namedButton(".aiwb-foot", "批量入库（1 卷）"));
+    await until("确认后补卷入库并关闭窗口", async () => !(await query(".aiwb-shell")) && (await count(BOOK_ROWS)) === 13);
 
     const aiConfig = path.join(work, "profile", "book-ai.json");
     const { BOOK_AI_PUBLICATION_DATE_RULE, DEFAULT_BOOK_AI_PROMPT } = require("../dist-electron/shared/bookAi.js");
@@ -1384,14 +1382,29 @@ fs.watchFile(closeRequest, { interval: 100, persistent: false }, (stat) => {
     await closeSettings();
     await openAiSettings();
     check("重新打开设置读取保存的豆瓣间隔", await getInterval() === "95");
-    assert(await namedButton(".settings-dlg", "皮肤"));
-    await until("外观设置已打开", () => query(".catalog-appearance-preview"));
-    for (const [label, value] of [["详情跟随封面取色", "full"], ["界面密度", "compact"], ["自动占位封面", "cloth"]]) {
-      await run((name, next) => {
-        const select = document.querySelector(`.catalog-appearance-settings select[aria-label="${name}"]`);
-        select.value = next;
-        select.dispatchEvent(new Event("change", { bubbles: true }));
-      }, label, value);
+    await run(() => {
+      const input = document.querySelector('.settings-dlg input[aria-label="搜索设置项"]');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, "占位封面");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await until("跨页设置搜索命中占位封面", () => query(".stg-sr-item"));
+    await run(() => document.querySelector(".stg-sr-item").click());
+    await until("点击搜索结果直达书柜与显示页", () => query(".catalog-appearance-preview"));
+    assert(await namedButton(".settings-dlg", "外观与配色"));
+    await until("外观与配色二级切换可用", () => query(".stg-sub-pills"));
+    assert(await namedButton(".settings-dlg", "书柜与显示"));
+    await until("书柜与显示页重新打开", () => query(".catalog-appearance-preview"));
+    for (const selector of [
+      '.catalog-appearance-settings [data-tint-option="full"]',
+      '.catalog-appearance-settings [data-density-option="compact"]',
+      '.catalog-appearance-settings [data-placeholder-option="cloth"]'
+    ]) {
+      assert(await run((sel) => {
+        const btn = document.querySelector(sel);
+        if (!btn) return false;
+        btn.click();
+        return true;
+      }, selector));
     }
     await until("界面外观落盘", () => {
       const saved = readConfig().viewPreferences.catalogAppearance;

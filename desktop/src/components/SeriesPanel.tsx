@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import api, { coverUrl } from "../api";
 import type { BookRow, SeriesInfo, SeriesPatch } from "../../shared/types";
 import { hasCopy } from "../../shared/readingFeatures";
+import SideDrawer from "./SideDrawer";
 import "./readingFeatures.css";
 
 interface Props {
@@ -210,10 +211,13 @@ export default function SeriesPanel({ series, onClose, onOpenBook, onWriteReview
   );
 
   return (
-    <>
-      <div className="mask on drawer-mask" onClick={() => void runAfterSave(onClose)} />
-      <aside className="drawer on" aria-label="系列" aria-busy={busy || undefined}>
-        <div className="dwrap">
+    <SideDrawer
+      open
+      onClose={() => void runAfterSave(onClose)}
+      ariaLabel="系列"
+      ariaBusy={busy}
+    >
+      <div className="dwrap">
           <div className="dh">
             <div className="dht">
               <h2 className="sname">
@@ -285,8 +289,7 @@ export default function SeriesPanel({ series, onClose, onOpenBook, onWriteReview
               在表格中查看
             </button>
           </div>
-        </div>
-      </aside>
-    </>
+      </div>
+    </SideDrawer>
   );
 }

@@ -10,7 +10,7 @@ function Connect({ notice, onConnect, onBack, switchingAccount, beforeLogin }: {
   onConnect: (connection: NasConnection) => void;
   onBack: () => Promise<void>;
   switchingAccount?: boolean;
-  beforeLogin?: (address: string, username: string) => boolean;
+  beforeLogin?: (address: string, username: string) => boolean | Promise<boolean>;
 }) {
   const [address, setAddress] = useState(() => loadStr(ADDRESS_KEY, ""));
   const [username, setUsername] = useState("booklib");
@@ -47,7 +47,7 @@ function Connect({ notice, onConnect, onBack, switchingAccount, beforeLogin }: {
 
   async function login(event: FormEvent): Promise<void> {
     event.preventDefault();
-    if (beforeLogin && !beforeLogin(normalized, username.trim())) return;
+    if (beforeLogin && !(await beforeLogin(normalized, username.trim()))) return;
     setBusy("正在登录…");
     setMessage(null);
     try {

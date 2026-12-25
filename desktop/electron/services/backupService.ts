@@ -3,6 +3,9 @@ import path from "node:path";
 import type { DB } from "../db";
 
 /**
+ * @deprecated 旧版单库备份模块，仅保留供历史脚本 test-extra.mjs 兼容。
+ * 生产代码请使用 reviewBackup.ts（含书评目录快照）。
+ *
  * 备份与恢复。WAL 模式下直接拷 .db 会漏掉还没落盘的页，
  * 所以先 checkpoint 再 backup，出来的是一份完整单文件。
  */

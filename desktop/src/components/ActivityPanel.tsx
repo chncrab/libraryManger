@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import api from "../api";
 import type { RecentItem, RecentStore, RecentTab } from "../recentStore";
+import ModalDialog from "./ModalDialog";
+import Confirm from "./Confirm";
 import "./activity.css";
 
 export type Panel = "recent" | "history" | "trash";
@@ -27,6 +29,7 @@ export function ActivityPanel({ panel, store, close, open, changed, reviewIds }:
   const [trash, setTrash] = useState<Awaited<ReturnType<typeof api.trash>>>([]);
   const [error,setError] = useState("");
   const [busy,setBusy] = useState(false);
+  const [confirmState, setConfirmState] = useState<{ text: string; okText: string; danger?: boolean; onOk: () => void } | null>(null);
   const visible = items.filter(item => (!kind || item.kind === kind) && (item.kind !== "review" || reviewIds.has(item.id)));
   async function load() {
     if (panel === "history") setHistory(await api.activity());
@@ -47,17 +50,13 @@ export function ActivityPanel({ panel, store, close, open, changed, reviewIds }:
     } finally { setBusy(false); }
   }
   useEffect(() => {
-    ref.current?.showModal();
     void run(load,false);
   }, []);
   const undo = history.find(row => !row.undone);
   const redo = history.filter(row => row.undone).at(-1);
   const empty = panel === "history" ? !history.length : panel === "trash" ? !trash.length : !visible.length;
-  return <dialog ref={ref} className="activity-panel" aria-label={titles[panel]} onCancel={event => {
-    event.preventDefault();
-    if (!busy) close();
-  }}
-    onClick={e => { if (e.target === ref.current && !busy) close(); }}>
+  return <>
+    <ModalDialog ref={ref} className="activity-panel" aria-label={titles[panel]} dismissible={!busy && !confirmState} onClose={close}>
     <section>
       <header onPointerDown={event => {
         const dialog = ref.current;
@@ -82,7 +81,11 @@ export function ActivityPanel({ panel, store, close, open, changed, reviewIds }:
         </select>
         <button className="mini" onClick={() => {store.pause(!paused);setPaused(!paused);}}>{paused ? "恢复记录" : "暂停记录"}</button>
         <button className="mini" disabled={!items.length} onClick={() => {
-          if (window.confirm("清空本栏全部记录？")) { store.clear(tab); setItems([]); }
+          setConfirmState({
+            text: "清空本栏全部记录？",
+            okText: "清空",
+            onOk: () => { store.clear(tab); setItems([]); }
+          });
         }}>清空本栏</button>
       </nav>}
       <main>
@@ -102,16 +105,49 @@ export function ActivityPanel({ panel, store, close, open, changed, reviewIds }:
         {panel === "trash" && trash.map(row => <div key={row.id}>
           <span>{row.title}<small>{new Date(row.time).toLocaleString()} {row.cover ? " · 封面" : ""}{row.review ? " · 书评" : ""}{row.duplicate ? " · 库中有同名书" : ""}</small></span>
           <button className="mini" disabled={busy} onClick={() => {
-            if (!row.duplicate || window.confirm("库中有同名书，仍按原标识恢复为独立书目？")) void run(() => api.restoreBook(row.id));
+            if (!row.duplicate) {
+              void run(() => api.restoreBook(row.id));
+              return;
+            }
+            setConfirmState({
+              text: "库中有同名书，仍按原标识恢复为独立书目？",
+              okText: "继续恢复",
+              danger: false,
+              onOk: () => { void run(() => api.restoreBook(row.id)); }
+            });
           }}>恢复</button>
           <button className="mini danger" disabled={busy} onClick={() => {
-            if (window.confirm("彻底删除《"+row.title+"》及所有账号的相关阅读数据？原始封面和 Markdown 文件将保留。") &&
-              window.confirm("删除后无法撤销，确认继续？")) void run(() => api.purge(row.id,row.time));
+            setConfirmState({
+              text: "彻底删除《" + row.title + "》及所有账号的相关阅读数据？原始封面和 Markdown 文件将保留。",
+              okText: "继续删除",
+              onOk: () => {
+                setConfirmState({
+                  text: "删除后无法撤销，确认继续？",
+                  okText: "彻底删除",
+                  onOk: () => { void run(() => api.purge(row.id, row.time)); }
+                });
+              }
+            });
           }}>彻底删除</button>
         </div>)}
         {empty && !error && <p className="dim">{busy ? "读取中…" : "暂无记录"}</p>}
       </main>
       {error && <p role="alert">{error}</p>}
     </section>
-  </dialog>;
+  </ModalDialog>
+    {confirmState ? (
+      <Confirm
+        topLayer
+        text={confirmState.text}
+        okText={confirmState.okText}
+        danger={confirmState.danger}
+        onCancel={() => setConfirmState(null)}
+        onOk={() => {
+          const action = confirmState.onOk;
+          setConfirmState(null);
+          action();
+        }}
+      />
+    ) : null}
+  </>;
 }

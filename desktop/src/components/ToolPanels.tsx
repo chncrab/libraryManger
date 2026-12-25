@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { EMPTY_ADV, type AdvFilter, type FieldDef } from "../../shared/types";
 import { FILTER_OPS, filterOpsFor, isActiveBookRule, ruleHasValue, type BookFilterGroup, type BookFilterRule, type FilterOp } from "../../shared/filterRules";
 import { DEFAULT_HIDDEN } from "../columns";
-import { seriesSheet, useSheetLayout } from "./sheetLayout";
+import { useSheetLayout } from "./sheetLayout";
 import "./sheet.css";
 
 export type ToolPanelPos = { x: number; y: number; right?: number };
@@ -76,7 +76,7 @@ export function ColumnPanel({
   onClose: () => void;
   pos?: ToolPanelPos | null;
 }) {
-  const list = fields.filter(f => !f.deletedAt && (viewId === seriesSheet || f.inTable));
+  const list = fields.filter(f => !f.deletedAt && f.inTable);
   const { sorted, excluded, layout, resize, move, update } = useSheetLayout(viewId, list, hidden);
   const show = (value: string[]) => {
     update({ hidden: value });

@@ -348,19 +348,8 @@
   background: rgba(0, 0, 0, 0.38);
 }
 
-.ra-drawer-mask {
-  z-index: 38;
-}
-
 .drawer.ra-drawer {
-  z-index: 39;
   width: min(460px, 92vw);
-}
-
-.drawer.ra-drawer .ra-dialog-body {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
 }
 
 .ra-dialog-head {

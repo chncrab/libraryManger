@@ -12,6 +12,7 @@ import {
   splitReviewFile,
   splitLegacyReviewLabel
 } from "./reviewFiles";
+import { isPathInside } from "./reviewFileFormat";
 import { listReviews, seriesReviewStem } from "./reviewService";
 import { refreshLinkedReviewFront } from "./reviewFileEdits";
 import { seriesAuthor, seriesLabel } from "./seriesService";
@@ -188,10 +189,6 @@ function copyDir(from: string, to: string): number {
     }
   }
   return n;
-}
-
-function isInside(parent: string, child: string): boolean {
-  return child === parent || child.startsWith(parent + path.sep);
 }
 
 /** 一本书的规范名（作者-书名），没作者就只留书名 */
@@ -372,7 +369,7 @@ export function exportFileReviews(db: DB, dir: string, dest: string): ReviewIoSu
   const to = path.resolve(dest);
   const out = emptySummary(to);
 
-  if (!to || isInside(from, to)) {
+  if (!to || isPathInside(from, to)) {
     out.msgs.push("导出目录不能是书评目录本身或它的子目录");
     return out;
   }
@@ -468,7 +465,7 @@ export function bulkEditReviewFiles(
     out.msgs.push("没有指定备份目录，已停下");
     return out;
   }
-  if (isInside(root, backupRoot) || isInside(backupRoot, root)) {
+  if (isPathInside(root, backupRoot) || isPathInside(backupRoot, root)) {
     out.msgs.push("备份目录不能与书评目录互相包含");
     return out;
   }
