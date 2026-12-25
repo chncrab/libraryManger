@@ -79,6 +79,7 @@ function packKindLabel(pack: InstalledSkinPack): string {
 }
 
 interface Props {
+  subTab: "palette" | "packs";
   canManagePacks: boolean;
   theme: string;
   onChangeTheme: (t: "dark" | "light") => void;
@@ -102,6 +103,7 @@ interface Props {
 }
 
 export default function SettingsSkinTab({
+  subTab,
   canManagePacks,
   theme,
   onChangeTheme,
@@ -258,396 +260,372 @@ export default function SettingsSkinTab({
     }
   };
 
+  const activePaletteOptions = theme === "dark" ? darkOptions : lightOptions;
+  const activePresetId = theme === "dark" ? darkPreset : lightPreset;
+  const selectPreset = (id: string) => {
+    if (theme === "dark") onChangeDarkPreset(id as DarkPreset);
+    else onChangeLightPreset(id as LightPreset);
+  };
+
   return (
-    <>
-      <section className="settings-sec">
-        <div className="settings-sec-h">
-          <b>外观扩展包</b>
-          <span className="dim">支持安装单独主题、单独控件样式或主题+控件组合包（.zip 或文件夹）</span>
-          <span className="spacer" />
-          <button type="button" className="mini xs" onClick={onResetAppearance}>
-            恢复默认外观
-          </button>
-        </div>
-
-        <div className="settings-actions">
-          {canManagePacks ? <><button type="button" className="mini primary" disabled={busy} onClick={() => void installZip()}>
-            安装皮肤包 (.zip)…
-          </button>
-          <button type="button" className="mini" disabled={busy} onClick={() => void installDir()}>
-            导入文件夹…
-          </button></> : null}
-          <button type="button" className="mini" disabled={busy} onClick={() => void exportTemplate()}>
-            导出模板…
-          </button>
-          {canManagePacks ? <button type="button" className="mini" disabled={busy} onClick={() => void api.openSkinsDir()}>
-            打开皮肤目录
-          </button> : null}
-        </div>
-
-        {canManagePacks ? <div
-          className={"skin-dropzone" + (dragOver ? " over" : "")}
-          onDragOver={(e) => {
-            e.preventDefault();
-            if (!dragOver) setDragOver(true);
-          }}
-          onDragLeave={() => setDragOver(false)}
-          onDrop={(e) => void onDropSkin(e)}
-        >
-          <span>将 .zip 皮肤包或未压缩皮肤文件夹直接拖到此处即可安装</span>
-          {skinsDir ? <span className="dim">目录：{skinsDir}</span> : null}
-        </div> : null}
-
-        {skinSafeMode ? (
-          <div className="settings-warn">
-            已通过 <code>--safe-skin</code> 安全外观模式启动：当前跳过加载外置外观包，可在此卸载异常包或恢复默认设置。
-          </div>
-        ) : null}
-
-        {skinWarnings.length > 0 ? (
-          <div className="settings-warn">
-            {skinWarnings.map((w, i) => (
-              <div key={i}>{w}</div>
-            ))}
-          </div>
-        ) : null}
-      </section>
-
-      {skinPacks.length > 0 ? (
-        <section className="settings-sec">
-          <div className="settings-sec-h">
-            <b>已安装外观包（{skinPacks.length}）</b>
-            <span className="dim">组合包可一键整套启用，也可在下方与内置方案自由混搭</span>
-          </div>
-          <div className="settings-list">
-            {skinPacks.map((pack) => {
-              const activeAll = isPackFullyActive(pack);
-              const hasReservedCss = Boolean(pack.reservedCss.themeDark || pack.reservedCss.themeLight || pack.reservedCss.controls);
-              return (
-                <div key={pack.id} className={"settings-list-row" + (activeAll ? " on" : "")}>
-                  <div className="settings-list-main">
-                    <div className="settings-list-title">
-                      <b>{pack.name}</b>
-                      <span className="skin-badge">{packKindLabel(pack)}</span>
-                      <span className="skin-badge ext">{pack.sourceKind === "zip" ? "ZIP" : "文件夹"}</span>
-                      {activeAll ? <span className="skin-badge">使用中</span> : null}
-                    </div>
-                    <div className="settings-list-sub">
-                      v{pack.version} · {pack.author}
-                      {pack.description ? ` · ${pack.description}` : ""}
-                      {hasReservedCss ? " · 含预留 css 字段（当前仅应用 JSON Token）" : ""}
-                    </div>
-                  </div>
-                  <div className="settings-list-ops">
-                    <button
-                      type="button"
-                      className="mini xs"
-                      disabled={busy || skinSafeMode}
-                      onClick={() => applyPackAll(pack)}
-                    >
-                      {pack.darkTheme || pack.lightTheme ? (pack.controls ? "整套启用" : "启用主题") : "启用控件"}
-                    </button>
-                    {canManagePacks ? <button
-                      type="button"
-                      className="mini xs danger"
-                      disabled={busy}
-                      onClick={() => setUninstallAsk(pack)}
-                    >
-                      卸载
-                    </button> : null}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-      ) : null}
-
-      <section className="settings-sec">
-        <div className="settings-sec-h">
-          <b>主题外观</b>
-          <span className="dim">分别保存深色与浅色所选配色，快捷键 Ctrl+Shift+L 来回切换</span>
-        </div>
-        <div className="seg">
-          <button
-            type="button"
-            className={theme === "dark" ? "on" : ""}
-            onClick={() => onChangeTheme("dark")}
-          >
-            深色模式
-          </button>
-          <button
-            type="button"
-            className={theme === "light" ? "on" : ""}
-            onClick={() => onChangeTheme("light")}
-          >
-            浅色模式
-          </button>
-        </div>
-      </section>
-
-      {theme === "dark" ? (
-        <section className="settings-sec">
-          <div className="settings-sec-h">
-            <b>深色配色</b>
-          </div>
-          <div className="theme-grid" role="radiogroup" aria-label="深色配色">
-            {darkOptions.map(({ meta: p, pack }) => {
-              const active = darkPreset === p.id;
-              return (
-                <div
-                  key={p.id}
-                  role="radio"
-                  tabIndex={0}
-                  aria-checked={active}
-                  data-dark-option={p.id}
-                  className={"skin-card" + (active ? " on" : "")}
-                  onClick={() => onChangeDarkPreset(p.id)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      onChangeDarkPreset(p.id);
-                    }
-                  }}
-                >
-                  <div className="skin-card-head">
-                    <b>{p.name}</b>
-                    <span className="skin-card-badges">
-                      {pack ? <span className="skin-badge ext">外置</span> : null}
-                      {active ? <span className="skin-badge">使用中</span> : null}
-                      {pack && canManagePacks ? (
-                        <button
-                          type="button"
-                          className="skin-card-del"
-                          title={`卸载 ${pack.name}`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setUninstallAsk(pack);
-                          }}
-                        >
-                          卸载
-                        </button>
-                      ) : null}
-                    </span>
-                  </div>
-                  <div className="skin-card-desc">{p.desc}</div>
-                  <div className="theme-swatch-bar" style={themeSwatchVars(p)}>
-                    <span className="theme-swatch-side" style={{ background: p.bg2, color: p.fg2 }}>边栏</span>
-                    <span>正文</span>
-                    <div className="btn-preview compact" data-btn-preview={buttonStyle}>
-                      <span className="mini">普通</span>
-                      <span className="mini primary">主按钮</span>
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-      ) : (
-        <section className="settings-sec">
-          <div className="settings-sec-h">
-            <b>浅色配色</b>
-          </div>
-          <div className="theme-grid" role="radiogroup" aria-label="浅色配色">
-            {lightOptions.map(({ meta: p, pack }) => {
-              const active = lightPreset === p.id;
-              return (
-                <div
-                  key={p.id}
-                  role="radio"
-                  tabIndex={0}
-                  aria-checked={active}
-                  data-light-option={p.id}
-                  className={"skin-card" + (active ? " on" : "")}
-                  onClick={() => onChangeLightPreset(p.id)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      onChangeLightPreset(p.id);
-                    }
-                  }}
-                >
-                  <div className="skin-card-head">
-                    <b>{p.name}</b>
-                    <span className="skin-card-badges">
-                      {pack ? <span className="skin-badge ext">外置</span> : null}
-                      {active ? <span className="skin-badge">使用中</span> : null}
-                      {pack && canManagePacks ? (
-                        <button
-                          type="button"
-                          className="skin-card-del"
-                          title={`卸载 ${pack.name}`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setUninstallAsk(pack);
-                          }}
-                        >
-                          卸载
-                        </button>
-                      ) : null}
-                    </span>
-                  </div>
-                  <div className="skin-card-desc">{p.desc}</div>
-                  <div className="theme-swatch-bar" style={themeSwatchVars(p)}>
-                    <span className="theme-swatch-side" style={{ background: p.bg2, color: p.fg2 }}>边栏</span>
-                    <span>正文</span>
-                    <div className="btn-preview compact" data-btn-preview={buttonStyle}>
-                      <span className="mini">普通</span>
-                      <span className="mini primary">主按钮</span>
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-      )}
-
-      <section className="settings-sec">
-        <div className="settings-sec-h">
-          <b>按钮样式</b>
-          <span className="dim">同步当前主题配色，作用于顶栏、工具栏与弹窗按钮</span>
-        </div>
-        <div className="skin-grid" role="radiogroup" aria-label="按钮样式">
-          {controlOptions.map((b) => {
-            const active = buttonStyle === b.id;
-            return (
-              <div
-                key={b.id}
-                role="radio"
-                tabIndex={0}
-                aria-checked={active}
-                data-btn-option={b.id}
-                className={"skin-card" + (active ? " on" : "")}
-                onClick={() => onChangeButtonStyle(b.id)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    onChangeButtonStyle(b.id);
-                  }
-                }}
-              >
-                <div className="skin-card-head">
-                  <b>{b.name}</b>
-                  <span className="skin-card-badges">
-                    {b.pack ? <span className="skin-badge ext">外置</span> : null}
-                    {active ? <span className="skin-badge">使用中</span> : null}
-                    {b.pack && canManagePacks ? (
-                      <button
-                        type="button"
-                        className="skin-card-del"
-                        title={`卸载 ${b.pack.name}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setUninstallAsk(b.pack!);
-                        }}
-                      >
-                        卸载
-                      </button>
-                    ) : null}
-                  </span>
-                </div>
-                <div className="skin-card-desc">{b.desc}</div>
-                <div className="btn-preview" data-btn-preview={b.id}>
-                  <span className="mini">普通按钮</span>
-                  <span className="seg">
-                    <span className="pseg-btn on">书库</span>
-                    <span className="pseg-btn">书评</span>
-                  </span>
-                  <span className="mini primary">确认</span>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </section>
-
-      <section className="settings-sec">
-        <div className="settings-sec-h">
-          <b>分类与拥有配色</b>
-          <span className="dim">作用于左栏、表格、详情页与分类管理</span>
-        </div>
-        <div className="skin-grid" role="radiogroup" aria-label="分类与拥有配色">
-          {TAG_SCHEMES.map((s) => {
-            const active = tagScheme === s.id;
-            return (
-              <button
-                key={s.id}
-                type="button"
-                role="radio"
-                aria-checked={active}
-                data-skin-option={s.id}
-                className={"skin-card" + (active ? " on" : "")}
-                onClick={() => onChangeTagScheme(s.id)}
-              >
-                <div className="skin-card-head">
-                  <b>{s.name}</b>
-                  {active ? <span className="skin-badge">使用中</span> : null}
-                </div>
-                <div className="skin-card-desc">{s.desc}</div>
-                <div className="skin-preview" data-skin={s.id}>
-                  <div className="skin-preview-row">
-                    {PREVIEW_CATEGORIES.map((c) => (
-                      <span key={c.name} className="skin-tag" style={categoryTagStyle(c.color)}>
-                        {c.name}
-                      </span>
-                    ))}
-                  </div>
-                  <div className="skin-preview-row">
-                    {PREVIEW_STATES.map((st) => (
-                      <span key={st} className="skin-tag" style={stateTagStyle(st)}>
-                        {st}
-                      </span>
-                    ))}
-                  </div>
-                </div>
+    <div className="stg-stack">
+      {subTab === "packs" ? (
+        <>
+          <div className="stg-group" data-row-id="skin-packs">
+            <div className="stg-group-head">
+              <span>导入与开发</span>
+              <button type="button" className="mini xs stg-ghost-btn" onClick={onResetAppearance}>
+                恢复默认外观
               </button>
-            );
-          })}
-        </div>
-      </section>
+            </div>
+            <div className="stg-card stg-card-pad">
+              <div className="settings-actions">
+                {canManagePacks ? (
+                  <>
+                    <button type="button" className="mini primary" disabled={busy} onClick={() => void installZip()}>
+                      安装皮肤包 (.zip)…
+                    </button>
+                    <button type="button" className="mini" disabled={busy} onClick={() => void installDir()}>
+                      导入文件夹…
+                    </button>
+                  </>
+                ) : null}
+                <button type="button" className="mini" disabled={busy} onClick={() => void exportTemplate()}>
+                  导出模板…
+                </button>
+                {canManagePacks ? (
+                  <button type="button" className="mini" disabled={busy} onClick={() => void api.openSkinsDir()}>
+                    打开皮肤目录
+                  </button>
+                ) : null}
+              </div>
 
-      <section className="settings-sec">
-        <div className="settings-sec-h">
-          <b>评分配色</b>
-          <span className="dim">作用于详情栏圆环表盘与书评库四档标签（烂作 / 良作 / 佳作 / 神作）</span>
-        </div>
-        <div className="skin-grid" role="radiogroup" aria-label="评分配色">
-          {RATING_SCHEMES.map((s) => {
-            const active = ratingScheme === s.id;
-            const palette = theme === "light" ? s.light : s.dark;
-            return (
-              <button
-                key={s.id}
-                type="button"
-                role="radio"
-                aria-checked={active}
-                data-rating-option={s.id}
-                className={"skin-card" + (active ? " on" : "")}
-                onClick={() => onChangeRatingScheme(s.id)}
-              >
-                <div className="skin-card-head">
-                  <b>{s.name}{s.isDefault ? "（默认）" : ""}</b>
-                  {active ? <span className="skin-badge">使用中</span> : null}
+              {canManagePacks ? (
+                <div
+                  className={"skin-dropzone" + (dragOver ? " over" : "")}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    if (!dragOver) setDragOver(true);
+                  }}
+                  onDragLeave={() => setDragOver(false)}
+                  onDrop={(e) => void onDropSkin(e)}
+                >
+                  <span>将 .zip 皮肤包或未压缩皮肤文件夹直接拖到此处即可安装</span>
+                  {skinsDir ? <span className="dim">目录：{skinsDir}</span> : null}
                 </div>
-                <div className="skin-card-desc">{s.desc}</div>
-                <div className="skin-preview rating-scheme-preview">
-                  {RATING_TIERS.map((tier) => (
-                    <DetailRatingRing
-                      key={tier.key}
-                      rating={tier.sample}
-                      size="sm"
-                      colorOverride={palette[tier.key]}
-                      labelOverride={tier.label}
-                    />
+              ) : null}
+
+              {skinSafeMode ? (
+                <div className="settings-warn">
+                  已通过 <code>--safe-skin</code> 安全外观模式启动：当前跳过加载外置外观包，可在此卸载异常包或恢复默认设置。
+                </div>
+              ) : null}
+
+              {skinWarnings.length > 0 ? (
+                <div className="settings-warn">
+                  {skinWarnings.map((w, i) => (
+                    <div key={i}>{w}</div>
                   ))}
                 </div>
+              ) : null}
+            </div>
+          </div>
+
+          <div className="stg-group">
+            <div className="stg-group-head">
+              <span>已安装外观包（{skinPacks.length}）</span>
+              <span className="dim">组合包可一键整套启用，也可在「主题与配色」中自由混搭</span>
+            </div>
+            <div className="stg-card">
+              {skinPacks.length > 0 ? (
+                skinPacks.map((pack) => {
+                  const activeAll = isPackFullyActive(pack);
+                  const hasReservedCss = Boolean(pack.reservedCss.themeDark || pack.reservedCss.themeLight || pack.reservedCss.controls);
+                  return (
+                    <div key={pack.id} className={"stg-list-row" + (activeAll ? " on" : "")}>
+                      <div className="settings-list-main">
+                        <div className="settings-list-title">
+                          <b>{pack.name}</b>
+                          <span className="skin-badge">{packKindLabel(pack)}</span>
+                          <span className="skin-badge ext">{pack.sourceKind === "zip" ? "ZIP" : "文件夹"}</span>
+                          {activeAll ? <span className="skin-badge">使用中</span> : null}
+                        </div>
+                        <div className="settings-list-sub">
+                          v{pack.version} · {pack.author}
+                          {pack.description ? ` · ${pack.description}` : ""}
+                          {hasReservedCss ? " · 含预留 css 字段（当前仅应用 JSON Token）" : ""}
+                        </div>
+                      </div>
+                      <div className="settings-list-ops">
+                        <button
+                          type="button"
+                          className="mini xs"
+                          disabled={busy || skinSafeMode}
+                          onClick={() => applyPackAll(pack)}
+                        >
+                          {pack.darkTheme || pack.lightTheme ? (pack.controls ? "整套启用" : "启用主题") : "启用控件"}
+                        </button>
+                        {canManagePacks ? (
+                          <button
+                            type="button"
+                            className="mini xs danger"
+                            disabled={busy}
+                            onClick={() => setUninstallAsk(pack)}
+                          >
+                            卸载
+                          </button>
+                        ) : null}
+                      </div>
+                    </div>
+                  );
+                })
+              ) : (
+                <div className="stg-empty-row">暂未安装外置外观包，可直接拖入 .zip 包或文件夹安装。</div>
+              )}
+            </div>
+          </div>
+        </>
+      ) : (
+        <>
+          <div className="stg-group">
+            <div className="stg-group-head">
+              <span>主题与色板</span>
+              <button type="button" className="mini xs stg-ghost-btn" onClick={onResetAppearance}>
+                恢复默认外观
               </button>
-            );
-          })}
-        </div>
-      </section>
+            </div>
+            <div className="stg-card">
+              <div className="stg-row" data-row-id="theme-mode">
+                <div className="stg-row-info">
+                  <div className="stg-row-title">外观模式</div>
+                  <div className="stg-row-desc">深浅色各自独立保存所选配色，快捷键 Ctrl+Shift+L 随时切换</div>
+                </div>
+                <div className="stg-row-ctrl">
+                  <div className="seg">
+                    <button type="button" className={theme === "dark" ? "on" : ""} onClick={() => onChangeTheme("dark")}>
+                      深色模式
+                    </button>
+                    <button type="button" className={theme === "light" ? "on" : ""} onClick={() => onChangeTheme("light")}>
+                      浅色模式
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="stg-row is-col">
+                <div className="stg-row-info">
+                  <div className="stg-row-title">{theme === "dark" ? "深色配色" : "浅色配色"}</div>
+                </div>
+                <div className="theme-grid" role="radiogroup" aria-label={theme === "dark" ? "深色配色" : "浅色配色"}>
+                  {activePaletteOptions.map(({ meta: p, pack }) => {
+                    const active = activePresetId === p.id;
+                    return (
+                      <div
+                        key={p.id}
+                        role="radio"
+                        tabIndex={0}
+                        aria-checked={active}
+                        data-dark-option={theme === "dark" ? p.id : undefined}
+                        data-light-option={theme === "light" ? p.id : undefined}
+                        className={"skin-card" + (active ? " on" : "")}
+                        onClick={() => selectPreset(p.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            selectPreset(p.id);
+                          }
+                        }}
+                      >
+                        <div className="skin-card-head">
+                          <b>{p.name}</b>
+                          <span className="skin-card-badges">
+                            {pack ? <span className="skin-badge ext">外置</span> : null}
+                            {active ? <span className="skin-badge">使用中</span> : null}
+                            {pack && canManagePacks ? (
+                              <button
+                                type="button"
+                                className="skin-card-del"
+                                title={`卸载 ${pack.name}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setUninstallAsk(pack);
+                                }}
+                              >
+                                卸载
+                              </button>
+                            ) : null}
+                          </span>
+                        </div>
+                        <div className="skin-card-desc">{p.desc}</div>
+                        <div className="theme-swatch-bar" style={themeSwatchVars(p)}>
+                          <span className="theme-swatch-side" style={{ background: p.bg2, color: p.fg2 }}>边栏</span>
+                          <span>正文</span>
+                          <div className="btn-preview compact" data-btn-preview={buttonStyle}>
+                            <span className="mini">普通</span>
+                            <span className="mini primary">主按钮</span>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="stg-row is-col" data-row-id="button-style">
+                <div className="stg-row-info">
+                  <div className="stg-row-title">按钮样式</div>
+                  <div className="stg-row-desc">同步当前主题配色，作用于顶栏、工具栏与弹窗按钮</div>
+                </div>
+                <div className="skin-grid" role="radiogroup" aria-label="按钮样式">
+                  {controlOptions.map((b) => {
+                    const active = buttonStyle === b.id;
+                    return (
+                      <div
+                        key={b.id}
+                        role="radio"
+                        tabIndex={0}
+                        aria-checked={active}
+                        data-btn-option={b.id}
+                        className={"skin-card" + (active ? " on" : "")}
+                        onClick={() => onChangeButtonStyle(b.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            onChangeButtonStyle(b.id);
+                          }
+                        }}
+                      >
+                        <div className="skin-card-head">
+                          <b>{b.name}</b>
+                          <span className="skin-card-badges">
+                            {b.pack ? <span className="skin-badge ext">外置</span> : null}
+                            {active ? <span className="skin-badge">使用中</span> : null}
+                            {b.pack && canManagePacks ? (
+                              <button
+                                type="button"
+                                className="skin-card-del"
+                                title={`卸载 ${b.pack.name}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setUninstallAsk(b.pack!);
+                                }}
+                              >
+                                卸载
+                              </button>
+                            ) : null}
+                          </span>
+                        </div>
+                        <div className="skin-card-desc">{b.desc}</div>
+                        <div className="btn-preview" data-btn-preview={b.id}>
+                          <span className="mini">普通按钮</span>
+                          <span className="seg">
+                            <span className="pseg-btn on">书库</span>
+                            <span className="pseg-btn">书评</span>
+                          </span>
+                          <span className="mini primary">确认</span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="stg-group">
+            <div className="stg-group-head">
+              <span>标签与评分配色</span>
+            </div>
+            <div className="stg-card">
+              <div className="stg-row is-col" data-row-id="tag-scheme">
+                <div className="stg-row-info">
+                  <div className="stg-row-title">分类与拥有配色</div>
+                  <div className="stg-row-desc">作用于左栏、表格、详情页与分类管理</div>
+                </div>
+                <div className="skin-grid" role="radiogroup" aria-label="分类与拥有配色">
+                  {TAG_SCHEMES.map((s) => {
+                    const active = tagScheme === s.id;
+                    return (
+                      <button
+                        key={s.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={active}
+                        data-skin-option={s.id}
+                        className={"skin-card" + (active ? " on" : "")}
+                        onClick={() => onChangeTagScheme(s.id)}
+                      >
+                        <div className="skin-card-head">
+                          <b>{s.name}</b>
+                          {active ? <span className="skin-badge">使用中</span> : null}
+                        </div>
+                        <div className="skin-card-desc">{s.desc}</div>
+                        <div className="skin-preview" data-skin={s.id}>
+                          <div className="skin-preview-row">
+                            {PREVIEW_CATEGORIES.map((c) => (
+                              <span key={c.name} className="skin-tag" style={categoryTagStyle(c.color)}>
+                                {c.name}
+                              </span>
+                            ))}
+                          </div>
+                          <div className="skin-preview-row">
+                            {PREVIEW_STATES.map((st) => (
+                              <span key={st} className="skin-tag" style={stateTagStyle(st)}>
+                                {st}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="stg-row is-col" data-row-id="rating-scheme">
+                <div className="stg-row-info">
+                  <div className="stg-row-title">评分配色</div>
+                  <div className="stg-row-desc">作用于详情栏圆环表盘与书评库四档标签（烂作 / 良作 / 佳作 / 神作）</div>
+                </div>
+                <div className="skin-grid" role="radiogroup" aria-label="评分配色">
+                  {RATING_SCHEMES.map((s) => {
+                    const active = ratingScheme === s.id;
+                    const palette = theme === "light" ? s.light : s.dark;
+                    return (
+                      <button
+                        key={s.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={active}
+                        data-rating-option={s.id}
+                        className={"skin-card" + (active ? " on" : "")}
+                        onClick={() => onChangeRatingScheme(s.id)}
+                      >
+                        <div className="skin-card-head">
+                          <b>{s.name}{s.isDefault ? "（默认）" : ""}</b>
+                          {active ? <span className="skin-badge">使用中</span> : null}
+                        </div>
+                        <div className="skin-card-desc">{s.desc}</div>
+                        <div className="skin-preview rating-scheme-preview">
+                          {RATING_TIERS.map((tier) => (
+                            <DetailRatingRing
+                              key={tier.key}
+                              rating={tier.sample}
+                              size="sm"
+                              colorOverride={palette[tier.key]}
+                              labelOverride={tier.label}
+                            />
+                          ))}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          </div>
+        </>
+      )}
 
       {uninstallAsk
         ? createPortal(
@@ -662,6 +640,6 @@ export default function SettingsSkinTab({
             document.body
           )
         : null}
-    </>
+    </div>
   );
 }

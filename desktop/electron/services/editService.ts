@@ -10,6 +10,7 @@ import { setCustom } from "./fieldService";
 import { rebuildFts } from "../db/fts";
 import { createCategory } from "./categoryService";
 import { saveReadingWish } from "./readingFeatures";
+import { localReadingDay } from "../../shared/readingFeatures";
 import { ISBN_COLUMNS, saveBookEditions, validateBookEditions, validateEditionIsbn } from "./isbnStorage";
 import { normalizeOwnershipStates } from "../../shared/ownershipStates";
 
@@ -19,13 +20,6 @@ export { rebuildFts };
 
 function now(): string {
   return new Date().toISOString();
-}
-
-/** 今天，按本地日历写 yyyy-mm-dd。补日期不能走 UTC，晚上八点后会写成明天 */
-function localDay(): string {
-  const d = new Date();
-  const p = (n: number) => String(n).padStart(2, "0");
-  return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate());
 }
 
 /** 找一个系列，没有就按媒介建一个。系列名空串表示脱离系列 */
@@ -127,10 +121,10 @@ export function updateBook(db: DB, id: string, p: BookPatch, coversDir = ""): Bo
   if (readFlag !== undefined) put("is_read", readFlag);
   if (readingFlag !== undefined) put("is_reading", readingFlag);
   if (p.isRead === true && p.readDate === undefined && !String(cur.read_date || "").trim()) {
-    put("read_date", localDay());
+    put("read_date", localReadingDay());
   }
   if (p.isReading === true && p.isRead !== true && p.readStart === undefined && !String(cur.read_start || "").trim()) {
-    put("read_start", localDay());
+    put("read_start", localReadingDay());
   }
   if (p.readDate !== undefined) put("read_date", String(p.readDate).trim());
   if (p.readStart !== undefined) put("read_start", String(p.readStart).trim());
@@ -316,7 +310,7 @@ export function setRead(db: DB, id: string, read: boolean): boolean {
       saveReadingWish(db, "local", id, null);
       db.prepare(`UPDATE books SET is_read=1, is_reading=0,
         read_date=CASE WHEN TRIM(COALESCE(read_date,''))='' THEN ? ELSE read_date END,
-        updated_at=? WHERE id=?`).run(localDay(), now(), id);
+        updated_at=? WHERE id=?`).run(localReadingDay(), now(), id);
     } else {
       db.prepare("UPDATE books SET is_read=0, updated_at=? WHERE id=?").run(now(), id);
     }

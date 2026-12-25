@@ -1,9 +1,10 @@
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import api from "../api";
 import { setNasDraftDirty } from "../nas/drafts";
 import { isReadingDay, localReadingDay } from "../../shared/readingFeatures";
 import type { ReadingAttempt, ReadingAttemptInput } from "../../shared/readingFeatures";
 import type { NoteReadingRef } from "../../shared/readingNotes";
+import ModalDialog from "./ModalDialog";
 import "./readingFeatures.css";
 
 function historyDate(row: ReadingAttempt): string {
@@ -46,7 +47,6 @@ export default function ReadingHistory({ bookId, scope = "", editable, nas, refr
   const [reassignTo, setReassignTo] = useState<string>("");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
-  const dialog = useRef<HTMLDialogElement>(null);
   const draftKey = useRef({});
   // 单独给未读书评分时，摘要触发器也会生成一行，不计为一次阅读。
   const activeRows = (stagedRows ?? rows)?.filter(row =>
@@ -74,12 +74,6 @@ export default function ReadingHistory({ bookId, scope = "", editable, nas, refr
   useEffect(() => {
     onSummary?.(activeRows?.length ? `${activeRows.length} 次阅读` : "");
   }, [activeRows?.length, onSummary]);
-
-  useLayoutEffect(() => {
-    const node = dialog.current;
-    node?.showModal();
-    return () => { if (node?.open) node.close(); };
-  }, [editing]);
 
   useEffect(() => {
     if (!nas || stagedRows) return;
@@ -203,11 +197,11 @@ export default function ReadingHistory({ bookId, scope = "", editable, nas, refr
         </>
       ) : null}
       {draft && editing ? (
-        <dialog
-          ref={dialog}
+        <ModalDialog
           className="reading-dialog reading-entry-dialog"
           aria-labelledby="reading-entry-title"
-          onCancel={(event) => { event.preventDefault(); if (!busy) closeEditor(); }}
+          dismissible={!busy}
+          onClose={closeEditor}
         >
           <header className="reading-feature-head">
             <h3 id="reading-entry-title">
@@ -286,7 +280,7 @@ export default function ReadingHistory({ bookId, scope = "", editable, nas, refr
               )}
             </div>
           </form>
-        </dialog>
+        </ModalDialog>
       ) : null}
     </>
   );

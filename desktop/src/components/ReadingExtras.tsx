@@ -1,8 +1,9 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import api, { coverUrl } from "../api";
 import { localReadingDay } from "../../shared/readingFeatures";
 import { drawNextRecommendation, recommendBooks, summariseYear, type InsightBook, type InsightReading, type YearSummary } from "../../shared/readingInsights";
 import { noteDisplayTitle, type ReadingNoteRow } from "../../shared/readingNotes";
+import ModalDialog from "./ModalDialog";
 import "./readingFeatures.css";
 
 export default function ReadingExtras({ kind, editable, detailOpen, refresh, onClose, onPick, onSaved }: {
@@ -14,32 +15,13 @@ export default function ReadingExtras({ kind, editable, detailOpen, refresh, onC
   onPick: (book: string) => void;
   onSaved: () => void;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const backdropPress = useRef(false);
-  function onBackdrop(event: React.MouseEvent<HTMLDialogElement>) {
-    if (event.target !== event.currentTarget) return false;
-    const rect = event.currentTarget.getBoundingClientRect();
-    return event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom;
-  }
-  useLayoutEffect(() => {
-    const node = dialog.current;
-    if (!detailOpen) node?.showModal();
-    return () => { if (node?.open) node.close(); };
-  }, [detailOpen]);
-  return <dialog ref={dialog} className="reading-dialog" aria-labelledby="reading-extras-title"
-    onPointerDown={(event) => { backdropPress.current = onBackdrop(event); }}
-    onClick={(event) => {
-      const startedOutside = backdropPress.current;
-      backdropPress.current = false;
-      if (startedOutside && onBackdrop(event)) onClose();
-    }}
-    onCancel={(event) => { event.preventDefault(); onClose(); }}>
+  return <ModalDialog open={!detailOpen} onClose={onClose} className="reading-dialog" aria-labelledby="reading-extras-title">
     <header className="reading-feature-head">
       <h3 id="reading-extras-title">{kind === "next" ? "下一本读什么" : "年度阅读回顾"}</h3>
       <button type="button" className="xbtn" onClick={onClose} aria-label="关闭">×</button>
     </header>
     {kind === "next" ? <NextBook editable={editable} refresh={refresh} onPick={onPick} onSaved={onSaved} /> : <Annual />}
-  </dialog>;
+  </ModalDialog>;
 }
 
 type RecommendationMode = "series" | "oldest" | "standalone";

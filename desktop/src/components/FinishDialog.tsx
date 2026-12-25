@@ -1,11 +1,10 @@
 import type { BookRow } from "../../shared/types";
 import type { ReadingAttempt } from "../../shared/readingFeatures";
+import ModalDialog from "./ModalDialog";
 import "./readingFeatures.css";
 import { useCallback, useId, useLayoutEffect, useRef, useState } from 'react';
 import type {
   KeyboardEvent as ReactKeyboardEvent,
-  MouseEvent as ReactMouseEvent,
-  SyntheticEvent,
 } from 'react';
 
 export type RequestFinish = (book: BookRow, anchor: DOMRect,
@@ -82,13 +81,7 @@ export default function FinishDialog({
   }, [anchor.left, anchor.top, anchor.bottom]);
 
   useLayoutEffect(() => {
-    const el = dialogRef.current;
-    if (!el) return;
-    if (!el.open) el.showModal();
     dateRef.current?.focus();
-    return () => {
-      if (el.open) el.close();
-    };
   }, []);
 
   useLayoutEffect(() => {
@@ -163,23 +156,6 @@ export default function FinishDialog({
     onCancel();
   };
 
-  const handleDialogCancel = (event: SyntheticEvent<HTMLDialogElement>) => {
-    event.preventDefault();
-    cancel();
-  };
-
-  const handleClick = (event: ReactMouseEvent<HTMLDialogElement>) => {
-    const el = dialogRef.current;
-    if (!el || event.target !== el) return;
-    const rect = el.getBoundingClientRect();
-    const inside =
-      event.clientX >= rect.left &&
-      event.clientX <= rect.right &&
-      event.clientY >= rect.top &&
-      event.clientY <= rect.bottom;
-    if (!inside) cancel();
-  };
-
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLDialogElement>) => {
     if (event.key !== 'Enter') return;
     const native = event.nativeEvent;
@@ -192,13 +168,13 @@ export default function FinishDialog({
   };
 
   return (
-    <dialog
+    <ModalDialog
       ref={dialogRef}
       className="finish-reading-dialog"
       aria-labelledby={titleId}
       aria-describedby={error ? errorId : undefined}
-      onCancel={handleDialogCancel}
-      onClick={handleClick}
+      dismissible={!busy}
+      onClose={cancel}
       onKeyDown={handleKeyDown}
       onCompositionStart={() => { composingRef.current = true; }}
       onCompositionEnd={() => { composingRef.current = false; }}
@@ -220,6 +196,6 @@ export default function FinishDialog({
           onClick={() => void submit(true)}>确认及评价</button>
         <button type="button" className="mini" disabled={busy} onClick={cancel}>取消</button>
       </div>
-    </dialog>
+    </ModalDialog>
   );
 }

@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import type { DB } from "../../desktop/electron/db";
 import { mirrorReadingSummary } from "../../desktop/electron/db/readingEntriesSchema";
 import { readingWishDay, saveReadingWish } from "../../desktop/electron/services/readingFeatures";
-import { isReadingDay } from "../../desktop/shared/readingFeatures";
+import { isReadingDay, localReadingDay } from "../../desktop/shared/readingFeatures";
 import type { BookPatch, BookRow } from "../../desktop/shared/types";
 import type { NasReadingRecord as ReadingRecord } from "../../desktop/shared/nas";
 import { CommandError } from "./requestError";
@@ -169,8 +169,7 @@ export function updateReading(db: DB, accountId: string, bookId: string, patch: 
   const current = readingForBook(db, accountId, bookId);
   const isRead = patch.isRead === true || (patch.isReading !== true && (patch.isRead ?? current.isRead));
   const isReading = patch.isRead !== true && (patch.isReading ?? current.isReading);
-  const now = new Date();
-  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  const today = localReadingDay();
   putReading(db, accountId, {
     bookId, isRead, isReading,
     readStart: patch.readStart?.trim() ?? (current.readStart || (patch.isReading === true && isReading ? today : "")),

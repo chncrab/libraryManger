@@ -109,63 +109,82 @@ export default function SettingsBackupTab({ onSay, onChanged }: Props) {
   };
 
   return (
-    <>
-      <section className="settings-sec">
-        <div className="settings-sec-h">
-          <b>启动自动备份</b>
-          <span className="dim">打开书库时自动在 backups 目录保留完整库与书评快照</span>
+    <div className="stg-stack">
+      <div className="stg-group" data-row-id="auto-backup">
+        <div className="stg-group-head">
+          <span>自动备份策略</span>
         </div>
-        <div className="settings-row">
-          <div className="seg">
-            <button type="button" className={autoCfg.enabled ? "on" : ""} onClick={() => void updateAuto({ enabled: true })}>
-              开启自动备份
-            </button>
-            <button type="button" className={!autoCfg.enabled ? "on" : ""} onClick={() => void updateAuto({ enabled: false })}>
-              关闭
-            </button>
+        <div className="stg-card">
+          <div className="stg-row">
+            <div className="stg-row-info">
+              <div className="stg-row-title">启动时自动创建完整快照</div>
+              <div className="stg-row-desc">打开书库时自动在 backups 目录保留完整库与书评快照</div>
+            </div>
+            <div className="stg-row-ctrl">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={autoCfg.enabled}
+                aria-label="开启自动备份"
+                className={"stg-switch" + (autoCfg.enabled ? " on" : "")}
+                onClick={() => void updateAuto({ enabled: !autoCfg.enabled })}
+              />
+            </div>
           </div>
           {autoCfg.enabled ? (
-            <div className="settings-keep">
-              <span className="dim">保留份数：</span>
-              <div className="seg">
-                {KEEP_OPTIONS.map((n) => (
-                  <button
-                    key={n}
-                    type="button"
-                    className={autoCfg.keep === n ? "on" : ""}
-                    onClick={() => void updateAuto({ keep: n })}
-                  >
-                    {n} 份
-                  </button>
-                ))}
+            <div className="stg-row">
+              <div className="stg-row-info">
+                <div className="stg-row-title">自动快照保留份数</div>
+                <div className="stg-row-desc">超出上限时自动淘汰最旧的自动快照</div>
+              </div>
+              <div className="stg-row-ctrl">
+                <div className="seg">
+                  {KEEP_OPTIONS.map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      className={autoCfg.keep === n ? "on" : ""}
+                      onClick={() => void updateAuto({ keep: n })}
+                    >
+                      {n} 份
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
           ) : null}
         </div>
-      </section>
+      </div>
 
-      <section className="settings-sec">
-        <div className="settings-sec-h">
-          <b>备份与快照恢复</b>
+      <div className="stg-group" data-row-id="backup-snapshots">
+        <div className="stg-group-head">
+          <span>备份与快照恢复</span>
           <span className="dim">每次恢复前均会自动备份当前书库状态</span>
         </div>
-        <div className="settings-actions">
-          <button type="button" className="mini primary" disabled={!!busy} onClick={() => void runBackupNow()}>
-            {busy === "backup" ? "备份中…" : "立即备份…"}
-          </button>
-          <button type="button" className="mini" disabled={!!busy} onClick={() => void api.openBackupDir()}>
-            打开备份目录
-          </button>
-          <button type="button" className="mini" disabled={!!busy} onClick={() => void runRestore()}>
-            从文件恢复…
-          </button>
-        </div>
-        {notice ? <div className="settings-inline-msg">{notice}</div> : null}
-
-        {backups.length ? (
-          <div className="settings-list">
-            {backups.slice(0, 10).map((b) => (
-              <div key={b.file} className="settings-list-row">
+        <div className="stg-card">
+          <div className="stg-row">
+            <div className="stg-row-info">
+              <div className="stg-row-title">手动快照操作</div>
+              <div className="stg-row-desc">即时创建快照，或从外部文件与历史备份恢复</div>
+            </div>
+            <div className="stg-row-ctrl">
+              <button type="button" className="mini primary" disabled={!!busy} onClick={() => void runBackupNow()}>
+                {busy === "backup" ? "备份中…" : "立即备份…"}
+              </button>
+              <button type="button" className="mini" disabled={!!busy} onClick={() => void api.openBackupDir()}>
+                打开备份目录
+              </button>
+              <button type="button" className="mini" disabled={!!busy} onClick={() => void runRestore()}>
+                从文件恢复…
+              </button>
+            </div>
+          </div>
+          {notice ? (
+            <div className="stg-card-pad"><div className="settings-inline-msg">{notice}</div></div>
+          ) : null}
+          {backups.length ? (
+            backups.slice(0, 10).map((b) => (
+              <div key={b.file} className="stg-list-row">
                 <div className="settings-list-main">
                   <div className="settings-list-title">
                     <b>{snapshotName(b.file)}</b>
@@ -181,47 +200,56 @@ export default function SettingsBackupTab({ onSay, onChanged }: Props) {
                   </button>
                 </div>
               </div>
-            ))}
-          </div>
-        ) : (
-          <div className="settings-note">backups 目录暂无快照记录</div>
-        )}
-      </section>
+            ))
+          ) : (
+            <div className="stg-empty-row">backups 目录暂无快照记录</div>
+          )}
+        </div>
+      </div>
 
-      <section className="settings-sec">
-        <div className="settings-sec-h">
-          <b>书评 Markdown 同步</b>
-          <span className="dim">与书库 reviews 目录中的本地 Markdown 文件双向同步</span>
+      <div className="stg-group" data-row-id="review-sync">
+        <div className="stg-group-head">
+          <span>书评 Markdown 双向同步</span>
         </div>
-        <div className="settings-card">
-          <div className="settings-path">{dirInfo?.dir || "未定位书评目录"}</div>
-          <div className="settings-meta">
-            <span>目录状态：{dirInfo?.exist ? "正常" : "不可用"}</span>
-            <span>Markdown 文件：{dirInfo?.files ?? 0} 个</span>
+        <div className="stg-card">
+          <div className="stg-row">
+            <div className="stg-row-info">
+              <div className="stg-row-title">
+                <span>reviews 目录状态</span>
+                <span className={"skin-badge" + (dirInfo?.exist ? " ok" : "")}>
+                  {dirInfo?.exist ? `正常 · ${dirInfo.files} 个文件` : "不可用"}
+                </span>
+              </div>
+              <div className="stg-row-desc stg-mono">{dirInfo?.dir || "未定位书评目录"}</div>
+            </div>
+            <div className="stg-row-ctrl">
+              <button type="button" className="mini" disabled={!dirInfo?.exist || !!busy} onClick={() => void api.openReviewDir()}>
+                打开书评目录
+              </button>
+              <button type="button" className="mini" disabled={!dirInfo?.exist || !!busy} onClick={() => void syncReviews()}>
+                {busy === "sync" ? "同步中…" : "重新扫描目录"}
+              </button>
+            </div>
           </div>
-          <div className="settings-actions">
-            <button type="button" className="mini" disabled={!dirInfo?.exist || !!busy} onClick={() => void api.openReviewDir()}>
-              打开书评目录
-            </button>
-            <button type="button" className="mini" disabled={!dirInfo?.exist || !!busy} onClick={() => void syncReviews()}>
-              {busy === "sync" ? "同步中…" : "重新扫描目录"}
-            </button>
-          </div>
-        </div>
 
-        <div className="settings-sec-h" style={{ marginTop: 4 }}>
-          <b>自动维护前置元数据</b>
-          <span className="dim">保存或同步时在文件顶部写入阅读时间、评分与分类标签</span>
+          <div className="stg-row">
+            <div className="stg-row-info">
+              <div className="stg-row-title">自动维护顶部前置元数据</div>
+              <div className="stg-row-desc">保存或同步时在文件顶部写入阅读时间、评分与分类标签；关闭则仅保留正文</div>
+            </div>
+            <div className="stg-row-ctrl">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={frontAuto}
+                aria-label="自动维护前置元数据"
+                className={"stg-switch" + (frontAuto ? " on" : "")}
+                onClick={() => void toggleFrontAuto(!frontAuto)}
+              />
+            </div>
+          </div>
         </div>
-        <div className="seg">
-          <button type="button" className={frontAuto ? "on" : ""} onClick={() => void toggleFrontAuto(true)}>
-            自动写入
-          </button>
-          <button type="button" className={!frontAuto ? "on" : ""} onClick={() => void toggleFrontAuto(false)}>
-            仅保留正文
-          </button>
-        </div>
-      </section>
-    </>
+      </div>
+    </div>
   );
 }

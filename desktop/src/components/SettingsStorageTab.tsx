@@ -119,118 +119,139 @@ export default function SettingsStorageTab({
   };
 
   return (
-    <>
-      <section className="settings-sec">
-        <div className="settings-sec-h">
-          <b>{nas ? "NAS 共享书库" : "当前书库位置"}</b>
-          <span className="dim">{nas ? "共享数据和服务端设置保存在 NAS" : "书目数据库、封面、书评与自动备份均保存在此目录中"}</span>
+    <div className="stg-stack">
+      <div className="stg-group" data-row-id="library-location">
+        <div className="stg-group-head">
+          <span>{nas ? "NAS 共享书库" : "当前书库概览"}</span>
+          <span className="dim">{nas ? "共享数据和服务端设置保存在 NAS" : "数据库、封面、书评与自动备份均保存在此目录中"}</span>
         </div>
-        <div className="settings-card">
-          <div className="settings-path">{libraryPath || "未加载"}</div>
+        <div className="stg-card stg-card-pad">
+          <div className="stg-path-bar">
+            <span className="stg-path-text">{libraryPath || "未加载"}</span>
+            {!nas ? (
+              <button type="button" className="mini xs" disabled={!libraryPath || !!busy} onClick={() => void copyPath()}>
+                复制路径
+              </button>
+            ) : null}
+          </div>
           {stats ? (
-            <div className="settings-meta">
-              <span>{stats.books} 本书目</span>
-              <span>{stats.covers} 张封面</span>
-              <span>{stats.reviews} 篇书评</span>
+            <div className="stg-stat-strip">
+              <div className="stg-stat-box"><b>{stats.books}</b><span>已收录书目</span></div>
+              <div className="stg-stat-box"><b>{stats.covers}</b><span>本地封面图</span></div>
+              <div className="stg-stat-box"><b>{stats.reviews}</b><span>Markdown 书评</span></div>
             </div>
           ) : null}
-          {!nas ? <><div className="settings-actions">
-            <button type="button" className="mini" disabled={!libraryPath || !!busy} onClick={() => void api.revealLibrary()}>
-              打开书库目录
-            </button>
-            <button type="button" className="mini" disabled={!libraryPath || !!busy} onClick={() => void copyPath()}>
-              复制路径
-            </button>
-            <button type="button" className="mini" disabled={!!busy} onClick={() => void switchTo()}>
-              切换或新建书库…
-            </button>
-            <button type="button" className="mini" disabled={!libraryPath || !!busy} onClick={() => void exportCopy()}>
-              导出完整书库…
-            </button>
-            <button type="button" className="mini primary" disabled={!libraryPath || !!busy} onClick={() => void migrateTo()}>
-              {busy || "迁移书库目录…"}
-            </button>
+          {!nas ? (
+            <>
+              <div className="settings-actions">
+                <button type="button" className="mini" disabled={!libraryPath || !!busy} onClick={() => void api.revealLibrary()}>
+                  打开书库目录
+                </button>
+                <button type="button" className="mini" disabled={!!busy} onClick={() => void switchTo()}>
+                  切换或新建书库…
+                </button>
+                <button type="button" className="mini" disabled={!libraryPath || !!busy} onClick={() => void exportCopy()}>
+                  导出完整书库…
+                </button>
+                <button type="button" className="mini primary" disabled={!libraryPath || !!busy} onClick={() => void migrateTo()}>
+                  {busy || "迁移书库目录…"}
+                </button>
+              </div>
+              {notice ? <div className="settings-inline-msg">{notice}</div> : null}
+              <div className="dim settings-hint">
+                「迁移书库目录」会将当前库完整复制并校验后自动切换至新路径，原目录会保留作备份，确认无误后再手动清理即可。默认新建位置：{defaultPath || "文档/我的书库"}
+              </div>
+            </>
+          ) : null}
+        </div>
+      </div>
+
+      {nas ? (
+        <div className="stg-group" data-row-id="nas-cache">
+          <div className="stg-group-head">
+            <span>离线浏览缓存</span>
           </div>
-          {notice ? <div className="settings-inline-msg">{notice}</div> : null}
-          <div className="dim settings-hint">
-            「迁移书库目录」会将当前库完整复制并校验后自动切换至新路径，原目录会保留作备份，确认无误后再手动清理即可。
-          </div></> : null}
-        </div>
-      </section>
-
-      {nas ? <section className="settings-sec">
-        <div className="settings-sec-h">
-          <b>NAS 浏览缓存</b>
-          <span className="dim">已浏览的书目、封面和书评可离线查看</span>
-        </div>
-        <div className="settings-actions">
-          {cached ? <span>{sizeText(cached.bytes)} · 本机总上限 {sizeText(cached.limit)}</span> : null}
-          <button type="button" className="mini" disabled={!!busy || cached?.bytes === 0} onClick={() => void clearCache()}>
-            {busy || "清理当前账号缓存"}
-          </button>
-        </div>
-        {notice ? <div className="settings-inline-msg" role="status">{notice}</div> : null}
-      </section> : null}
-
-      {!nas ? <><section className="settings-sec">
-        <div className="settings-sec-h">
-          <b>默认新建位置</b>
-        </div>
-        <div className="settings-note">{defaultPath || "文档/我的书库"}</div>
-      </section>
-
-      <section className="settings-sec">
-        <div className="settings-sec-h">
-          <b>最近打开的书库</b>
-          <span className="dim">可直接切换或移除历史记录（仅移除记录，不删除文件）</span>
-        </div>
-        {recent.length ? (
-          <div className="settings-list">
-            {recent.map((r) => {
-              const isCurrent = libraryPath && r.root.toLowerCase() === libraryPath.toLowerCase();
-              return (
-                <div key={r.root} className={"settings-list-row" + (isCurrent ? " on" : "")}>
-                  <div className="settings-list-main">
-                    <div className="settings-list-title">
-                      <b>{libraryNameOf(r.root)}</b>
-                      {isCurrent ? <span className="skin-badge">使用中</span> : null}
-                    </div>
-                    <div className="settings-list-sub">{r.root}</div>
-                  </div>
-                  <div className="settings-list-meta">
-                    {r.reviews} 篇书评 · {r.covers} 张封面
-                  </div>
-                  <div className="settings-list-ops">
-                    {!isCurrent ? (
-                      <>
-                        <button type="button" className="mini xs" disabled={!!busy} onClick={() => void switchTo(r.root)}>
-                          切换
-                        </button>
-                        <button type="button" className="mini xs" disabled={!!busy} onClick={() => void forget(r.root)}>
-                          移出
-                        </button>
-                      </>
-                    ) : null}
-                  </div>
+          <div className="stg-card">
+            <div className="stg-row">
+              <div className="stg-row-info">
+                <div className="stg-row-title">NAS 本地缓存占用</div>
+                <div className="stg-row-desc">
+                  {cached ? `已缓存 ${sizeText(cached.bytes)} · 本机总上限 ${sizeText(cached.limit)} · ` : ""}
+                  已浏览的书目、封面和书评可离线查看
                 </div>
-              );
-            })}
+              </div>
+              <div className="stg-row-ctrl">
+                <button type="button" className="mini" disabled={!!busy || cached?.bytes === 0} onClick={() => void clearCache()}>
+                  {busy || "清理当前账号缓存"}
+                </button>
+              </div>
+            </div>
+            {notice ? <div className="stg-card-pad"><div className="settings-inline-msg" role="status">{notice}</div></div> : null}
           </div>
-        ) : (
-          <div className="settings-note">暂无最近记录</div>
-        )}
-      </section></> : null}
+        </div>
+      ) : (
+        <div className="stg-group" data-row-id="recent-libraries">
+          <div className="stg-group-head">
+            <span>最近打开的书库</span>
+            <span className="dim">可直接切换或移出记录（不删除文件）</span>
+          </div>
+          <div className="stg-card">
+            {recent.length ? (
+              recent.map((r) => {
+                const isCurrent = Boolean(libraryPath && r.root.toLowerCase() === libraryPath.toLowerCase());
+                return (
+                  <div key={r.root} className={"stg-list-row" + (isCurrent ? " on" : "")}>
+                    <div className="settings-list-main">
+                      <div className="settings-list-title">
+                        <b>{libraryNameOf(r.root)}</b>
+                        {isCurrent ? <span className="skin-badge">使用中</span> : null}
+                      </div>
+                      <div className="settings-list-sub">{r.root}</div>
+                    </div>
+                    <div className="settings-list-meta">
+                      {r.reviews} 篇书评 · {r.covers} 张封面
+                    </div>
+                    <div className="settings-list-ops">
+                      {!isCurrent ? (
+                        <>
+                          <button type="button" className="mini xs" disabled={!!busy} onClick={() => void switchTo(r.root)}>
+                            切换
+                          </button>
+                          <button type="button" className="mini xs" disabled={!!busy} onClick={() => void forget(r.root)}>
+                            移出
+                          </button>
+                        </>
+                      ) : null}
+                    </div>
+                  </div>
+                );
+              })
+            ) : (
+              <div className="stg-empty-row">暂无最近打开的书库记录</div>
+            )}
+          </div>
+        </div>
+      )}
 
-      {canManageLibrary ? <section className="settings-sec">
-        <div className="settings-sec-h">
-          <b>数据结构管理</b>
-          <span className="dim">管理当前书库的分类体系与自定义字段</span>
+      {canManageLibrary ? (
+        <div className="stg-group" data-row-id="library-schema">
+          <div className="stg-group-head">
+            <span>数据结构管理</span>
+          </div>
+          <div className="stg-card">
+            <div className="stg-row">
+              <div className="stg-row-info">
+                <div className="stg-row-title">分类体系与自定义字段</div>
+                <div className="stg-row-desc">维护当前书库的分类树配色与扩展元数据字段</div>
+              </div>
+              <div className="stg-row-ctrl">
+                <button type="button" className="mini" onClick={onOpenCats}>分类管理…</button>
+                <button type="button" className="mini" onClick={onOpenFields}>字段管理…</button>
+              </div>
+            </div>
+          </div>
         </div>
-        <div className="settings-actions">
-          <button type="button" className="mini" onClick={onOpenCats}>分类管理…</button>
-          <button type="button" className="mini" onClick={onOpenFields}>字段管理…</button>
-        </div>
-      </section> : null}
-    </>
+      ) : null}
+    </div>
   );
 }

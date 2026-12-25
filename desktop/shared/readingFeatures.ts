@@ -69,6 +69,10 @@ export function localReadingDay() {
   return [now.getFullYear(), String(now.getMonth() + 1).padStart(2, "0"), String(now.getDate()).padStart(2, "0")].join("-");
 }
 
+export function formatScore(value: number | null | undefined, empty = "—"): string {
+  return value == null || !Number.isFinite(value) ? empty : value.toFixed(1);
+}
+
 export function isReadingDay(value: string): boolean {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const date = new Date(value + "T00:00:00Z");
